@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { currentAgentName, renamePersistentAgent } from '../application/agent-name.js';
+import { renamePersistentAgent } from '../application/agent-name.js';
+import { chosenAgentName } from '../application/agent-display-name.js';
 import { applyChatMode } from '../application/chat-mode.js';
 import type { WebServices } from './server.js';
 import { sessionAuthority } from './session-authority.js';
@@ -26,7 +27,7 @@ export function withChatModes<T extends { role: { id: string } }>(rows: T[]) {
   return rows.map((row) => {
     const id = row.role?.id;
     if (!id || !privateTranscriptBlocked(id)) return row;
-    const agentName = currentAgentName(id);
+    const agentName = chosenAgentName(id);
     const named = agentName ? { ...row, agentName } : row;
     if (id === 'Assistant') return named;
     return { ...named, agentChat: publicAgentChat(resolveAgentChat(id, false, cache)) };

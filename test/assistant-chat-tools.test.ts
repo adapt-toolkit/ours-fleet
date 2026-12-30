@@ -20,7 +20,7 @@ beforeEach(()=>{
 });
 afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true})});
 function enable(){activateChat(runtime);return verifiedChatBinding(runtime)!}
-it('ignores an obsolete display name for Assistant notifications without changing destination or idempotency',()=>{
+it('titles pushes with the name of the agent, never its role ID, without changing destination or idempotency',()=>{
  let name='Ori · Assistant';
  Object.assign(runtime,{displayName:()=>name});
  const bound=enable();
@@ -29,11 +29,14 @@ it('ignores an obsolete display name for Assistant notifications without changin
  name='Other · Assistant';
  expect(publish(bound,input)).toEqual(first);
  publish(bound,{...input,request_key:'second'});
+ runtime.name='Max';
+ publish(verifiedChatBinding(runtime)!,{...input,request_key:'third'});
  const chat=openChat(stateRoot());
  try{
   expect(chat.pending(bound.scope,'push').map(job=>job.payload)).toMatchObject([
-    {title:'Assistant',target:{agentId:'Assistant'}},
-    {title:'Assistant',target:{agentId:'Assistant'}}
+    {title:'Your agent',target:{agentId:'Assistant'}},
+    {title:'Your agent',target:{agentId:'Assistant'}},
+    {title:'Max',target:{agentId:'Assistant'}}
   ]);
  }finally{chat.close()}
 });

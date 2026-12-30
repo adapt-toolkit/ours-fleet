@@ -43,7 +43,7 @@ export function teamUpgradeNotice(): string {
   const override = source === 'environment'
     ? ' The OURS_FLEET_ASSISTANT_CHAT override takes precedence.'
     : '';
-  return 'Personal Assistant chat is paused.'
+  return 'Personal chat is paused.'
     + ' Mission tools remain available without a personal chat or Telegram message.' + override
     + ' Outside Fleet, run ours-fleet assistant-chat on, then, after current work finishes,'
     + ' run ours-fleet restart Assistant and reload the App.';

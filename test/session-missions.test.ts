@@ -107,7 +107,7 @@ describe('session missions', () => {
     const before = [...room.calls];
     expect(await svc.attach({ ...input, taskId, requestId: 'replacement-attach' })).toMatchObject({
       state: 'failed',
-      error: { code: 'conflict', message: expect.stringMatching(/previous session.*Alpha.*Assistant.*detach.*a\./i) },
+      error: { code: 'conflict', message: expect.stringMatching(/previous session.*Alpha.*Ask your agent to detach.*a\./i) },
     });
     expect(room.calls).toEqual(before);
     expect(readAssociation('Alpha')).toMatchObject({ taskId: 'a', state: 'attached' });

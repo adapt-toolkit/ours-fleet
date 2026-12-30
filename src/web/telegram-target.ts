@@ -1,4 +1,5 @@
 import { nativeTraits } from '../harness/native-traits.js';
+import { shownAgentName } from '../application/agent-display-name.js';
 import { managedAgentContact } from '../application/agent-contact.js';
 import { agentIdOf, principalCidOf } from '../ours-address.js';
 import { FleetError } from '../application/errors.js';
@@ -19,7 +20,7 @@ export function telegramTargetResolver(native: Pick<NativeConversations, 'initia
   return async (target: TelegramTarget): Promise<ResolvedTelegramTarget> => {
     if (target.kind === 'agent') {
       const address = agentContact(target.id).cid;
-      return { ...target, ...peer(address), label: target.id };
+      return { ...target, ...peer(address), label: shownAgentName(target.id) };
     }
     await native.initialize();
     const row = native.list().find(candidate => candidate.name === target.id);

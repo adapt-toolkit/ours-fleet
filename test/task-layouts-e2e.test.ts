@@ -336,7 +336,7 @@ it('recovers the same request across an Assistant restart and two concurrent lau
   try {
     const config=join(root,'fleet.yaml');
     const chosen={harness:'codex',session:'acp',model:'gpt-6.1-sol',effort:'medium'} as const;
-    await publishSetup(config,generateSetup({subscriptions:['codex'],assignmentStrategy:'one-model',models:{development:chosen,review:chosen,coordination:chosen}}));
+    await publishSetup(config,generateSetup({assistantName: 'Max', subscriptions:['codex'],assignmentStrategy:'one-model',models:{development:chosen,review:chosen,coordination:chosen}}));
     const doc=parse(readFileSync(config,'utf8'));
     doc.rooms={owner:{expected_cid:agentId('owner') + '@'+'0'.repeat(64)},defaults:{attach_owner:false}};
     writeFileSync(config,stringify(doc));
@@ -464,7 +464,7 @@ it.each([false, true])('launches one room and one member via authenticated MCP w
   try {
     for (const key of ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_HOME']) vi.stubEnv(key, undefined);
     const chosen = { harness: 'codex', session: 'acp', model: 'gpt-6.1-sol', effort: 'medium' } as const;
-    await publishSetup(config, generateSetup({ subscriptions: ['codex'], assignmentStrategy: 'one-model',
+    await publishSetup(config, generateSetup({ assistantName: 'Max', subscriptions: ['codex'], assignmentStrategy: 'one-model',
       models: { development: chosen, review: chosen, coordination: chosen } }));
     const doc = parse(readFileSync(config, 'utf8'));
     doc.rooms = { owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) }, defaults: { attach_owner: false } };

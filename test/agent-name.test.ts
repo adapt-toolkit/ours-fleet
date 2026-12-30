@@ -3,11 +3,15 @@ import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import { provision } from './agent-chat-fixture.js';
 import { agentId } from './fixtures/agent-id.mjs';
-import { checkNewAgentName, currentAgentName, renamePersistentAgent, type NameAccess } from '../src/application/agent-name.js';
+import { checkNewAgentName, renamePersistentAgent, type NameAccess } from '../src/application/agent-name.js';
+import { currentAgentName, ownAgentName, shownAgentName } from '../src/application/agent-display-name.js';
 import { activateAgentChat, resolveAgentChat, verifiedAgentBinding } from '../src/assistant-chat/agent-scope.js';
 import { publish } from '../src/assistant-chat/tools.js';
 import { openChat } from '../src/assistant-chat/store.js';
 import { stateRoot } from '../src/paths.js';
+import { generateBriefing } from '../src/briefing.js';
+import { telegramTargetResolver } from '../src/web/telegram-target.js';
+import { fakeAdapter } from './registry.test.js';
 import { withChatModes } from '../src/web/agent-chat-privacy.js';
 
 /** One daemon with its rule of unique names. */
@@ -71,4 +75,27 @@ it('titles a notification with the current name and still targets the role ID', 
   try {
     expect(s.pending(binding.scope, 'push')[0]!.payload).toMatchObject({ title: 'Brian', target: { kind: 'agent', agentId: 'Analyst' } });
   } finally { s.close(); }
+});
+
+it('shows people the personal agent by its name and never by its role ID', async () => {
+  const { ready } = await provision();
+  // Before it has a name the words are neutral; another agent's role ID is its name until it gets one.
+  expect([ownAgentName(), shownAgentName('Assistant'), shownAgentName('Assistant', 'Your agent'), shownAgentName('Analyst')])
+    .toEqual(['your agent', 'your agent', 'Your agent', 'Analyst']);
+  const cid = agentId('Assistant') + '@' + 'd'.repeat(64);
+  await ready('Assistant', cid);
+  const resolve = telegramTargetResolver({} as never, () => ({ cid }));
+  expect(await resolve({ kind: 'agent', id: 'Assistant' })).toMatchObject({ id: 'Assistant', label: 'your agent' });
+  const { access } = daemon('Assistant');
+  await renamePersistentAgent('Assistant', 'Max', () => {}, access);
+  expect([ownAgentName(), shownAgentName('Assistant')]).toEqual(['Max', 'Max']);
+  // What a Telegram user reads: "Connected to Max in Ours."
+  expect(await resolve({ kind: 'agent', id: 'Assistant' })).toMatchObject({ id: 'Assistant', label: 'Max' });
+  // The agent itself, and the agents that work with it, use the same name towards people.
+  const role = { harness: 'fake', identity: 'x', sourceFile: 'x.yaml', persona: 'p', mission: 'm' };
+  const opts = { stateDir: '/s', worklogPath: '/s/WORKLOG.md', routinesPath: '/s/ROUTINES.md' };
+  const own = generateBriefing({ ...role, name: 'Assistant' } as never, fakeAdapter.vocabulary, opts);
+  expect(own).toContain('People know you as **Max**');
+  const other = generateBriefing({ ...role, name: 'Analyst', coordinator: 'Assistant' } as never, fakeAdapter.vocabulary, opts);
+  expect(other).toContain('The Owner calls this agent **Max**.');
 });

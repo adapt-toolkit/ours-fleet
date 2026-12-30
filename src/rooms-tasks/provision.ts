@@ -614,7 +614,7 @@ function assertProvisioningOpen(input: ProvisionMembersInput): void {
 
 export async function provisionMembers(input: ProvisionMembersInput): Promise<RoomOrchestrationRecord> {
   requireManualLaunch();
-  if (input.taskId && getTask(input.taskId).assistant_intent) throw Error('Assistant task requires its sealed layout');
+  if (input.taskId && getTask(input.taskId).assistant_intent) throw Error('This mission requires its sealed layout');
   // Same lock order as terminal/deletion settlement. Serialize concurrent retries
   // and standalone retirement as well as member publication. Seat waits are bounded.
   const run = () => withFileLock(roomCloseLockPath(input.roomId), () => {

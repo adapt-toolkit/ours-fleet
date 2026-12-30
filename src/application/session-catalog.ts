@@ -242,7 +242,7 @@ export class SessionCatalog {
     ];
     const oneModel =
       new Set(chosen.map((model) => JSON.stringify([model.harness, model.model]))).size === 1;
-    const answers: InitAnswers = {
+    const answers: Omit<InitAnswers, 'assistantName'> = {
       models,
       subscriptions,
       assignmentStrategy: oneModel ? 'one-model' : 'per-job',

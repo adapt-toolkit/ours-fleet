@@ -19,6 +19,7 @@ import { publicStatus } from '../statuses/status-routes.js';
 import {statusFor} from './error-status.js';
 import { FleetError } from '../application/errors.js';
 import { checkNewAgentName } from '../application/agent-name.js';
+import { ownAgentName } from '../application/agent-display-name.js';
 import type { WebAuth, BrowserSession } from './auth.js';
 import { bindAppBrowser } from './owner-browser.js';
 import type { WebServices } from './server.js';
@@ -89,7 +90,7 @@ export function chatPreview(){
  const b=chatConfig();
  return b&&project(b,s=>{
   const last=s.page(b.scope,{limit:1}).items[0];
-  return {text:last?(last.statusId?'Assistant':last.text.slice(0,160)||'Attachment'):'',at:last?new Date(last.at).toISOString():''};
+  return {text:last?(last.statusId?'Update':last.text.slice(0,160)||'Attachment'):'',at:last?new Date(last.at).toISOString():''};
  });
 }
 export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth:WebAuth,bounded=channelReads()){
@@ -123,7 +124,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   const expected=write?body?.scopeToken:(request.query as {scopeToken?:string}).scopeToken;
   if((write||expected!==undefined)&&expected!==b.scope)throw new FleetError('conflict','Conversation changed');
   const cid=b.cid&&sessionIdentityCid(agentDir('Assistant'));
-  if(cid&&cid!==b.cid)throw new FleetError('forbidden','Assistant identity changed');
+  if(cid&&cid!==b.cid)throw new FleetError('forbidden','The identity of your agent changed');
   const lease=browser.get(request);
   if (lease && chatEnabled()) {
     const path=(request.body as {workspacePath?:unknown}|undefined)?.workspacePath ??
@@ -139,7 +140,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
  registerAssistantSettings(app,services,(request,write=false)=>{
   settingsAccess(request,write);
   const b=currentBinding(request,write);
-  if(!b.cid)throw new FleetError('capability_unavailable','Finish setting up Assistant first');
+  if(!b.cid)throw new FleetError('capability_unavailable','Finish setting up your agent first');
   return b;
  },profileReplies);
  app.post(base+'/device-action',async(req,reply)=>{
@@ -169,14 +170,14 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   const body=(request.body??{}) as Record<string,unknown>;
   if(body.action==='open'){
    browser.set(request,auth.authenticate(request,true));
-   if(assistantConfigured())throw new FleetError('conflict','Assistant is already set up');
+   if(assistantConfigured())throw new FleetError('conflict','Your agent is already set up');
    const s=openChat(stateRoot());
    try{const scope=openFirstSetup(s);return {scopeToken:scope,setup:setupView(s,scope)}}
    finally{s.close()}
   }
   current(request,true);
   if(body.action==='ready'&&!(assistantConversation()?.cid&&await assistantOnline()))
-   throw new FleetError('conflict','Assistant is not online yet');
+   throw new FleetError('conflict',`${ownAgentName('Your agent')} is not online yet`);
   const answer=setupAnswer(body);
   if(answer.action==='name')answer.name=await checkNewAgentName(answer.name);
   // The Assistant may have started while this request waited. Check the conversation again.
