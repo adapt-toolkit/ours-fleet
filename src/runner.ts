@@ -460,6 +460,21 @@ export function resetRestartLedger(dir: string): void {
   });
 }
 
+/** Failures only the removed team plan comparisons recorded, as the runner writes them. */
+const REMOVED_TEAM_CHECK =
+  /^team_(?:plan_changed|launch_(?:changed|source|snapshot|role|[a-z]+:(?:changed|account_changed))) after /;
+
+/**
+ * Release a mission member that an earlier version held down over a team plan
+ * comparison, so that updating is enough to bring it back. Other holds stay.
+ */
+export function releaseRemovedCheckHold(dir: string): boolean {
+  const ledger = readRestartLedger(dir);
+  if (ledger.circuit !== 'open' || !REMOVED_TEAM_CHECK.test(ledger.lastReason)) return false;
+  resetRestartLedger(dir);
+  return true;
+}
+
 /** Filename spawnTemp writes into a temp agent dir to carry the fleet start-stagger. */
 export const START_STAGGER_FILE = '.start-stagger-ms';
 
@@ -593,8 +608,7 @@ export async function runOnce(
     staggerMs = cfg.startStaggerMs;
   }
   requirePermissionPolicy(role);
-  // Compare the entire declared chain and environment to the sealed team role.
-  // Recovery then selects only from this chain and repins the harness environment.
+  // Model recovery selects only from the declared chain and repins the harness environment.
   const declaredRole = role;
   const effectiveModel = effectiveModelForRole(dir, declaredRole);
   if (effectiveModel !== role.model) {

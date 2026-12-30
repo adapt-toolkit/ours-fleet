@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { parse, stringify } from 'yaml';
 import { generateSetup, publishSetup } from '../src/init-wizard.js';
 import { effectiveModelForRole, recordModelFailure } from '../src/model-recovery.js';
-import { compileTeam, pinnedTeam } from '../src/application/team-plan.js';
+import { compileTeam } from '../src/application/team-plan.js';
 import {
   prepareTeamInputs,
   launchInputs,
@@ -97,8 +97,6 @@ it.each([
   'external',
   'additional',
   'retired',
-  'template',
-  'contract',
   'credential',
   'limit',
   'cancel',
@@ -106,9 +104,6 @@ it.each([
   if (change === 'external') state.participants.developer.owned = false;
   if (change === 'additional') state.participants.foo = { owned: true };
   if (change === 'retired') state.participants.critic.retired = true;
-  if (change === 'template')
-    state.agent_templates!.Developer.brain = { inline: { model: 'other' } };
-  if (change === 'contract') state.definition.rooms.task.contract = 'different';
   if (change === 'credential') vi.stubEnv('OPENAI_API_KEY', 'untrusted');
   if (change === 'limit') {
     const doc = parse(readFileSync(config, 'utf8'));
@@ -138,7 +133,7 @@ it('rechecks cancellation while the account probe is pending', async () => {
   });
   await expect(guard()(state, 'spawn:developer')).rejects.toThrow();
 });
-it.each(['deleted', 'expired', 'retired', 'changed'] as const)(
+it.each(['deleted', 'expired', 'retired'] as const)(
   'checks the seat after a successful probe and before dispatch (%s)',
   async (change) => {
     const now = Date.now();
@@ -151,8 +146,6 @@ it.each(['deleted', 'expired', 'retired', 'changed'] as const)(
         beginTaskDeletionIntent(taskId, { kind: 'local_control', surface: 'cli' });
       if (change === 'expired') clock.mockReturnValue(now + 15000);
       if (change === 'retired') state.participants.developer.retired = true;
-      if (change === 'changed')
-        state.agent_templates!.Developer.brain = { inline: { model: 'different' } };
       if (change === 'expired') expect(() => beforeLaunch!()).not.toThrow();
       else expect(() => beforeLaunch!()).toThrow();
       expect(probe).toHaveBeenCalledTimes(1);
@@ -182,7 +175,7 @@ it('rejects selecting another subscription and returning to the first while queu
   expect(() => recheck!()).toThrow();
   expect(probe).toHaveBeenCalledTimes(1);
 });
-it('checks actual role, provider pin and quota on each process start including recovery', async () => {
+function member() {
   const runId = 'task-' + taskId,
     participant = 'developer';
   const name = allocateLayoutMemberName(runId, participant, [
@@ -202,69 +195,128 @@ it('checks actual role, provider pin and quota on each process start including r
     provider: 'codex' as const,
     pinnedAt: new Date().toISOString(),
   };
+  const save = () => writeFileSync(layoutRunPath(runId), JSON.stringify(state));
+  const launched = () => {
+    state.participants.developer.instance = {
+      agent: name,
+      temporary: true,
+      supervisor: state.controller,
+      cid: 'cid',
+      launch: 'launch',
+      session: 'session',
+    };
+    save();
+  };
   const check = (r = role, p = pin) => checkTeamSession(owner, r, p, config, { check: probe });
+  return { runId, name, role, owner, pin, save, launched, check };
+}
+it('checks provider pin and account before the first boot of a member', async () => {
+  const { role, pin, check } = member();
   await check();
   expect(probe).toHaveBeenCalledTimes(1);
-  await expect(check({ ...role, model: 'other' })).rejects.toThrow();
-  await expect(
-    check({ ...role, permissions: { ...role.permissions, approval: 'ask' } }),
-  ).rejects.toThrow();
-  await expect(check(role, { ...pin, profileId: 'changed' })).rejects.toThrow();
-  await expect(check({ ...role, env: { OPENAI_API_KEY: 'other' } })).rejects.toThrow();
+  await expect(check(role, { ...pin, profileId: 'changed' })).rejects.toThrow('team_launch_profile');
+  await expect(check({ ...role, name: 'other', identity: 'other' })).rejects.toThrow(
+    'team_launch_binding',
+  );
   probe.mockResolvedValueOnce({ reason: 'quota', checkedAt: Date.now() });
   await expect(check()).rejects.toThrow('development:quota');
-  state.participants.developer.instance = {
-    agent: name,
-    temporary: true,
-    supervisor: state.controller,
-    cid: 'cid',
-    launch: 'launch',
-    session: 'session',
-  };
-  const save = () => writeFileSync(layoutRunPath(runId), JSON.stringify(state));
-  save();
-  await check();
-  // Template changes affect future seats. This running member keeps the
-  // original model and still has to pass live quota and account checks.
+});
+/** Make everything the team was approved against differ from what was saved. */
+function upgradeAndChangeSettings() {
+  // The older version sealed the plan and worded the generated layout differently.
+  updateTaskContribution(taskId, (t) => {
+    Object.assign(t.assistant_team!, { seal: 'a'.repeat(64), defaultsHash: 'b'.repeat(64) });
+    for (const seat of t.assistant_team!.seats)
+      Object.assign(seat, { version: 'c'.repeat(64), grant: 'd'.repeat(64) });
+    t.layout!.definition_hash = 'e'.repeat(64);
+    return { value: undefined, changed: true };
+  });
+  state.definition.description = 'Assistant team';
+  state.definition.rooms.task.contract = 'Wording of an older version';
   const template = join(root, 'fleet/agent_templates/Developer.yaml');
-  const preset = join(root, 'fleet/brains/development.yaml');
-  const previous = readFileSync(template, 'utf8');
   writeFileSync(
     template,
-    previous.replace(
+    readFileSync(template, 'utf8').replace(
       /brain:.*/,
       'brain: { inline: { harness: codex, session: acp, model: gpt-6.1-sol, effort: low } }',
     ),
   );
-  await check();
-  writeFileSync(template, previous);
-  const oldPreset = readFileSync(preset, 'utf8');
-  expect(oldPreset).toContain('medium');
-  writeFileSync(preset, oldPreset.replace('medium', 'low'));
-  await check();
-  probe.mockResolvedValueOnce({ reason: 'quota', checkedAt: Date.now() });
-  await expect(check()).rejects.toThrow('development:quota');
+  const preset = join(root, 'fleet/brains/development.yaml');
+  writeFileSync(preset, readFileSync(preset, 'utf8').replace('medium', 'low'));
   const doc = parse(readFileSync(config, 'utf8'));
   doc.tasks = { ...doc.tasks, team_limit: 1 };
   writeFileSync(config, stringify(doc));
+}
+it('restarts a launched member when the definitions differ from what was sealed', async () => {
+  const { role, pin, launched, check } = member();
+  await check();
+  upgradeAndChangeSettings();
+  state.rooms.task = {
+    state: 'provisioning',
+    ready: [],
+    spec: { ...state.definition.rooms.task, goal: 'Goal of an older version' },
+  };
+  launched();
+  probe.mockClear();
+  probe.mockResolvedValue({ reason: 'account_changed', checkedAt: Date.now() });
+  try {
+    await check();
+    // Its saved launch settings are used as they are, whatever the current ones resolve to.
+    await check({ ...role, model: 'other', permissions: { ...role.permissions, approval: 'ask' } });
+    await check(role, { ...pin, profileId: 'switched' });
+    expect(probe).not.toHaveBeenCalled();
+    // Identity binding is not part of the removed check.
+    await expect(check({ ...role, name: 'other', identity: 'other' })).rejects.toThrow(
+      'team_launch_binding',
+    );
+  } finally {
+    probe.mockImplementation(async () => ({ reason: 'ready', checkedAt: Date.now() }));
+  }
+});
+it('launches the remaining seats of an older mission from its saved definitions', async () => {
+  const { save } = member();
+  upgradeAndChangeSettings();
+  const doc = parse(readFileSync(config, 'utf8'));
+  doc.tasks = { ...doc.tasks, team_limit: 4 };
+  writeFileSync(config, stringify(doc));
+  await updateSubscriptionState((s) => {
+    s.providers.codex.profiles.push({ id: 'other', label: 'Other', createdAt: '' });
+    s.providers.codex.activeProfileId = 'other';
+  });
+  save();
+  await preflightTeam(taskId, config);
+  await guard()(state, 'reconcile:spawn:developer');
+  await expect(guard()(state, 'spawn:developer')).resolves.toBeTypeOf('function');
+  expect(probe).toHaveBeenLastCalledWith(
+    'development',
+    expect.objectContaining({
+      retained: { value: (state.agent_templates!.Developer.brain as { inline: unknown }).inline },
+    }),
+  );
+});
+it('creates the run of an approved mission saved by an older version', async () => {
+  const run = layoutRunPath('task-' + taskId);
+  rmSync(run);
   updateTaskContribution(taskId, (t) => {
-    t.assistant_telegram_route = 'b'.repeat(64);
+    Object.assign(t.assistant_team!, { seal: 'a'.repeat(64), defaultsHash: 'b'.repeat(64) });
+    for (const seat of t.assistant_team!.seats) {
+      // Plans from before selections were saved only recorded a preset version.
+      delete seat.selection;
+      Object.assign(seat, { version: 'c'.repeat(64), grant: 'd'.repeat(64) });
+    }
+    t.layout!.definition_hash = 'e'.repeat(64);
     return { value: undefined, changed: true };
   });
-  await check();
-  await expect(guard()(state, 'spawn:critic')).rejects.toThrow();
-  probe.mockResolvedValueOnce({ reason: 'account_changed', checkedAt: Date.now() });
-  await expect(check()).rejects.toThrow('development:account_changed');
-  await check();
-  state.agent_templates!.Developer.permissions = { approval: 'ask' };
-  save();
-  await expect(check()).rejects.toThrow();
+  await new TaskLayouts(config).ensureRun(getTask(taskId));
+  expect(existsSync(run)).toBe(true);
+  // The saved run stays consistent for later reuse.
+  await new TaskLayouts(config).ensureRun(getTask(taskId));
 });
 it('accepts a slow account check after verifying current state', async () => {
   probe.mockResolvedValueOnce({ reason: 'ready', checkedAt: Date.now() - 16000 });
   await expect(guard()(state, 'spawn:developer')).resolves.toBeTypeOf('function');
 });
-it('counts occupied seats, rejects foreign instances and never accepts a changed room spec', async () => {
+it('counts occupied seats and rejects foreign instances', async () => {
   state.participants.critic.instance = {
     supervisor: 'foreign',
     agent: 'unrelated',
@@ -274,13 +326,6 @@ it('counts occupied seats, rejects foreign instances and never accepts a changed
     session: 'old',
   };
   await expect(guard()(state, 'spawn:developer')).rejects.toThrow();
-  delete state.participants.critic.instance;
-  state.rooms.task = {
-    state: 'provisioning',
-    ready: [],
-    spec: { ...state.definition.rooms.task, goal: 'changed' },
-  };
-  await expect(guard()(state, 'create:task')).rejects.toThrow();
 });
 
 it('validates the existing plan without probing every pending seat', async () => {
@@ -319,32 +364,14 @@ it('pins an explicit conversation choice through validation and continue without
   expect(JSON.stringify(selected.plan)).not.toContain(account.email);
   expect(readFileSync(join(root, 'team-consent.json'), 'utf8')).toBe('{old damaged grants');
 });
-it('verifies a legacy plan by exact preset and account digest without the approval file', async () => {
-  const request = { kind: 'single' };
-  const task = getTask(taskId);
-  const input = await prepareTeamInputs(
-    config,
-    request,
-    { development: 'critic' },
-    undefined,
-    async () => account,
-  );
-  const { brain, version, accountRef } = input.choice('development');
-  const old = compileTeam(task, request, {
-    ...input,
-    choice: () => ({ brain, version, accountRef }),
-  });
-  const next = compileTeam(task, request, launchInputs(config, old.plan));
-  expect(next.plan).toEqual(old.plan);
-  expect(next.templates).toEqual(old.templates);
-});
-
-it('does not silently accept template drift on continue', async () => {
+it('plans a saved seat whose recorded preset version no longer matches', async () => {
   const existing = structuredClone(getTask(taskId).assistant_team!);
-  existing.seats.find((s) => s.purpose === 'development')!.version = 'obsolete-template';
+  const seat = existing.seats.find((s) => s.purpose === 'development')!;
+  delete seat.selection;
+  seat.version = 'obsolete-template';
   const request = { kind: 'team' };
   const input = await prepareTeamInputs(config, request, {}, existing, async () => account);
-  expect(() => compileTeam(getTask(taskId), request, input)).toThrow('development:changed');
+  expect(compileTeam(getTask(taskId), request, input).plan.seats).toHaveLength(3);
 });
 
 import * as spawn from '../src/spawn.js';
@@ -599,6 +626,5 @@ it('launches a named Brain with its ordered fallback models pinned to the seat',
   expect(effectiveModelForRole(root, role)).toBe(chain[1]);
   const changed = await prepare([chain[0], 'another']);
   expect(changed.plan.seats[0].version).not.toBe(plan.seats[0].version);
-  expect(() => pinnedTeam(getTask(taskId), plan, changed.templates)).toThrow();
   await expect(prepare([chain[0], chain[0]])).rejects.toThrow();
 });

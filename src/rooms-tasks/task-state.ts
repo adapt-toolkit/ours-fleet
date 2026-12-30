@@ -749,7 +749,7 @@ export function getTask(id: string): TaskRecord { return withTaskLock(id, () => 
 function useManualPlan(task: TaskRecord, manual: boolean) {
   if (!task.assistant_intent) return;
   if (!manual || task.state !== 'backlog' || task.room_id || task.member_roles.length || task.terminal_intent)
-    throw new TaskStateError('This mission requires a sealed team');
+    throw new TaskStateError('This mission requires an approved team');
   delete task.assistant_intent;
   delete task.assistant_team;
   delete task.assistant_telegram_route;
@@ -819,18 +819,15 @@ export function findByIdempotencyKey(key: string): TaskRecord | undefined {
   return listTasks().find(t => t.idempotency_key === key);
 }
 
-export function startTask(id: string, expectedTeam?: string): TaskRecord {
+export function startTask(id: string): TaskRecord {
   return withTaskLock(id, () => {
   const t = readTask(id);
   assertNoPendingDeletion(t);
   assertNoPendingTerminalIntent(t);
   if (t.assistant_intent && (!t.assistant_team || !t.layout || t.no_room || t.template || t.execution_plan || t.room_id))
-    throw new TaskStateError('This mission requires a sealed team');
-  if (expectedTeam !== undefined) {
-    if (!t.assistant_intent || t.assistant_team?.seal !== expectedTeam)
-      throw new TaskStateError('The team changed before launch');
-    if (['provisioning', 'active', 'review'].includes(t.state)) return t;
-  }
+    throw new TaskStateError('This mission requires an approved team');
+  // Starting an already started team mission again is not an error.
+  if (t.assistant_intent && ['provisioning', 'active', 'review'].includes(t.state)) return t;
   assertTransition(t.state, 'provisioning');
   t.state = 'provisioning';
   t.started_at = new Date().toISOString();

@@ -35,25 +35,25 @@ it('can reconstruct old named plans by exact version, not by the new template', 
       'critic',
       undefined,
       old.version,
-    ),
-  ).toBeUndefined();
+    )?.value,
+  ).toEqual(
+    resolveTeamModel(
+      { ...config, profiles: { ...config.profiles, codex: 'changed' } },
+      'critic',
+    )?.value,
+  );
 });
-it('restores sealed model definitions with the same profile even when presets change', () => {
+it('restores the saved model definition whatever the presets, profile or workspace are now', () => {
   const prior = resolveTeamModel(config, 'critic', 'critic')!;
-  const retained = { version: prior.version, value: prior.value };
-  const changed = { ...config, brains: { critic: inline } };
-  const recover = (state: Parameters<typeof resolveTeamModel>[0], sourceBrain?: string) =>
-    resolveTeamModel(state, 'critic', undefined, prior.version, undefined, {
-      ...retained,
-      sourceBrain,
-    });
-  // Older plans contain the version but not the original preset name.
-  expect(recover(changed)).toEqual(prior);
-  expect(recover({ ...changed, brains: {} }, prior.brain)).toEqual(prior);
-  expect(
-    recover({ ...changed, profiles: { ...config.profiles, codex: 'other' } }, prior.brain),
-  ).toBeUndefined();
-  expect(recover({ ...changed, workspaceId: 'other' }, prior.brain)).toBeUndefined();
+  const recover = (state: Parameters<typeof resolveTeamModel>[0]) =>
+    resolveTeamModel(state, 'critic', undefined, undefined, undefined, { value: prior.value });
+  for (const state of [
+    { ...config, brains: { critic: inline } },
+    { ...config, brains: {} },
+    { ...config, profiles: { ...config.profiles, codex: 'other' } },
+    { ...config, workspaceId: 'other' },
+  ])
+    expect(recover(state)?.value).toEqual(prior.value);
 });
 
 it('does not borrow the personal Brain for a mission role with no model yet', () => {

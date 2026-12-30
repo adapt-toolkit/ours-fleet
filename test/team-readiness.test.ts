@@ -26,7 +26,7 @@ const capabilities = {
     },
   ],
 };
-const launch = { version: 'v', permitted: () => true, space: () => true };
+const launch = { permitted: () => true, space: () => true };
 function fixture() {
   const state = { profileId: 'private-id', stamp: 'auth1', choice: { ...choice } };
   const health = vi.fn(async () => ({
@@ -76,9 +76,8 @@ it('display results live under 60 s and do not authorize a new plan', async () =
   await plan.check('critic', launch);
   expect(health).toHaveBeenCalledTimes(3);
 });
-it('rechecks version, permissions, capacity, and revocation on every seat', async () => {
+it('rechecks permissions, capacity, and revocation on every seat', async () => {
   const { plan, deps } = fixture();
-  expect((await plan.check('development', { ...launch, version: 'old' })).reason).toBe('changed');
   expect((await plan.check('development', launch)).reason).toBe('ready');
   expect((await plan.check('development', { ...launch, permitted: () => false })).reason).toBe(
     'permission',
@@ -236,7 +235,7 @@ it('reuses an unavailable provider only in the same display request and account 
   expect((await plan.check('coordination')).reason).toBe('ready');
 });
 
-it('reports actual choices when no model was selected and rejects drift from a sealed account', async () => {
+it('reports actual choices when no model was selected and accepts a launch once one is', async () => {
   const { plan, state } = fixture();
   state.choice.model = 'default';
   expect(await plan.check('critic')).toMatchObject({
@@ -244,17 +243,7 @@ it('reports actual choices when no model was selected and rejects drift from a s
     available: [{ model: 'sol', efforts: ['high'] }],
   });
   state.choice.model = 'sol';
-  const { fingerprint } = await import('../src/application/team-models.js');
-  const { subscriptionAccountRef } = await import('../src/application/team-account.js');
-  const grant = fingerprint({
-    version: 'v',
-    brain: 'work',
-    accountRef: subscriptionAccountRef('private-id', { email: 'sensitive@example.org' }),
-  });
-  expect((await plan.check('critic', { ...launch, grant })).reason).toBe('ready');
-  expect((await plan.check('critic', { ...launch, grant: 'different' })).reason).toBe(
-    'account_changed',
-  );
+  expect((await plan.check('critic', launch)).reason).toBe('ready');
 });
 
 it('offers the other subscription without replacing a signed-out template', async () => {

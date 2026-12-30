@@ -393,10 +393,13 @@ it('recovers the same request across an Assistant restart and two concurrent lau
     expect(getTask(taskId).state).toBe('provisioning');
     email='second@example.invalid';
     const resume=async()=>replay.continuePlan(reply(),taskId,1,{kind:'pair'},await inputs());
+    const replace=async()=>replay.continuePlan(reply(),taskId,1,{kind:'single'},await inputs());
     const file=layoutRunPath('task-'+taskId),raw=readFileSync(file,'utf8');
     for(const delta of [{uncertain:'spawn:developer'},{participants:{developer:{owned:true,instance:{agent:'dev'}}}},{rooms:{task:{native:{id:'room'}}}}]){
       writeFileSync(file,JSON.stringify({...JSON.parse(raw),...delta}));
-      await expect(resume()).rejects.toThrow('intent_team_locked');
+      await expect(replace()).rejects.toThrow('intent_team_locked');
+      // The same request keeps the saved team, even with another account signed in.
+      await resume();
       expect(existsSync(file)).toBe(true);
     }
     writeFileSync(file,raw);
@@ -409,7 +412,8 @@ it('recovers the same request across an Assistant restart and two concurrent lau
     expect(f.rooms.size).toBe(1);
     expect(f.running.size).toBe(2);
     email='third@example.invalid';
-    await expect(resume()).rejects.toThrow('intent_team_locked');
+    await resume();
+    await expect(replace()).rejects.toThrow('intent_team_locked');
     expect(f.events.filter(e=>e.startsWith('assign '))).toHaveLength(2);
     expect(check).toHaveBeenCalledTimes(2);
     setTaskReviewMarkdown(taskId,{markdown:'Verified',expectedMarkdown:'',author:{kind:'agent',role:'Developer',surface:'mcp'}});
@@ -455,9 +459,9 @@ it.each([false, true])('launches one room and one member via authenticated MCP w
     client: {} as never, identities: { list: async () => [role] } as never,
     remoteDaemonFiles: true, managedRuntime: () => runtime,
     teamInputs: (_id, team, brains) => prepareTeamInputs(config, team, brains, undefined, async () => ({ email: 'proof@example.invalid' })),
-    teamStart: async (taskId, check, expectedAssistantSeal) => {
+    teamStart: async (taskId, check) => {
       check();
-      return (await app.ensureTaskWork({ actor: agentActor(runtime), taskId, expectedAssistantSeal, deferLayoutStart: true })).status;
+      return (await app.ensureTaskWork({ actor: agentActor(runtime), taskId, deferLayoutStart: true })).status;
     },
   });
   const client = new Client({ name: 'mission', version: '1' });
@@ -540,7 +544,8 @@ it.each([false, true])('launches one room and one member via authenticated MCP w
         const selected = launchInputs(config).cfg.resolveAgentDefinition!(name, template);
         const owner = { taskId, creationActionId: runId + ':' + key, layout: { runId, participant: key } };
         await checkTeamSession(owner, selected, pin, config, probe);
-        await expect(checkTeamSession(owner, { ...selected, model: 'wrong' }, pin, config, probe)).rejects.toThrow();
+        // A launched member restarts with whatever launch settings it has saved.
+        await checkTeamSession(owner, { ...selected, model: 'other' }, pin, config, probe);
       }
       const verify = teamGuard(runId, config, probe);
       const changed = structuredClone(snapshot);

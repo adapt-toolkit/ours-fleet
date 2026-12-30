@@ -521,7 +521,6 @@ agent identity gives no extra permission to publish, deploy or change accounts.
 | --- | --- |
 | intent_stale_version | Inspect the current task before making a new revision. |
 | intent_manual_change | Check the current plan and any explicit expectedBrief comparison. |
-| intent_grant_changed | Check the saved model and subscription before changing the plan. |
 | intent_team_locked | Inspect the existing operation, members and room. Keep the pinned team. |
 
 After an update, preview ours-fleet migrate-role-defaults and review custom
