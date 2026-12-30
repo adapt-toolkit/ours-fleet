@@ -103,7 +103,15 @@ beforeEach(async () => {
   }));
   server.listen(socket); await once(server, 'listening');
 });
+// Each holder writes a heartbeat until it ends, so it must end before its directory goes.
+const holders: CodexApprovalHolder[] = [];
+function approvals() {
+  const holder = new CodexApprovalHolder(join(root,'fixture-approvals'));
+  holders.push(holder);
+  return holder;
+}
 afterEach(async () => {
+  for (const holder of holders.splice(0)) holder.end();
   for (const ws of websocket.clients) ws.terminate();
   await new Promise<void>(resolve => websocket.close(() => resolve()));
   await new Promise<void>(resolve => server.close(() => resolve()));
@@ -232,7 +240,7 @@ it('matches the structured bound address, ignoring the displayed text and the he
 });
 
 it('rechecks authority after Codex discovery and before the thread update',async()=>{
-  const holder = new CodexApprovalHolder(join(root,'fixture-approvals'));
+  const holder = approvals();
   holder.connected();
   const c = new NativeCodexConversation(socket,'eligible','cid',()=>{},holder.directory);
   const guard = ()=>{if(modelListed)throw new FleetError('unauthorized','expired')};
@@ -245,7 +253,7 @@ it('rechecks authority after Codex discovery and before the thread update',async
 
 it.each(['before','reject','close','timeout'] as const)('classifies an access update when the provider responds with %s',async mode=>{
   settingReply=mode;
-  const holder = new CodexApprovalHolder(join(root,'fixture-approvals'));
+  const holder = approvals();
   holder.connected();
   const native = new NativeCodexConversation(socket,'eligible','cid',()=>{},holder.directory);
   const request = native.updateSettings('change-permissions',{access:'ask'});
@@ -258,7 +266,7 @@ it.each(['before','reject','close','timeout'] as const)('classifies an access up
 
 it.each(['close','reject','before'] as const)('projects %s from native settings to live settings and reconciles only a fresh model report',async mode=>{
   const {NativeConversation}=await import('../src/application/native-conversation.js');
-  const holder = new CodexApprovalHolder(join(root,'fixture-approvals'));
+  const holder = approvals();
   holder.connected();
   const native = new NativeCodexConversation(socket,'eligible','cid',()=>{},holder.directory);
   let report={settingsAt:1,settings:{model:'old'}};
