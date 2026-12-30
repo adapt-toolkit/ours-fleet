@@ -105,14 +105,16 @@ it('publishes the agent’s explicit question only to its own conversation', asy
     store.close();
   }
 });
-it('reminds the agent on startup and resume to acknowledge, publish progress and share the outcome with runtime mission tools', async () => {
+it('reminds the agent on startup and resume to acknowledge once, send no timed updates and deliver the outcome once with runtime mission tools', async () => {
   const { first } = await provision();
   const { managedStartupPrompt } = await import('../src/startup-prompt.js');
   for (const mode of ['fresh', 'resume'] as const) {
     const startup = managedStartupPrompt(first.runtime.dir, mode);
     expect(startup).toContain('fleet_assistant_publish');
     expect(startup).toMatch(/immediately.*first step/i);
-    expect(startup).toMatch(/progress.*minute/i);
+    expect(startup).not.toMatch(/about a minute|regularly thereafter/i);
+    expect(startup).toContain('Send no timed or periodic');
+    expect(startup).toContain('Deliver the outcome once');
     expect(startup).toContain('fleet_assistant_task');
   }
 });

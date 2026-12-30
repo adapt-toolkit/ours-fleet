@@ -3,6 +3,7 @@ import { APP_GUIDE_URL } from './app-guide.js';
 export { APP_GUIDE_URL } from './app-guide.js';
 import { addressNote } from './application/agent-contact.js';
 import { isSessionBackend } from './session/backends.js';
+import { OWNER_ATTENTION_RULES } from './owner-attention.js';
 import { ownerChannelInstructions, ownerTelegramChannel } from './web/telegram-routes.js';
 import { personalChatGuidance } from './assistant-chat/guidance.js';
 import { userInfo } from 'node:os';
@@ -49,28 +50,26 @@ function selfReminderGuidance(role: ResolvedRole): string[] {
 }
 
 /**
- * Every managed agent: anything that needs the Owner's attention or decision is a native status by default, so it
- * reaches the Owner's feed and devices and an answer comes back typed. Internal coordination stays internal.
+ * Every managed agent: what needs the Owner is a native status, so it reaches the Owner's feed and devices and an
+ * answer comes back typed. Everything else stays where the work is.
  */
 function ownerAttentionGuidance(role: ResolvedRole): string[] {
   if (!managedSession(role)) return [];
   return [
-    '', '## Owner attention and decisions: statuses first',
-    'When something needs the Owner, publish a native status with `fleet_status_publish` instead of asking or',
-    'reporting in plain text. This is the default for every Owner-directed request in this role, a mission, a',
-    'persistent session or a standalone one:',
+    '', '## Owner attention: only what needs them, once',
+    'Statuses keep the Owner focused on what matters. Each one interrupts them.',
+    ...OWNER_ATTENTION_RULES,
+    'When a status is due and yours to send, use `fleet_status_publish` instead of plain text:',
     '- `question` for any choice or input you need: `single` or `multi` with 2–12 options (mark one `recommended`',
     '  when you have a view; `allowOther` for free text), or `text`. Ask only for a decision the Owner needs to make.',
     '  Make it self-contained; the Owner may read only the card. The answer arrives in your',
     '  session as a message; until then, do not repeat the question in chat.',
     '- `secret` for credentials: supply secret_path for a new file in an existing directory on this host. Only the',
     '  file receipt reaches you. Configure the tool using that file. Never read or echo its contents into the session.',
-    '- `alert` when you are blocked or something failed and the Owner must look.',
-    '- `update` for a result the Owner would want to know without asking.',
-    'Keep the existing channels for everything else: answer the Owner in the same session or chat they wrote in,',
-    'and keep routine coordination (room messages, peer DMs and mission records) internal. Do not mirror a',
-    'status into chat, and do not post routine steps as statuses. If the status tools are unavailable, say so and',
-    'ask in your normal channel.',
+    '- `alert` when only the Owner can unblock the work or must look at a failure.',
+    '- `update` for a finished result the Owner wants to know about, not for progress.',
+    'Answer the Owner in the same session or chat they wrote in. Keep room messages, peer DMs and mission records',
+    'internal. If the status tools are unavailable, say so and ask in your normal channel.',
   ];
 }
 
@@ -140,14 +139,14 @@ function taskReviewGuidance(taskId: string | undefined): string[] {
     'Preparing it grants no lifecycle authority: move the task to Review only when your instructions grant',
     'that; otherwise hand the complete package to your authorized coordinator.',
     'To review holds one current request for human review or decision: that final package, or one specific',
-    'Owner decision that blocks the work (ask the decision itself as a `question` status, below; To review',
-    'holds its supporting material). It is not agent review or an evidence archive. After the Owner',
-    'answers, its writer clears it: read `revision` with `fleet_task_review_show`, then call',
+    'Owner decision that needs files or long material. Ask a decision that fits on a card as a `question` status',
+    'instead, never both. It is not agent review or an evidence archive. After the Owner answers,',
+    'its writer clears it: read `revision` with `fleet_task_review_show`, then call',
     '`fleet_task_review_clear` with `expected_revision` (or',
     `\`ours-fleet task review-package ${taskId} --clear --expected-revision <n>\`); a conflict means newer content.`,
-    'The task **Progress** log (`fleet_task_progress_list`) holds significant verified facts for the Owner, at',
-    'most 400 characters each. Append to it only when your role instructions make you its writer; otherwise',
-    'post such facts in the room.',
+    'The task **Progress** log (`fleet_task_progress_list`) is the mission\'s record of significant verified facts,',
+    'at most 400 characters each. The Owner reads it on the mission; it notifies nobody and is not a way to reach',
+    'them. Append to it only when your role instructions make you its writer; otherwise post such facts in the room.',
   ];
 }
 
@@ -319,7 +318,7 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     if (role.mission) L.push('', '## Mission', role.mission.trim());
   }
 
-  const chat = personalChatGuidance(opts.stateDir,opts.personalConversation);
+  const chat = personalChatGuidance(opts.stateDir,opts.personalConversation,managedSession(role));
   if (chat) L.push('', role.name==='Assistant'?'## Personal Assistant conversation':'## Personal conversation', chat);
 
   // The Owner's primary channel, chosen in Ours App: a private Telegram chat routed to the Assistant. A change while
@@ -354,7 +353,7 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     L.push('  deterministically routes that final response back to the owner.');
     if (role.owner_channel.agent) {
       L.push('- A question, decision, blocker or result for the Owner is a status (see "Owner attention" below).');
-      L.push(`  For any other non-final owner message—progress or a proactive note—`);
+      L.push('  Send no progress notes. When the Owner needs a non-final message that is not one of those,');
       L.push(`  call **${v.sendTool}** to contact **${role.owner_channel.identity}** from your normal`);
       L.push(`  bound **${id}** identity. Do not include a task/request ID, phase, reply reference,`);
       L.push('  or routing command. Fleet accepts only your configured authenticated CID and forwards');
@@ -396,8 +395,9 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     L.push(...(opts.managedCli ?? []));
   }
   if (role.coordinator) {
-    L.push(`For an assigned task, ANNOUNCE yourself: call **${v.sendTool}** to contact "${role.coordinator}"${addressNote(role.coordinator)}.`);
-    L.push('After console readiness, name the actual task and your next action. An idle launch needs no coordinator call.');
+    L.push(`For an assigned task without a mission room, announce yourself once: call **${v.sendTool}** to contact "${role.coordinator}"${addressNote(role.coordinator)}.`);
+    L.push('After console readiness, name the actual task and your next action. Work in a mission room is acknowledged in');
+    L.push('that room only. An idle launch needs no coordinator call.');
     L.push(...coordinatorName(role.coordinator));
     L.push(`Await messages. When the monitor wakes you (or the owner requests a manual check),`);
     L.push(`   call **${v.getMessagesTool}**, act, and reply.`);

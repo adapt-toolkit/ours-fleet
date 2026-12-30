@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 
-import { acknowledgeTaskProgress, contributionUnread, createTask, getTask, tasksDir } from '../src/rooms-tasks/task-state.js';
+import { acknowledgeTaskReview, contributionUnread, createTask, getTask, tasksDir } from '../src/rooms-tasks/task-state.js';
 import { appendTaskProgress, clearTaskReview, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
 import { listTaskContributions } from '../src/rooms-tasks/task-contributions.js';
 import { listFeed, markFeedItemSeen } from '../src/statuses/status-feed.js';
@@ -31,37 +31,35 @@ function mission() {
   return { task, question, entry, standalone };
 }
 
-it('the mission feed shows its agents\' statuses plus Progress and To Review, chronologically and without copying them', () => {
+it('the mission feed shows its agents\' statuses plus To Review, never Progress, chronologically and without copying them', () => {
   const { task, question, entry, standalone } = mission();
   const feed = listFeed({ kind: 'mission', taskId: task.task_id });
   expect(feed.items.map(item => [item.kind, item.status_id])).toEqual([
-    ['question', question.status_id], ['progress', `progress:${task.task_id}:${entry.id}`], ['review', `review:${task.task_id}`]]);
-  expect(feed.items[1]).toMatchObject({ title: 'PR opened: https://example.test/pr/1 second line', revision: 1, seen: false, state: 'active',
-    author: { role: 'dev-1', identity_cid: DEV }, projected: { task_title: 'Mission', entry_id: entry.id } });
-  expect(feed.items[2]).toMatchObject({ title: 'Ready for review', revision: 1, seen: false });
-  expect(feed.items[2]).not.toHaveProperty('author');
-  expect(feed).toMatchObject({ total: 3, unseen: 3, opens_at: question.status_id });
-  // Global includes everything; the agent scope includes the agent's own Progress; nothing was copied into the status store.
+    ['question', question.status_id], ['review', `review:${task.task_id}`]]);
+  expect(feed.items[1]).toMatchObject({ title: 'Ready for review', revision: 1, seen: false, projected: { task_title: 'Mission' } });
+  expect(feed.items[1]).not.toHaveProperty('author');
+  expect(feed).toMatchObject({ total: 2, unseen: 2, opens_at: question.status_id });
+  // The entry stays on the mission, and is addressable by no feed scope or status ID.
+  expect(getTask(task.task_id).progress).toEqual([entry]);
+  expect(() => markFeedItemSeen(`progress:${task.task_id}:${entry.id}`, 1)).toThrow(StatusError);
+  expect(listFeed({ kind: 'global' }).items.some(item => item.kind === 'progress')).toBe(false);
   expect(listFeed({ kind: 'global' }).items.map(item => item.status_id)).toContain(standalone.status_id);
-  expect(listFeed({ kind: 'agent', identityCid: DEV }).items.map(item => item.kind)).toEqual(['question', 'progress']);
+  expect(listFeed({ kind: 'agent', identityCid: DEV }).items.map(item => item.kind)).toEqual(['question']);
   expect(existsSync(join(statusesDir(), DEV))).toBe(true);
-  expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.filter(item => item.projected)).toHaveLength(2);
+  expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.filter(item => item.projected)).toHaveLength(1);
 });
 
 it('seen in the feed and read on the task page are the same marker, both ways', () => {
-  const { task, entry } = mission();
-  const progressId = `progress:${task.task_id}:${entry.id}`;
-  expect(markFeedItemSeen(progressId, 1)).toEqual({ seen: true });
-  expect(contributionUnread(getTask(task.task_id)).progress).toBe(0);
-  expect(listTaskContributions().items.find(item => item.kind === 'progress')!.unread).toBe(false);
-  // Read on the task page first: the feed shows it seen.
-  const second = appendTaskProgress(task.task_id, { text: 'Second milestone', author: agentAuthor }).entry;
-  expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.find(item => item.status_id.endsWith(second.id))!.seen).toBe(false);
-  acknowledgeTaskProgress(task.task_id, [second.id]);
-  expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.find(item => item.status_id.endsWith(second.id))!.seen).toBe(true);
-  // The review package uses the review revision marker.
+  const { task } = mission();
+  const seen = () => listFeed({ kind: 'mission', taskId: task.task_id }).items.find(item => item.kind === 'review')!.seen;
   expect(markFeedItemSeen(`review:${task.task_id}`, 1)).toEqual({ seen: true });
   expect(contributionUnread(getTask(task.task_id)).review).toBe(false);
+  expect(listTaskContributions().items[0]!.unread).toBe(false);
+  // Read on the task page first: the feed shows it seen.
+  setTaskReviewMarkdown(task.task_id, { markdown: '# Revised', expectedMarkdown: '# Ready for review\n\nbody', author: agentAuthor });
+  expect(seen()).toBe(false);
+  acknowledgeTaskReview(task.task_id, 2);
+  expect(seen()).toBe(true);
 });
 
 it('a new review revision raises the status revision and makes it unseen again; a cleared package shows cleared', () => {
@@ -71,7 +69,8 @@ it('a new review revision raises the status revision and makes it unseen again; 
   const revised = listFeed({ kind: 'mission', taskId: task.task_id }).items.find(item => item.kind === 'review')!;
   expect(revised).toMatchObject({ status_id: `review:${task.task_id}`, revision: 2, seen: false, title: 'Revised', author: { role: 'dev-1' } });
   clearTaskReview(task.task_id, { expectedRevision: 2, author: operator });
-  expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.find(item => item.kind === 'review')).toMatchObject({ state: 'cleared', revision: 3 });
+  expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.find(item => item.kind === 'review')).toMatchObject({ state: 'cleared', revision: 3, seen: true });
+  expect(listFeed({ kind: 'mission', taskId: task.task_id }, { eligible: true }).items.map(item => item.kind)).toEqual(['question']);
 });
 
 it('refuses unknown or malformed projected identities and impossible revisions', () => {
@@ -84,7 +83,7 @@ it('refuses unknown or malformed projected identities and impossible revisions',
 it('an unreadable task record is reported, never certified as caught up; readable items stay available', () => {
   const { task, question } = mission();
   const other = createTask({ title: 'Readable', origin: { type: 'cli' }, start: false });
-  appendTaskProgress(other.task_id, { text: 'Readable milestone', author: agentAuthor });
+  setTaskReviewMarkdown(other.task_id, { markdown: 'Readable package', expectedMarkdown: '', author: agentAuthor });
   // Everything readable is seen or answered.
   for (const item of listFeed({ kind: 'global' }).items) if (item.projected || item.kind !== 'question') markFeedItemSeen(item.status_id, item.revision);
   recordAnswerFor(question.status_id);

@@ -216,7 +216,7 @@ it('checks the live target for every operation and never resolves a file from an
       (_, i) =>
         publishStatus(
           { personal: binding, role: 'Analyst', identityCid: binding.cid },
-          { kind: 'update', title: 'New', body: 'Batch', request_key: 'batch' + i },
+          { kind: 'update', title: 'New', body: 'Batch ' + i, request_key: 'batch' + i },
         ).status,
     );
     const snapshot = (await get(a + '/summary' + query(current))).json();

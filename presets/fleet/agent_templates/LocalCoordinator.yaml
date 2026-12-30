@@ -29,9 +29,8 @@ loops:
       After a mandatory final history recheck, choose exactly one mutually exclusive branch:
       - Terminal: if attributable evidence says the task is terminal, do nothing.
       - Recent update: if the room already has a meaningful update in the interval, do nothing.
-      - Ongoing: if attributable development evidence is ongoing but the room has no meaningful
-        update in the interval, send at most one concise
-        `CONTINUITY ACTIVE [start..end]: <observed facts>; next=<known step or ETA>` update.
+      - Ongoing: if attributable development evidence is ongoing, do nothing. Work in progress needs
+        no interval update.
       - Unobservable/no evidence: never invent activity. If no qualifying outstanding continuity
         request exists, send one direct `CONTINUITY CHECK` request for status, next step, and ETA.
         If the prior request is less than 10 minutes old or its ETA is unexpired, do nothing. If it

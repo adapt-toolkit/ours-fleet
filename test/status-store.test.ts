@@ -1,12 +1,15 @@
 import { agentId } from './fixtures/agent-id.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { STATUS_KINDS, statusKind } from '../src/statuses/status-kinds.js';
 import {
   closeStatus, deleteAuthorStatuses, deleteTaskStatuses, findStatus, listAllStatuses, listAuthorStatuses, publishStatus,
-  statusesDir, StatusError, STATUS_BODY_MAX_BYTES,
+  markStatusSeen, pendingStatusNotifications, statusesDir, StatusError, STATUS_BODY_MAX_BYTES,
 } from '../src/statuses/status-store.js';
 
 const A = agentId('Helper') + '@' + 'a1'.repeat(32), B = agentId('Dev') + '@' + 'b2'.repeat(32);
@@ -139,6 +142,63 @@ describe('close', () => {
   });
 });
 
+describe('the same news waiting for the Owner', () => {
+  const other = { ...missionAgent, identityCid: agentId('other') + '@' + 'c'.repeat(64), role: 'other' };
+
+  it('is not published twice by one author, or by two agents of one mission, while it is unseen', () => {
+    const first = publishStatus(missionAgent, update({ request_key: 'a' })).status;
+    expect(publishStatus(missionAgent, update({ request_key: 'b', body: `  ${update().body}\n` })))
+      .toMatchObject({ duplicate: true, replayed: true, status: { status_id: first.status_id } });
+    expect(publishStatus(other, update())).toMatchObject({ duplicate: true, status: { status_id: first.status_id } });
+    expect(listAllStatuses()).toHaveLength(1);
+    expect(pendingStatusNotifications().flatMap(item => item.events)).toHaveLength(1);
+    // Different content, kind or mission is other news.
+    expect(publishStatus(other, update({ title: 'Something else' })).duplicate).toBeUndefined();
+    expect(publishStatus(other, update({ kind: 'alert' })).duplicate).toBeUndefined();
+    expect(publishStatus({ ...other, taskId: 'task_T2' }, update()).duplicate).toBeUndefined();
+    // Also for the same author: a blocker in another mission, or outside any, is never lost.
+    expect(publishStatus({ ...missionAgent, taskId: 'task_T3' }, update()).duplicate).toBeUndefined();
+    expect(publishStatus({ ...missionAgent, taskId: undefined }, update()).duplicate).toBeUndefined();
+  });
+
+  it('keeps the outcome of a held-back request_key after the first status is seen or closed', () => {
+    const first = publishStatus(missionAgent, update({ request_key: 'a' })).status;
+    const held = () => publishStatus(other, update({ request_key: 'c' }));
+    expect(held()).toMatchObject({ duplicate: true, status: { status_id: first.status_id } });
+    markStatusSeen(first.status_id, 1);
+    expect(held()).toMatchObject({ duplicate: true, replayed: true, status: { status_id: first.status_id } });
+    closeStatus(missionAgent, first.status_id, 'outdated');
+    expect(held()).toMatchObject({ duplicate: true, status: { status_id: first.status_id, state: 'closed' } });
+    for (const changed of [update({ title: 'Other', request_key: 'c' }), question({ request_key: 'c' })])
+      expect(code(() => publishStatus(other, changed))[0]).toBe('idempotency_conflict');
+    expect(listAllStatuses()).toHaveLength(1);
+    // Deleting the mission removes the record too: the key is free again.
+    deleteTaskStatuses('task_T1');
+    expect(held().duplicate).toBeUndefined();
+  });
+
+  it('is published once when agents of one mission publish it at the same moment', async () => {
+    const script = join(process.env.OURS_FLEET_HOME!, 'publish.mjs'), start = Date.now() + 1500;
+    writeFileSync(script, `import { publishStatus } from ${JSON.stringify(pathToFileURL(resolve('dist/statuses/status-store.js')).href)};
+const [cid, at] = process.argv.slice(2);
+while (Date.now() < Number(at));
+publishStatus({ identityCid: cid, role: 'dev', taskId: 'task_T1' }, { kind: 'alert', title: 'Blocked', body: '' });`);
+    const authors = Array.from({ length: 4 }, (_, index) => agentId(`racer-${index}`) + '@' + 'c'.repeat(64));
+    await Promise.all(authors.map(cid => promisify(execFile)(process.execPath, [script, cid, String(start)])));
+    expect(listAllStatuses()).toHaveLength(1);
+  }, 30_000);
+
+  it('is published again once the Owner saw or the author closed it; questions are never merged', () => {
+    const first = publishStatus(standalone, update()).status;
+    markStatusSeen(first.status_id, 1);
+    const again = publishStatus(standalone, update());
+    expect(again.duplicate).toBeUndefined();
+    closeStatus(standalone, again.status.status_id, 'outdated');
+    expect(publishStatus(standalone, update()).duplicate).toBeUndefined();
+    expect(publishStatus(standalone, question()).status.status_id).not.toBe(publishStatus(standalone, question()).status.status_id);
+  });
+});
+
 describe('retention', () => {
   it('keeps statuses with no expiry; mission deletion removes only that mission\'s statuses', () => {
     const open = publishStatus(standalone, question(), new Date('2026-09-01T00:00:00Z')).status;
@@ -161,7 +221,7 @@ describe('retention', () => {
 
 describe('kind registry', () => {
   it('lists the initial kinds with answerability and push templates; unknown kinds have no spec', () => {
-    expect(Object.keys(STATUS_KINDS)).toEqual(['update', 'secret', 'question', 'alert', 'progress', 'review', 'permission']);
+    expect(Object.keys(STATUS_KINDS)).toEqual(['update', 'secret', 'question', 'alert', 'review', 'permission']);
     expect(statusKind('secret')).toMatchObject({ publishable: true, answerable: true });
     expect(statusKind('question')).toMatchObject({ publishable: true, answerable: true, push: '<Agent> asks: <title>' });
     expect(statusKind('permission')).toMatchObject({ publishable: false, answerable: true });

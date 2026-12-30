@@ -1,3 +1,5 @@
+import { listFeed } from '../src/statuses/status-feed.js';
+import { listTaskContributions } from '../src/rooms-tasks/task-contributions.js';
 import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
@@ -265,6 +267,10 @@ it('records a post-start clarification once and leaves the sealed team and task 
   await expect(invoke({ ...request, text: 'Changed.' })).rejects.toThrow();
   const task = getTask(taskId);
   expect(task.progress?.map((p) => p.text)).toEqual(['Include mobile.']);
+  // The Owner's own clarification is recorded on the mission only: no Feed card, no notification.
+  expect(listFeed({ kind: 'global' }).items).toEqual([]);
+  expect(listTaskContributions().unread_total).toBe(0);
+  expect(JSON.stringify(task.notification_events ?? [])).not.toContain('Include mobile.');
   expect(task.brief).toBe(draft.brief);
   expect(task.assistant_team).toEqual(started.assistant_team);
   expect(start).not.toHaveBeenCalled();

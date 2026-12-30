@@ -470,7 +470,7 @@ loops:                                   # optional; temporary launches only
     initial_delay: 10m                   # default: interval; 0s..30d
     jitter: 30s                          # default: 0s; < interval and <=1h
     enabled: true                        # default true
-    prompt: Continue the assigned work and report only material progress.
+    prompt: Continue the assigned work and report only a result or a blocker.
 ```
 
 Agent Template-local `loops` are limited to 64 entries, implicitly scoped to the temporary agent, and
@@ -681,7 +681,8 @@ Existing customized Engineer files are preserved.
 
 The default `team` gives only its LocalCoordinator Agent Template a 15-minute
 continuity loop. Each idle-only pass uses authenticated assigned-room evidence,
-posts at most one missing interval update or status request, and reports `STALLED`
+posts nothing while work is ongoing, at most one status request when there is no evidence of
+work, and reports `STALLED`
 only after concrete stopped/blocked evidence or the role's documented request/ETA
 window. Stable history/checkpoint fingerprints suppress duplicates; `single` and
 `pair` remain loop-free. This preset does not widen permissions: task planning and

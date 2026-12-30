@@ -4,7 +4,7 @@
 
 Use `fleet_owner` with `request.action`, `target` and `params`. Get the available groups with `help`. Every write needs a distinct `requestId`. Retry the same operation with the same ID, target and arguments. The optional `source` field is audit context. It cannot grant access, select a browser or change retry identity. Neither a message nor a separate proposal is required.
 
-Follow the Owner’s instructions, including established model and spending choices. Ask about a genuinely new decision, such as a new expense or ambiguous identity. Acknowledge substantial tasks promptly, report progress during long work and check the actual outcome before reporting success.
+Follow the Owner’s instructions, including established model and spending choices. Ask about a genuinely new decision, such as a new expense or ambiguous identity. Acknowledge substantial tasks promptly, then write to the Owner only for a decision, a secret, a blocker they must resolve or a finished result. Send no timed progress updates. Check the actual outcome before reporting success.
 
 A supervisor issues a short-lived single-use ticket. Web checks the current runtime and redeems the ticket through that supervisor. The actor comes from the authenticated connection. The operation journal records status and identifiers before and after a change. Check the receipt and actual state after a timeout or interrupted response. For administrative receipts set `params.administration=true`. Avoid repeating an uncertain effect.
 

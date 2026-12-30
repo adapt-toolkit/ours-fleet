@@ -1,3 +1,4 @@
+import { OWNER_ATTENTION_RULES } from '../src/owner-attention.js';
 import { appGuideUrl } from '../src/app-guide.js';
 import { VERSION } from '../src/version.js';
 import { describe, it, expect } from 'vitest';
@@ -38,7 +39,7 @@ describe('generateBriefing', () => {
     expect(generateBriefing(base, vocab, opts)).not.toContain('fleet_reminder_');
   });
 
-  it('makes native statuses the default for Owner attention and decisions in every managed briefing', () => {
+  it('limits native statuses to what needs the Owner, once, in every managed briefing', () => {
     const managed = generateBriefing({ ...base, session: 'codex-app-server' }, vocab, opts);
     const room = generateBriefing({
       ...base, session: 'acp',
@@ -48,11 +49,13 @@ describe('generateBriefing', () => {
       },
     } as ResolvedRole, vocab, opts);
     for (const text of [managed, room]) {
-      expect(text.match(/## Owner attention and decisions: statuses first/g)).toHaveLength(1);
+      expect(text.match(/## Owner attention: only what needs them, once/g)).toHaveLength(1);
       expect(text).toContain('`fleet_status_publish`');
       expect(text).toContain('Ask only for a decision the Owner needs to make');
       expect(text).not.toContain('choosing a room template');
-      expect(text).toMatch(/keep routine coordination \(room messages, peer DMs and mission records\) internal/);
+      for (const rule of OWNER_ATTENTION_RULES) expect(text.split(rule), rule).toHaveLength(2);
+      expect(text).toMatch(/Keep room messages, peer DMs and mission records\ninternal/);
+      expect(text).toContain('`update` for a finished result the Owner wants to know about, not for progress');
     }
     // An unmanaged session has no status tools, so it is not told to use them.
     expect(generateBriefing(base, vocab, opts)).not.toContain('fleet_status_publish');
@@ -75,7 +78,8 @@ describe('generateBriefing', () => {
     expect(task.replace(/\s+/g, ' ')).toMatch(/one current request for human review or decision.*not agent review or an evidence archive/);
     expect(task).not.toContain('fleet_task_progress_append');
     const standalone = generateBriefing({ ...base, session: 'acp', roomMemberStartup: startup } as ResolvedRole, vocab, opts);
-    expect(standalone).not.toContain('To review');
+    expect(standalone).not.toContain('## To review');
+    expect(standalone).not.toContain('fleet_task_review');
   });
 
   it('points every briefing branch at the public app guide; only standalone roles get the demo recipe', () => {
@@ -130,7 +134,7 @@ describe('generateBriefing', () => {
 
   it('announces to coordinator when set, owner-driven otherwise', () => {
     const c = generateBriefing({ ...base, coordinator: 'Coord' }, vocab, opts);
-    expect(c).toContain('ANNOUNCE');
+    expect(c).toContain('announce yourself once');
     expect(c).toContain('"Coord"');
     expect(c).toContain('send_message');
     const o = generateBriefing(base, vocab, opts);
@@ -317,7 +321,7 @@ describe('generateBriefing', () => {
       },
     } as ResolvedRole;
     const b = generateBriefing(role, vocab, opts);
-    const announce = b.indexOf('ANNOUNCE yourself');
+    const announce = b.indexOf('announce yourself once');
     const awaitMail = b.indexOf('Await messages');
     expect(announce).toBeGreaterThanOrEqual(0);
     expect(awaitMail).toBeGreaterThan(announce);
@@ -354,7 +358,7 @@ describe('generateBriefing', () => {
     expect(b).toContain('`ours-fleet://prompt-batch`');
     expect(b).toContain('A provenance block describes only the one text block after it');
     expect(b).toContain('never to the other prompts delivered in the same turn');
-    expect(b).toContain('For any other non-final owner message');
+    expect(b).toContain('Send no progress notes.');
     expect(b).toContain('A question, decision, blocker or result for the Owner is a status');
     expect(b).toContain('contact **Alice-owner**');
     expect(b).toContain('Do not include a task/request ID');

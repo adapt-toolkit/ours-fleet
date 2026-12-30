@@ -110,10 +110,10 @@ export function registerTaskTools(
   }, async args => run(bound => ({ task_id: bound.taskId, ...progressPage(listTaskProgress(bound.taskId), args) })));
 
   server.registerTool('fleet_task_progress_append', {
-    description: 'Append ONE significant, verified fact the Owner should know to your task\'s Progress log: delivered behavior, root cause, '
-      + 'measured result with a valid comparison, PR or publication, important blocker, changed scope, or a required Owner decision '
-      + '(e.g. "Owner review required: choose the deployment option in To review."). Lead with the result and name the actor; '
-      + 'one fact per entry, in the task\'s language. Not for routine status, handoffs or review chatter. '
+    description: 'Append ONE significant, verified fact to your task\'s Progress log: delivered behavior, root cause, '
+      + 'measured result with a valid comparison, PR or publication, important blocker, or a significant change of scope that no clarification already records. '
+      + 'The Owner reads it on the mission; it notifies nobody, so it is not a way to ask or reach them. Lead with the result and name the actor; '
+      + 'one fact per entry, in the task\'s language. Not for routine status, handoffs, review chatter or repeating the Owner\'s request. '
       + 'Entries are permanent and shown to the Owner as written. Repeating a call with the same request_key and text returns the original entry.',
     inputSchema: {
       text: z.string().describe(`Entry text, kept exactly as written: at most ${PROGRESS_TEXT_MAX} Unicode characters (code points); longer text is refused, not cut.`),
@@ -149,7 +149,7 @@ export function registerTaskTools(
   server.registerTool('fleet_task_review_clear', {
     description: 'Clear your task\'s resolved To review request after the Owner answered it in the room: removes the Markdown and every attached file in one change. '
       + 'Pass the revision from your last fleet_task_review_show; if the package changed since, nothing is removed and you get a conflict. '
-      + 'Record the Owner\'s decision in Progress or the room first. Pass markdown to write the next request in the same fenced change.',
+      + 'The Owner\'s answer itself needs no Progress entry. Pass markdown to write the next request in the same fenced change.',
     inputSchema: {
       expected_revision: z.number().int().describe('review.revision as you last read it with fleet_task_review_show.'),
       markdown: z.string().optional().describe(`Optional Markdown of the next request (max ${REVIEW_MARKDOWN_MAX} characters), written in the same change.`),

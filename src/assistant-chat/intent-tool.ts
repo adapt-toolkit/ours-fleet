@@ -73,7 +73,7 @@ export function registerIntentTool(
     'fleet_assistant_task',
     {
       description:
-        existingMissionRoute + ' Plan assigned work as your own Fleet agent. Use a stable requestId per operation and reuse it on retries. Source is optional audit context. No chat, reservation or fresh Owner message is required. Create all distinct tasks in drafts. Use the returned taskId and version to edit, start or continue a task. Single, pair and team are presets. Custom teams can include one or more independent seats with optional dependencies, including just a coordinator or researcher. Use agreed Brain presets or explicit harness, session, model and effort. Ask only about a new decision or spending change. Clarify adds progress after startup.',
+        existingMissionRoute + ' Plan assigned work as your own Fleet agent. Use a stable requestId per operation and reuse it on retries. Source is optional audit context. No chat, reservation or fresh Owner message is required. Create all distinct tasks in drafts. Use the returned taskId and version to edit, start or continue a task. Single, pair and team are presets. Custom teams can include one or more independent seats with optional dependencies, including just a coordinator or researcher. Use agreed Brain presets or explicit harness, session, model and effort. Ask only about a new decision or spending change. Clarify records a scope change in the mission Progress after startup. It notifies nobody: tell the room when members must act on it, and never publish it back to the Owner.',
       inputSchema: {request},
     },
     async (input) => {

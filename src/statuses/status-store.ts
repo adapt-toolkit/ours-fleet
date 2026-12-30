@@ -10,7 +10,7 @@ import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
  * no automatic pruning or expiry.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { writeFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
@@ -190,6 +190,12 @@ const authorDir = (cid: string) => join(statusesDir(), cid);
 const statusFile = (id: string) => PERMISSION_STATUS_ID.test(id) ? `pm_${createHash('sha256').update(id).digest('hex').slice(0, 40)}` : id;
 const statusPath = (cid: string, id: string) => join(authorDir(cid), `${statusFile(id)}.json`);
 const authorLock = (cid: string) => join(statusesDir(), '.locks', cid);
+/** Taken before the author lock: agents of one mission decide one at a time whether the same news is already waiting. */
+const missionLock = (taskId: string) => join(statusesDir(), '.locks', 'mission-' + createHash('sha256').update(taskId).digest('hex').slice(0, 40));
+/** The outcome of a keyed publication held back as a duplicate: where its request_key leads, whatever happens to that status. */
+interface Repeat { status_id: string; content: string; scope?: string; task_id?: string }
+const repeatPath = (cid: string, id: string) => join(authorDir(cid), `.repeat-${id}`);
+const readRepeat = (path: string) => JSON.parse(readFileSync(path, 'utf8')) as Repeat;
 
 const codePoints = (value: string) => [...value].length;
 const invalid = (message: string): never => { throw new StatusError('invalid_request', message); };
@@ -376,7 +382,23 @@ function newStatusId(cid: string, requestKey?: string): string {
 const content = (record: Pick<StatusRecord, 'kind' | 'secret_path' | 'title' | 'body' | 'attachments' | 'interaction' | 'supersedes' | 'task_id'>) =>
   canonicalJson([record.kind, record.secret_path ?? null, record.title, record.body, record.attachments, record.interaction ?? null, record.supersedes ?? null, record.task_id ?? null]);
 
-export interface PublishResult { status: StatusRecord; replayed: boolean; superseded?: StatusRecord }
+export interface PublishResult { status: StatusRecord; replayed: boolean; superseded?: StatusRecord;
+  /** Nothing was published: the Owner already has this same news waiting, unseen, as `status`. */
+  duplicate?: true }
+
+/**
+ * The same update or alert (kind, title, body and files, ignoring spacing) that is still waiting unseen for the Owner:
+ * from this author in the same mission (or outside any), or from another author in the same mission. Once the Owner has seen it, or it was closed, equal text
+ * can be a new event and is published. Telegram delivery has no seen state, so nothing is held back there. Questions
+ * and secrets are never merged: each one's answer belongs to its own author.
+ */
+function waitingDuplicate(record: StatusRecord, scope?: string): StatusRecord | undefined {
+  if (record.kind !== 'update' && record.kind !== 'alert') return undefined;
+  const news = (status: StatusRecord) => canonicalJson([status.kind, ...[status.title, status.body].map(text => text.replace(/\s+/g, ' ').trim()), status.attachments]);
+  const own = record.author.identity_cid, text = news(record);
+  return (record.task_id ? listAllStatuses() : listAuthorStatuses(own)).find(status => status.state === 'active' && !statusSeen(status)
+    && status.personal?.scope === scope && status.task_id === record.task_id && news(status) === text);
+}
 
 /** Publish a native status for the authenticated author; a question may supersede (close) the author's older question. */
 export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, now = new Date()): PublishResult {
@@ -385,7 +407,7 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
   const cid = binding.identityCid;
   const personal = input.kind==='secret'?undefined:binding.personal;
   if(personal && (!input.request_key||binding.role!==personal.runtime.role||personal.cid!==cid||binding.taskId))invalid('personal publications require a request_key and the matching agent binding');
-  const publish=()=>withSynchronousFileLock(authorLock(cid), () => {
+  const publish=():PublishResult=>withSynchronousFileLock(authorLock(cid), () => {
     recoverReplacement(cid);
     const id = newStatusId(cid, input.request_key);
     const at = now.toISOString();
@@ -435,6 +457,24 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       if (completed) writeStatus(completed);
       return { status: existing, replayed: true, ...(completed ? { superseded: completed } : {}) };
     }
+    const digested = createHash('sha256').update(content(record)).digest('hex');
+    if (input.request_key && existsSync(repeatPath(cid, id))) {
+      const repeat = readRepeat(repeatPath(cid, id));
+      if (repeat.scope !== personal?.scope) throw new StatusError('forbidden', 'different conversation');
+      if (repeat.content !== digested) throw new StatusError('idempotency_conflict', 'request_key was already used for a different status');
+      const first = findStatus(repeat.status_id);
+      if (first) return { status: first, replayed: true, duplicate: true };
+    }
+    const waiting = waitingDuplicate(record, personal?.scope);
+    if (waiting) {
+      if (input.request_key) {
+        const repeat: Repeat = { status_id: waiting.status_id, content: digested,
+          ...(personal ? { scope: personal.scope } : {}), ...(binding.taskId ? { task_id: binding.taskId } : {}) };
+        mkdirSync(authorDir(cid), { recursive: true, mode: 0o700 });
+        replaceFileAtomically(repeatPath(cid, id), JSON.stringify(repeat), 0o600, {}, { durable: true });
+      }
+      return { status: waiting, replayed: true, duplicate: true };
+    }
     const superseded = supersede(id);
     // The new question is stored first: a crash between the two writes leaves both open, never a closed question
     // whose replacement does not exist. A retried publish (same request_key) then completes the supersede.
@@ -451,6 +491,7 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
     if(personal&&superseded)rmSync(join(authorDir(cid),'.replacement'),{force:true});
     return { status: record, replayed: false, ...(superseded ? { superseded } : {}) };
   });
+  if (binding.taskId && (input.kind === 'update' || input.kind === 'alert')) return withSynchronousFileLock(missionLock(binding.taskId), publish);
   return personal?fenced(personal,publish):publish();
 }
 
@@ -794,6 +835,8 @@ export function deleteTaskStatuses(taskId: string): number {
         try { record = readStatus(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
         if (record.task_id === taskId) { rmSync(path, { force: true }); removed++; }
       }
+      for (const name of readdirSync(authorDir(cid)).filter(name => name.startsWith('.repeat-')))
+        if (readRepeat(join(authorDir(cid), name)).task_id === taskId) rmSync(join(authorDir(cid), name), { force: true });
     });
   }
   return removed;
