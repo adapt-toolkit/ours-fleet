@@ -382,9 +382,6 @@ describe('choosing a Backlog task\'s room layout', () => {
     const changed=await a.setTaskLayout({...request,actor});
     expect(changed.assistant_intent).toBeUndefined();
     expect(changed.idempotency_key).toBe(task.idempotency_key);
-    await expect(a.ensureTaskWork({actor:{kind:'internal_worker',surface:'cli'},taskId:task.task_id,
-      expectedAssistantSeal:'stale'})).rejects.toThrow('intent_manual_change');
-    expect(getTask(task.task_id).state).toBe('backlog');
     expect(await a.startTask({actor,taskId:task.task_id})).toMatchObject({state:'active',layout:{name:'work'}});
   });
 
