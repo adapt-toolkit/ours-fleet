@@ -92,7 +92,7 @@ function missionMembers(taskId: string): Set<string> {
   catch { return new Set(); }
   const cids = (task.member_roles ?? []).map(member => member.identity_cid);
   if (!TASK_TERMINAL_STATES.includes(task.state))
-    cids.push(...layoutMembers(task.layout?.run_id), ...listAssociations()
+    cids.push(...layoutMembers(task.layout?.run_id), ...listAssociations({ skipUnreadable: true })
       .filter(link => link.taskId === taskId && (link.state === 'attached' || link.state === 'leaving')).map(link => link.cid));
   return new Set(cids.filter(Boolean).map(canonicalAddress));
 }

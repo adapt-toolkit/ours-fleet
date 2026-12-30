@@ -144,6 +144,16 @@ describe('mission scope holds its members', () => {
     expect(titles()).toEqual([]);
   });
 
+  it('one damaged session link leaves the other sessions and the mission\'s own statuses in place', () => {
+    const { task, link } = layoutMission();
+    link('attached');
+    for (const [name, text] of [['torn', '{'], ['no-identity', JSON.stringify({ version: 1, roleId: 'x', taskId: task.task_id, state: 'attached' })]])
+      writeFileSync(join(stateRoot(), 'session-associations', 'links', `${name}.json`), text!);
+    const attached = publishStatus({ identityCid: AGENT, role: 'attached' }, { kind: 'alert', title: 'attached', body: '' }, at(1)).status;
+    const bound = publishStatus({ identityCid: OUTSIDER, role: 'dev', taskId: task.task_id }, { kind: 'alert', title: 'bound', body: '' }, at(2)).status;
+    expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.map(item => item.status_id)).toEqual([attached.status_id, bound.status_id]);
+  });
+
   it('stays readable when the layout run cannot be read', () => {
     const { task, runPath } = layoutMission();
     writeFileSync(runPath, '{');

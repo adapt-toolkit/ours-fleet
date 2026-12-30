@@ -26,5 +26,6 @@ rooms:
       LocalCoordinator instructions, member replies, routine state, evidence, and ordinary errors stay in this room.
       LocalCoordinator is not a separate reporting channel. Direct contact with the Owner's personal agent is reserved for a confirmed blocker or infrastructure or orchestration problem requiring Fleet-level action.
       LocalCoordinator has no Fleet lifecycle or agent-management authority.
+      Mission Progress is only for milestones from the agents' side, never the Owner's commands, corrections or clarifications. Each entry is shown to the Owner as a status, so no separate status or message may repeat it.
     quiet_membership: false
     anonymous: false

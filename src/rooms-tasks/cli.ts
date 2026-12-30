@@ -1016,7 +1016,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     });
 
   taskCmd.command('progress <id>')
-    .description('read the task Progress log, or append one significant milestone with --text')
+    .description('read the task Progress log, or append one significant milestone from the agents\' side with --text (never the Owner\'s input). The Owner is shown each entry as a status, so do not repeat it')
     .option('--text <text>', 'milestone text to append, kept exactly as written')
     .option('--text-file <path>', 'milestone text to append, from a file')
     .option('--request-key <key>', 'retry key: repeating the same key and text returns the original entry')

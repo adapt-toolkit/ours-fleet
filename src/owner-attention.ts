@@ -1,3 +1,7 @@
+/** The Progress rule as one line, for room contracts; the packaged Room Layouts and Room Templates carry the same text. */
+export const PROGRESS_RULE = 'Mission Progress is only for milestones from the agents\' side, never the Owner\'s commands, '
+  + 'corrections or clarifications. Each entry is shown to the Owner as a status, so no separate status or message may repeat it.';
+
 /**
  * The one text about when agents write to the Owner. Every generated briefing and personal-chat instruction uses it, and
  * the packaged role charters and tool descriptions follow it; change the rule here first.

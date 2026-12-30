@@ -1,3 +1,4 @@
+import { PROGRESS_RULE } from '../owner-attention.js';
 import { canonicalJson } from '../canonical-json.js';
 import {
   validateEffectiveAgentTemplate,
@@ -134,6 +135,7 @@ export function teamLayout(raw: unknown, limit = 4) {
         roles: Object.fromEntries(seats.map((s) => [s.key, roles[s.purpose]])),
         contract: [
           'Keep routine reports and handoffs here. The Owner accepts the result. No new publishing or deployment authority.',
+          PROGRESS_RULE,
           ...seats.map(
             (s) =>
               s.key +

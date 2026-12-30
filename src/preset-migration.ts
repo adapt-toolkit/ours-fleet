@@ -238,13 +238,24 @@ const TIMED_UPDATES_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = 
   ],
 });
 
-// The packaged revision-18 charters, which said a Progress entry notifies nobody and let the Owner's input be
-// recorded there. Untouched copies adopt the current text; edited ones stay.
+// The packaged revision-18 charters, LocalCoordinator Agent Template and room contracts. They said a Progress entry
+// notifies nobody and let the Owner's input be recorded there, or had no Progress rule. Untouched copies adopt the
+// current text; edited ones stay.
 const SILENT_PROGRESS_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'roles/Coordinator.yaml': ['960d119a1b4602e1ddb8e81c52da9aa9ea774578d4e7d687ebf5925a6a0918de'],
   'roles/Developer.yaml': ['d78ff86c22d1a48b67475d8f8c8d511db981920abf27a26cd7f45243220e9b31'],
   'roles/Engineer.yaml': ['bb90d38f4af35fee3e007b72d62ecd2e088febf9c890059385679ece4bad2d5e'],
   'roles/LocalCoordinator.yaml': ['2e34489a33c0eb064239a4c2d7c8a2d6ab2b47d275e2987dc63a9dc48d4223c2'],
+  'roles/Critic.yaml': ['2def9abbadaef40f9991ccff6682f33ffb7835dcb3f6ef0821b36e154f4b9268'],
+  'agent_templates/LocalCoordinator.yaml': ['42569e0a75f2e7d9a2ac4c2bbc12f4a879e7b4022212a2e839ec6ddaee2979bb'],
+  'room_layouts/engineering.yaml': ['c5f93eb64c59981c9c1ea45ccf6a33ebcb41ca61c591ea0bfe6d6899c93ff372'],
+  'room_templates/engineering.yaml': ['2ea187a4fc10dca018776f0b8d6fa922b1108809ac96182a31252e24a879d4f6'],
+  'room_layouts/pair.yaml': ['b1853b7b4cb138852e310a9d676d28790b1360baea044b617728defb1e5a8ac5'],
+  'room_templates/pair.yaml': ['31127ead919d8dd51c74097da7553fa3a0caa28f69c83b30e796332b6ec092c7'],
+  'room_layouts/single.yaml': ['a2be4e58a1d0b3f57f43990b728397abc9ca8b5e421404827f3ba0c2ff52a960'],
+  'room_templates/single.yaml': ['598608751856b3b5a63e55b60dedfd3aed9a48b95c1a525d6cf09955df85a450'],
+  'room_layouts/team.yaml': ['c5000191397e240afddf49f9fc3b6fd86de726e06892f89cd80d63a0c48c3e78'],
+  'room_templates/team.yaml': ['704561d30117775f07661e02a576408277ea139be8abea299e6357633d99edaf'],
 });
 
 const CURRENT_ROLE_DEFAULTS = new Set([
