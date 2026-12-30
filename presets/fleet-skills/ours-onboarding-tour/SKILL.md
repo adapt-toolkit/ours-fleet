@@ -19,7 +19,7 @@ Everything with an effect outside this chat is a practice that the owner chooses
 
 ## Feed
 
-What to explain: every agent posts its updates, questions and alerts to one place, the Feed, so nobody has to read each chat. It holds only what is still new or needs an answer. Sessions in a terminal or a desktop app can post there too when asked: "Send statuses in the Ours Feed".
+What to explain: when an agent has a question, a problem only the owner can solve, or a finished result, it posts it to one place, the Feed, so nobody has to read each chat. It holds only what is still new or needs an answer. Sessions in a terminal or a desktop app can post there too when asked: "Send statuses in the Ours Feed".
 
 Practice: first a real update, then a real question. Pick one lesson ID for this request, `feed-` and the current date and time without colons, such as `feed-20261229T112400Z`, and use it for both cards. Use exactly the texts below, translated into the owner's language.
 
@@ -47,7 +47,7 @@ Practice: check with `fleet_owner` (`choices`, `profiles`) which of the two is i
 
 ## Missions
 
-What to explain: a mission is one goal that several agents work on. They talk in the mission's room, which the owner can read and join: a message there reaches the team. Opening one agent instead is a private conversation with only that agent. Progress and the result are posted to the Feed.
+What to explain: a mission is one goal that several agents work on. They talk in the mission's room, which the owner can read and join: a message there reaches the team. Opening one agent instead is a private conversation with only that agent. Questions and the result for review are posted to the Feed; the progress log stays on the mission.
 
 Practice: ask for a small goal of their own, or offer `5 + 5 * 2`: one agent calculates, a second one checks it, and the result is 15. Say which two agents and which models would start, using only Brains that are already configured on this computer. First setup configures only the personal Assistant. If mission roles have no Brain yet, ask which harness, model and effort to use for each required role, then save the agreed choices through the normal configuration tools before starting. Never silently choose or copy the Assistant model for mission roles. After a clear yes, create one small mission with the usual mission tools and one requestId, with exactly two agents and no wider team. Read its state before you say it is running. Missions are listed above the sessions, in the same place. Show the owner the room, then the final status in the Feed. Finish the mission afterwards. Never create a second one because a reply was slow.
 

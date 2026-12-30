@@ -40,7 +40,10 @@ describe('packaged default role contract', () => {
       expect(coordinator.agentSelections?.role).toEqual({ ref: 'Coordinator' });
       expect(coordinator.bio).toMatch(/Fleet workflow coordinator/);
       expect(coordinator.persona).toMatch(/Own progress and workflow, not execution quality/);
-      expect(coordinator.persona).toMatch(/immediately reply with one short sentence naming the\s+outcome and your first step/);
+      expect(coordinator.persona).toMatch(/immediately reply with one short sentence naming your\s+first step, without restating the request/);
+      expect(coordinator.persona).toMatch(/Send no timed or routine updates/);
+      expect(coordinator.persona).toMatch(/You speak to the Owner for every mission without a LocalCoordinator/);
+      expect(coordinator.persona).not.toMatch(/about a minute|regularly afterward/);
       expect(coordinator.persona).toMatch(/Choose the smallest sufficient team/);
       expect(coordinator.persona).toMatch(/archives the room with its history/);
       expect(coordinator.persona).not.toMatch(/deletes its room/);
@@ -176,7 +179,15 @@ describe('packaged default role contract', () => {
         expect(local).toMatch(/`ours-fleet task progress <task-id> --text <text> --request-key <key>`/);
         // To review is one current request; the Owner's answer, not opening it, resolves it, and a fenced clear removes it.
         expect(local).toMatch(/holds one CURRENT request for human review or decision/);
-        expect(local).toMatch(/Owner review required: choose the deployment option in To review\./);
+        // One event, one place, one author: the LocalCoordinator asks, once, and nothing announces a request a second time.
+        expect(local).toMatch(/you speak to the Owner for this mission; members report to you in the room/);
+        expect(local).toMatch(/Never use both, and add no Progress entry to announce it/);
+        expect(local).toMatch(/Never echo the Owner's own words, send timed updates/);
+        for (const name of ['Developer', 'Engineer', 'LocalCoordinator', 'Coordinator'])
+          expect(persona(name), `${source}:${name}`).not.toMatch(/Owner review required/);
+        for (const name of ['Developer', 'Engineer'])
+          expect(persona(name), `${source}:${name}`).toMatch(/you do not speak to the Owner for the mission.*Publish no status yourself unless/);
+        expect(persona('Critic')).toMatch(/You do not speak to the Owner for the mission: publish no status unless/);
         expect(local).toMatch(/Opening To review does not resolve a request; the Owner's answer in the room does/);
         for (const name of ['LocalCoordinator', 'Developer', 'Engineer'])
           expect(persona(name), `${source}:${name}`).toMatch(/`fleet_task_review_clear` with `expected_revision` \(or `ours-fleet task review-package <task-id> --clear --expected-revision <n>`/);

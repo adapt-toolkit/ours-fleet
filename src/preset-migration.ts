@@ -191,6 +191,18 @@ const TEMPLATE_QUESTION_ROLE: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 
+// The packaged revision-17 charters and LocalCoordinator Agent Template before statuses, Progress and chat were
+// limited to one place per event and one agent speaking to the Owner (timed updates, "Owner review required"
+// Progress entries, CONTINUITY ACTIVE). Untouched copies adopt the current text; edited ones stay.
+const TIMED_UPDATES_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'roles/Coordinator.yaml': ['0b0d149cde989cb2187d6d23ea9b9694f56ef990f0dc9e053ebc952313b14d98'],
+  'roles/Critic.yaml': ['9be2e4abb7cfb677bdd514b3954ec3af486cefbe36122edced81470aad0caf28'],
+  'roles/Developer.yaml': ['281256f82083abcb3cf66392e72d6eb80ea8500f9af9f4c976e7e418cdf62bb4'],
+  'roles/Engineer.yaml': ['9171c1083423eca821c5be7211f05df788db605cac6edb258988efa2d28c5f96'],
+  'roles/LocalCoordinator.yaml': ['7404fdd9cc473707cd02eeabc1cd74c2baa7e1c12d07383d67f1f32ca5ea2ea7'],
+  'agent_templates/LocalCoordinator.yaml': ['d53eb1949a998e649fed8362ee36b86905d03552ce0572ad0dd3c73b5acc60ef'],
+});
+
 const CURRENT_ROLE_DEFAULTS = new Set([
   'roles/Coordinator.yaml', 'roles/LocalCoordinator.yaml', 'roles/Developer.yaml', 'roles/Critic.yaml',
   'roles/Engineer.yaml',
@@ -372,6 +384,7 @@ export function migratePackagedRoleDefaults(
       ...Object.keys(STATUS_FIRST_FINGERPRINTS),
       ...Object.keys(REPEATED_INTRO_ROLE),
       ...Object.keys(TEMPLATE_QUESTION_ROLE),
+      ...Object.keys(TIMED_UPDATES_FINGERPRINTS),
       ...Object.keys(ASSISTANT_NAMING_ROLE_DEFAULTS),
     ]);
     for (const relative of known) {
@@ -396,6 +409,7 @@ export function migratePackagedRoleDefaults(
         ...(STATUS_FIRST_FINGERPRINTS[relative] ?? []),
         ...(REPEATED_INTRO_ROLE[relative] ?? []),
         ...(TEMPLATE_QUESTION_ROLE[relative] ?? []),
+        ...(TIMED_UPDATES_FINGERPRINTS[relative] ?? []),
         ...(ASSISTANT_NAMING_ROLE_DEFAULTS[relative] ?? []),
       ].some(expected => expected !== undefined && actual.includes(expected));
       if (recognized)

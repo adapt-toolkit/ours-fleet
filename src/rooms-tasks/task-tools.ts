@@ -110,10 +110,10 @@ export function registerTaskTools(
   }, async args => run(bound => ({ task_id: bound.taskId, ...progressPage(listTaskProgress(bound.taskId), args) })));
 
   server.registerTool('fleet_task_progress_append', {
-    description: 'Append ONE significant, verified fact the Owner should know to your task\'s Progress log: delivered behavior, root cause, '
-      + 'measured result with a valid comparison, PR or publication, important blocker, changed scope, or a required Owner decision '
-      + '(e.g. "Owner review required: choose the deployment option in To review."). Lead with the result and name the actor; '
-      + 'one fact per entry, in the task\'s language. Not for routine status, handoffs or review chatter. '
+    description: 'Append ONE significant, verified fact to your task\'s Progress log: delivered behavior, root cause, '
+      + 'measured result with a valid comparison, PR or publication, important blocker, changed scope, or an Owner decision that was made. '
+      + 'The Owner reads it on the mission; it notifies nobody, so it is not a way to ask or reach them. Lead with the result and name the actor; '
+      + 'one fact per entry, in the task\'s language. Not for routine status, handoffs, review chatter or repeating the Owner\'s request. '
       + 'Entries are permanent and shown to the Owner as written. Repeating a call with the same request_key and text returns the original entry.',
     inputSchema: {
       text: z.string().describe(`Entry text, kept exactly as written: at most ${PROGRESS_TEXT_MAX} Unicode characters (code points); longer text is refused, not cut.`),

@@ -657,7 +657,7 @@ it('upgrades the stock coordinator from revision 16 and reports customized instr
   const role=join(splitRootFor(config),'roles','Coordinator.yaml');
   const packaged=readFileSync(role,'utf8');
   expect(packaged).toContain('fleet_assistant_task');
-  expect(packaged).toContain('about a minute');
+  expect(packaged).not.toContain('about a minute');
   expect(packaged).not.toContain('Ask the owner which room template');
   const old=readFileSync(new URL('./fixtures/presets/Coordinator.revision-16.yaml',import.meta.url),'utf8');
   const custom=old.replace('Keep fleet development moving','Coordinate my projects');
@@ -706,4 +706,20 @@ it('upgrades the stock Assistant role from .42 and preserves edits', () => {
   writeFileSync(role, customized);
   migratePackagedRoleDefaults(config, { write: true });
   expect(readFileSync(role, 'utf8')).toEqual(customized);
+});
+
+it('gives untouched revision-17 charters the once-per-event reporting rules and preserves edited ones', () => {
+  const config = join(dir, 'timed-updates-upgrade.yaml');
+  bootstrapPresets(config);
+  const root = splitRootFor(config);
+  const files = [...['Coordinator', 'Critic', 'Developer', 'Engineer', 'LocalCoordinator'].map(name => [`roles/${name}.yaml`, `${name}.revision-17.yaml`]),
+    ['agent_templates/LocalCoordinator.yaml', 'LocalCoordinator-template.revision-17.yaml']] as [string, string][];
+  const current = new Map(files.map(([path]) => [path, readFileSync(join(root, path), 'utf8')]));
+  for (const [path, fixture] of files) writeFileSync(join(root, path), readFileSync(new URL(`./fixtures/presets/${fixture}`, import.meta.url)));
+  const edited = join(root, 'roles/Critic.yaml');
+  const custom = readFileSync(edited, 'utf8').replace('do not edit the implementation', 'never edit anything');
+  writeFileSync(edited, custom);
+  const result = migratePackagedRoleDefaults(config, { write: true });
+  expect(result.customized).toContain(edited);
+  for (const [path] of files) expect(readFileSync(join(root, path), 'utf8'), path).toBe(path === 'roles/Critic.yaml' ? custom : current.get(path));
 });

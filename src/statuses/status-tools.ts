@@ -97,10 +97,12 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
         + 'Keep ordinary progress, answers and decisions in this native conversation; do not proactively replace chat with statuses or assume the App is watched. '
         + 'Uses this session own verified identity; no author/task overrides or attachments. Questions need interaction; read answers with fleet_status_get. '
         + 'Confirm the returned status ID in conversation. Repeating identical content with the same request_key returns the original card.'
-      : 'Publish ONE self-contained status to the Owner\'s selected channel: an "update" (progress worth knowing), an "alert" '
-      + '(blocked or failed, needs attention) a "secret" (save a credential to secret_path) or a "question" (you need the Owner\'s input). Works with or without a mission. '
-      + 'Use it by default for anything that needs the Owner\'s attention or decision (including choosing a template, team or '
-      + 'preset), instead of asking in plain text. Every status is pushed to the Owner, so do not post routine chatter. A question waits for the Owner\'s answer, which is '
+      : 'Publish ONE self-contained status to the Owner\'s selected channel: a "question" (you need the Owner\'s input), a "secret" '
+      + '(save a credential to secret_path), an "alert" (only the Owner can unblock it or must look) or an "update" (a finished result '
+      + 'they want to know about, not progress). Works with or without a mission. Every status interrupts the Owner: never use it for '
+      + 'routine steps, acknowledgements, timed updates, the Owner\'s own words, or news already in chat, Progress or To review. In a '
+      + 'mission only the agent that speaks to the Owner publishes (its LocalCoordinator, or the Assistant without one). An identical '
+      + 'update or alert the Owner has not seen yet is not published again; the result then has duplicate: true. A question waits for the Owner\'s answer, which is '
       + 'delivered to your session as a message and is readable with fleet_status_get. To replace your own open question, '
       + 'publish a new question with supersedes. Repeating a call with the same request_key and content returns the original status.',
     inputSchema: {
@@ -133,7 +135,7 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
     const attachmentStores = Object.fromEntries((resolved ?? []).flatMap(a => a.store ? [[a.id, a.store]] : []));
     const published = publishStatus({ ...who, ...(Object.keys(attachmentStores).length ? { attachmentStores } : {}) },
       { ...input, ...(attachments ? { attachments } : {}) });
-    return { status: publicStatus(published.status), replayed: published.replayed,
+    return { status: publicStatus(published.status), replayed: published.replayed, ...(published.duplicate ? { duplicate: true } : {}),
       ...(published.superseded ? { superseded: publicStatus(published.superseded) } : {}) };
   }, 'the status store failed while publishing; the status (and any supersede) may have been stored in part. '
     + 'Repeat the same call with the same request_key to complete it without a duplicate, or check with fleet_status_get.'));

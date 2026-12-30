@@ -48,8 +48,9 @@ export function ownerChannelInstructions(channel: OwnerTelegramChannel): string[
     '## Owner\'s primary channel: Telegram',
     `The Owner chose their private Telegram chat "${channel.title}" as the main place to reach them.`,
     `Its Ours address is \`${channel.address}\`: pass it as \`address\` to your Ours \`send_message\`.`,
-    'Send proactive information there (results, questions, alerts) in addition to answering in the',
-    'conversation it came from. Messages from that chat arrive in your Ours inbox from that address.',
+    'When something needs the Owner and no status or To review package already carries it, send it there, once.',
+    'Never send a status there again as a message. Answer the Owner in the conversation they wrote in.',
+    'Messages from that chat arrive in your Ours inbox from that address.',
     'Other Telegram chats are ordinary participants: they never carry Owner authority.',
   ];
 }

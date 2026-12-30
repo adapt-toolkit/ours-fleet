@@ -376,7 +376,23 @@ function newStatusId(cid: string, requestKey?: string): string {
 const content = (record: Pick<StatusRecord, 'kind' | 'secret_path' | 'title' | 'body' | 'attachments' | 'interaction' | 'supersedes' | 'task_id'>) =>
   canonicalJson([record.kind, record.secret_path ?? null, record.title, record.body, record.attachments, record.interaction ?? null, record.supersedes ?? null, record.task_id ?? null]);
 
-export interface PublishResult { status: StatusRecord; replayed: boolean; superseded?: StatusRecord }
+export interface PublishResult { status: StatusRecord; replayed: boolean; superseded?: StatusRecord;
+  /** Nothing was published: the Owner already has this same news waiting, unseen, as `status`. */
+  duplicate?: true }
+
+/**
+ * The same update or alert (kind, title, body and files, ignoring spacing) that is still waiting unseen for the Owner:
+ * from this author, or from any author in the same mission. Once the Owner has seen it, or it was closed, equal text
+ * can be a new event and is published. Telegram delivery has no seen state, so nothing is held back there. Questions
+ * and secrets are never merged: each one's answer belongs to its own author.
+ */
+function waitingDuplicate(record: StatusRecord, scope?: string): StatusRecord | undefined {
+  if (record.kind !== 'update' && record.kind !== 'alert') return undefined;
+  const news = (status: StatusRecord) => canonicalJson([status.kind, ...[status.title, status.body].map(text => text.replace(/\s+/g, ' ').trim()), status.attachments]);
+  const own = record.author.identity_cid, text = news(record);
+  return (record.task_id ? listAllStatuses() : listAuthorStatuses(own)).find(status => status.state === 'active' && !statusSeen(status)
+    && status.personal?.scope === scope && (status.author.identity_cid === own || status.task_id === record.task_id) && news(status) === text);
+}
 
 /** Publish a native status for the authenticated author; a question may supersede (close) the author's older question. */
 export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, now = new Date()): PublishResult {
@@ -385,7 +401,7 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
   const cid = binding.identityCid;
   const personal = input.kind==='secret'?undefined:binding.personal;
   if(personal && (!input.request_key||binding.role!==personal.runtime.role||personal.cid!==cid||binding.taskId))invalid('personal publications require a request_key and the matching agent binding');
-  const publish=()=>withSynchronousFileLock(authorLock(cid), () => {
+  const publish=():PublishResult=>withSynchronousFileLock(authorLock(cid), () => {
     recoverReplacement(cid);
     const id = newStatusId(cid, input.request_key);
     const at = now.toISOString();
@@ -435,6 +451,8 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       if (completed) writeStatus(completed);
       return { status: existing, replayed: true, ...(completed ? { superseded: completed } : {}) };
     }
+    const waiting = waitingDuplicate(record, personal?.scope);
+    if (waiting) return { status: waiting, replayed: true, duplicate: true };
     const superseded = supersede(id);
     // The new question is stored first: a crash between the two writes leaves both open, never a closed question
     // whose replacement does not exist. A retried publish (same request_key) then completes the supersede.

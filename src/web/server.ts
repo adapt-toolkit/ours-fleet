@@ -622,7 +622,7 @@ export async function buildWebServer(
     const api = requireTaskRooms();
     // Navigation totals cover every task in scope, not only the filtered or visible cards.
     const unreadTotal = () => api.listTasks({ strict, ...(query.includeDeleting === 'true' ? { includeDeleting: true } : {}) })
-      .reduce((sum, task) => { const unread = contributionUnread(task); return sum + unread.progress + (unread.review ? 1 : 0); }, 0);
+      .filter(task => contributionUnread(task).review).length;
     return taskApi(() => query.groupByList === 'true'
       ? { groups: api.groupedTasks(filter).map(group => ({ ...group, tasks: group.tasks.map(task => wireTask(api.withLayoutRooms(task))) })), contribution_unread_total: unreadTotal() }
       : { tasks: api.listTasks(filter).map(task => wireTask(api.withLayoutRooms(task))), contribution_unread_total: unreadTotal() });
@@ -898,7 +898,7 @@ export async function buildWebServer(
     return { entry: publicProgressEntry(result.entry), replayed: result.replayed };
   });
   /**
-   * Progress and To review of every task, newest first, for the notification list. The first page
+   * To review of every task, newest first, for the notification list. The first page
    * (no `before`) also carries the cutoff a bulk read may acknowledge up to: each task with unread
    * items as it was read, one task at a time (per task, not one atomic instant across tasks).
    */
@@ -921,9 +921,8 @@ export async function buildWebServer(
   app.post('/api/v1/contributions/read', async request => {
     auth.authenticate(request, true);
     const cutoff = (request.body as { cutoff?: unknown })?.cutoff;
-    const valid = (item: any) => !!item && typeof item === 'object' && Object.keys(item).length === 4
-      && typeof item.task_id === 'string' && /^[0-9a-z]{9}[0-9a-f]{8}$/.test(item.task_id) && Number.isSafeInteger(item.progress) && item.progress >= 0
-      && (item.progress_last === null || (typeof item.progress_last === 'string' && item.progress_last.length <= 64))
+    const valid = (item: any) => !!item && typeof item === 'object' && Object.keys(item).length === 2
+      && typeof item.task_id === 'string' && /^[0-9a-z]{9}[0-9a-f]{8}$/.test(item.task_id)
       && Number.isSafeInteger(item.review) && item.review >= 0;
     if (!Array.isArray(cutoff) || cutoff.length > CONTRIBUTION_CUTOFF_MAX || !cutoff.every(valid)
       || new Set(cutoff.map(item => item.task_id)).size !== cutoff.length)

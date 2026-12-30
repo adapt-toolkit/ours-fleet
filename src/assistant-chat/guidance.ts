@@ -3,9 +3,11 @@ import { basename } from 'node:path';
 import { supportsPersonalTools } from './agent-policy.js';
 import { agentDir } from '../paths.js';
 import { teamUpgradeNotice } from './mode.js';
+import { OWNER_ATTENTION_RULES } from '../owner-attention.js';
 
+// `rulesFollow`: the caller prints OWNER_ATTENTION_RULES itself (a managed briefing), so they are not repeated here.
 // A resumed Assistant may still have the briefing from before personal chat was enabled.
-export function personalChatGuidance(stateDir: string, enrolled=false): string {
+export function personalChatGuidance(stateDir: string, enrolled=false, rulesFollow=false): string {
   const assistant = stateDir === agentDir('Assistant');
   const assigned = creationRoute + modeRoute + existingMissionRoute + ' For assigned mission work use fleet_owner or fleet_assistant_task with a stable requestId. '
     + 'Use your own agent identity and existing Brain and spending instructions. No Owner message is required for ordinary mission operations. ';
@@ -25,15 +27,13 @@ export function personalChatGuidance(stateDir: string, enrolled=false): string {
     + 'Use fleet_status_publish for shared questions and cards. Stage files first with fleet_assistant_stage_file. Send attachments only via fleet_assistant_publish or fleet_status_publish. '
     + 'Private turn output is never sent. If you can answer immediately, just send the answer. '
     + `Otherwise, when accepting a new Owner task, immediately send one short sentence via ${reply} `
-    + 'stating what you will do and your first step, before lengthy work or delegation. '
-    + `During longer work, report progress about a minute in and regularly thereafter via ${reply} `
-    + 'or fleet_status_publish (update), never both for the same news. Say what changed and what comes next. '
-    + 'Before a long wait or handoff, say what you are waiting for and when you will check back. '
-    + 'Before ending a turn with work pending, use fleet_reminder_create for the promised check unless already scheduled. '
-    + 'When due, verify the current state and send any update you promised. Report blockers promptly. '
-    + `Publish the outcome via ${reply} unless a shared status already delivered it. `
-    + 'Routine internal wakes with no news or promised update for the Owner need no message. '
+    + 'with your first step, not a restatement of the request, before lengthy work or delegation. '
+    + 'Then write again only when a rule below calls for it or the Owner asks. '
+    + 'Before ending a turn with work pending, use fleet_reminder_create for your next check unless already scheduled. '
+    + 'When due, verify the current state and act on it. A check with no such news needs no message. '
+    + `Deliver the outcome once: via ${reply} when the Owner asked here, unless a status or To review package already carries it. `
     + 'Keep internal activity private. Do not repeat an acknowledgement on resume. '
+    + (rulesFollow ? 'The rules are under "Owner attention" below. ' : '\nWhen to write to the Owner:\n' + OWNER_ATTENTION_RULES.join('\n') + '\n')
     + 'Use a distinct stable request_key per publication and reuse it only for retries. ';
   if(!assistant)return common+assigned+'Keep other conversations separate. Do not copy private logs or tool results into this chat.';
   return common + missions + existingMissionRoute

@@ -1,3 +1,4 @@
+import { OWNER_ATTENTION_RULES } from '../src/owner-attention.js';
 import { describe, expect, it, vi } from 'vitest';
 import { agentDir } from '../src/paths.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -100,7 +101,7 @@ describe('managed readiness and deferred work', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('requires visible acceptance and progress only for the active personal Assistant, including resume', () => {
+  it('requires a visible acceptance and no timed updates from the active personal Assistant, including resume', () => {
     const dir = agentDir('Assistant');
     const briefing = () => generateBriefing({ ...role, name: 'Assistant', session: 'acp' },
       makeCodexAdapter().vocabulary, { ...opts, stateDir: dir });
@@ -109,10 +110,12 @@ describe('managed readiness and deferred work', () => {
       for (const text of [managedStartupPrompt(dir, 'fresh'), managedStartupPrompt(dir, 'resume', true), briefing()]) {
         expect(text).toContain('after readiness');
         expect(text).toMatch(/immediately.*fleet_assistant_publish.*first step/i);
-        expect(text).toMatch(/about a minute.*fleet_status_publish.*update/);
-        expect(text).toMatch(/Before ending.*fleet_reminder_create.*promised check/);
-        expect(text).toMatch(/Routine internal wakes.*no news.*no message/);
-        expect(text).toContain('Publish the outcome via fleet_assistant_publish');
+        expect(text).not.toMatch(/about a minute|regularly thereafter|report progress/);
+        expect(text).toMatch(/Before ending.*fleet_reminder_create.*next check/);
+        expect(text).toMatch(/A check with no such news needs no message/);
+        expect(text).toContain('Deliver the outcome once: via fleet_assistant_publish');
+        // The shared rules reach every route exactly once.
+        for (const rule of OWNER_ATTENTION_RULES) expect(text.split(rule), rule).toHaveLength(2);
         expect(text).toContain('answer immediately');
         expect(text).toContain('request_key');
         expect(text).toContain('fleet_assistant_task');

@@ -1,3 +1,4 @@
+import { OWNER_ATTENTION_RULES } from './owner-attention.js';
 import { APP_GUIDE_URL } from './app-guide.js';
 
 /**
@@ -482,7 +483,8 @@ agent identity gives no extra permission to publish, deploy or change accounts.
    operation with the same requestId and payload after a lost response.
 2. Edit a backlog brief with its expected version. Start and continue preserve
    App edits and return the updated version. Pass expectedBrief on continue
-   only if a specific saved description matters. Use clarify after startup.
+   only if a specific saved description matters. Use clarify after startup: it
+   records a Progress entry and notifies nobody, so tell the room as well.
 3. Use start with single, pair, team or custom. A custom team can consist of
    one researcher or coordinator. Count all seats against tasks.team_limit,
    which defaults to four. An in_progress result means the launch is queued.
@@ -841,12 +843,14 @@ ours-fleet task review-package TASK [--markdown-file FILE] [--attach PATH] [--de
 ours-fleet task review-package TASK --clear --expected-revision N [--markdown-file FILE]
 \`\`\`
 
-A Progress entry is one significant verified fact for the Owner in at most 400
-Unicode code points; longer text is refused, never cut. Example: "Owner review
-required: choose the deployment option in To review." The LocalCoordinator is the
-only Progress writer when the room has one; otherwise the Developer writes it.
-To review holds one current request for human review or decision (final
-acceptance or one Owner decision), never an archive. After the Owner answers in
+A Progress entry is one significant verified fact in at most 400 Unicode code
+points; longer text is refused, never cut. Progress is read on the mission: it
+makes no Feed card and no notification, so it never replaces asking the Owner.
+The LocalCoordinator is the only Progress writer when the room has one; otherwise
+the Developer writes it. To review holds one current request for human review or
+decision (final acceptance, or one Owner decision that needs files or long
+material), never an archive. It is itself the Owner's card: publish no status
+about it. After the Owner answers in
 the room, its writer clears it with \`fleet_task_review_clear\` and the revision it
 last read; a changed package is a conflict. Every task role prepares the final
 package before a Review handoff without gaining lifecycle authority.
@@ -854,6 +858,17 @@ At Review the task description keeps only the clickable PR links, one per line (
 without PRs links its actual deliverables, never an invented PR); the package holds the
 rest, including the original description as an attached file.
 Full contract: \`docs/task-progress-review.md\` in the package.
+
+### When agents write to the Owner
+
+Every generated briefing, the personal-chat instructions, the packaged role
+charters and the tool descriptions follow the same rules:
+
+${OWNER_ATTENTION_RULES.join('\n')}
+
+Fleet enforces what it can: Progress entries and clarifications make no Feed card
+or notification; a To review request notifies once while it waits; and an
+identical update or alert still waiting unseen is not published again.
 
 ### ours app help
 
