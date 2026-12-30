@@ -8,6 +8,14 @@ import { feedReplyFields } from './prompt-batch.js';
 import type { ConversationSource, NormalizedText, ConversationSnapshot, LocalPromptCommand, PromptReceipt, SubmitPromptCommand, TurnCompletedPayload } from './conversation-types.js';
 import { SessionControlError, type AgentSession, type PromptOrigin, type SubmitPromptOptions, type TurnResult } from './types.js';
 
+/**
+ * Actors that send Fleet-generated text through the paired-console route. They
+ * act for a person but no person wrote the text, so it keeps ordinary queueing.
+ */
+export const ASSISTANT_REQUEST_ACTOR = 'assistant-on-owner-request';
+export const ONBOARDING_TOUR_ACTOR = 'onboarding-tour';
+const GENERATED_ACTORS = new Set<string>([ASSISTANT_REQUEST_ACTOR, ONBOARDING_TOUR_ACTOR]);
+
 /** The admission event is the receipt. Reading it before any generation/idle
  * check lets a retry recover its original receipt even after replacement. */
 export async function submitConsolePrompt(
@@ -30,8 +38,10 @@ export async function submitConsolePrompt(
     throw new SessionControlError('rejected', 'voice_busy: Agent is already working. Wait for the current turn.');
   // Neither text nor a command ID can supply an authenticated origin.
   await queueSessionPrompt(session, command.text, local ? {
+    afterTool: true,
     origin: { kind: 'local-console', commandId: command.commandId },
   } : {
+    afterTool: !GENERATED_ACTORS.has(command.actorBrowserSession),
     origin: {
       kind: 'owner-admin-console', commandId: command.commandId,
       ...(command.actorBrowserSession === 'personal-chat' && command.expectedIdentityCid ? {personalApp:true as const} : {}),

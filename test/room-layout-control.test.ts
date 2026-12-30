@@ -37,7 +37,7 @@ describe('native layout exact-instance control', () => {
       });
       expect(f.session.queuePrompt.mock.calls).toEqual([
         [expect.stringContaining(JSON.stringify(assignment)), { origin: { kind: 'fleet-monitor' } }],
-        [humanText, { origin: { kind: 'local-console' } }],
+        [humanText, { origin: { kind: 'local-console' }, afterTool: true }],
       ]);
       expect(f.session.queuePrompt).toHaveBeenNthCalledWith(1,
         expect.stringContaining('No reply or room publication is required'), { origin: { kind: 'fleet-monitor' } });

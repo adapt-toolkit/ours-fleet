@@ -454,7 +454,7 @@ export class RoleControlServer {
           // for minutes; blocking here made every `send` into a busy agent time
           // out, and the timeout was then reported as a dead agent.
           const queued = await queueSessionPrompt(this.session, request.text, {
-            origin: { kind: 'local-console' },
+            origin: { kind: 'local-console' }, afterTool: true,
           });
           this.write(socket, {
             version: 1, id: request.id, ok: true,

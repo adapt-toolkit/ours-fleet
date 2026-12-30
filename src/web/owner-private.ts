@@ -17,9 +17,10 @@ import { openChat } from '../assistant-chat/store.js';
 import { findStatus, listAuthorStatuses, markPersonalCardsSeen } from '../statuses/status-store.js';
 import { StatusAnswerService } from '../statuses/status-answers.js';
 import { deliveryPort } from '../statuses/status-routes.js';
+import { ASSISTANT_REQUEST_ACTOR } from '../session/conversation-input.js';
 import type { WebServices } from './server.js';
 
-const actor = 'assistant-on-owner-request';
+const actor = ASSISTANT_REQUEST_ACTOR;
 const stale = (): never => {
   throw new FleetError('stale_state', 'Check the current private target');
 };

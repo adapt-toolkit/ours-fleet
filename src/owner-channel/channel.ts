@@ -1502,6 +1502,7 @@ export class OwnerChannel implements OwnerChannelHandle {
     return {
       ownerDelivery,
       interrupt: this.options.config.interrupt,
+      afterTool: true,
       ...(this.options.config.interrupt ? { interruptSource: 'owner' as const } : {}),
     };
   }

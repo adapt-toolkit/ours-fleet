@@ -544,7 +544,7 @@ Additional operational field inventory (schematic, not one YAML document):
       identity: "Name Owner Channel"     # dedicated identity; fleet creates it with safe local defaults
       owners: [owner-contact-cid]        # authenticated ours contact IDs, never display names
       agent: <agent ID>@<principal CID> # exact agent address allowed to relay messages/files outward
-      interrupt: false                  # false queues; true cancels current work first
+      interrupt: false                  # false delivers right after the current tool call; true cancels current work first
       comments: true                    # relay live "🟡 Live update:" structured commentary (default true);
                                         #   restart baseline for /comments on|off
       attachments:                      # secure inbound documents, images, and voice
@@ -1119,6 +1119,34 @@ their boots ~4 s apart instead of firing all seven at once.
 > host boot) and defaulted to 5 s. `FLEET_START_STAGGER` is **retired** — set
 > `start_stagger_ms` in `fleet.yaml` instead (note: milliseconds, and the default
 > is now `0`, so add it explicitly if you relied on the old implicit 5 s spacing).
+
+### Messages from people
+
+A message a person writes to a running agent reaches it right after its current
+tool call, not at the end of the turn. This covers the App's personal chat and
+agent console, Feed replies and answers, the local console (`attach`, `send`) and
+the messenger `owner_channel`. Nothing is cancelled: the message joins the running
+turn through the harness's own steering and is answered there. On Claude Code Fleet
+waits for the open tool call or permission (at most 120 seconds); Codex takes the
+message at once and reads it when its tool call is done. An idle agent starts on
+the message immediately.
+
+These keep their own rules:
+
+- Slash commands (`/compact`, a skill) are whole turns and wait for the current one;
+  messages sent after a waiting command stay behind it.
+- Live voice needs an idle agent and is refused while it works.
+- `owner_channel.interrupt: true` still cancels the current work first.
+- Text Fleet or an agent generates (tour steps, an agent acting on a request) waits
+  for the turn to end, and wakes and reminders follow the settings below.
+- Mail sent to the agent's own ours address, also by a person, arrives as a monitor
+  wake: the wake does not say whether a person or an agent wrote it.
+- A Claude Code session you run yourself in a terminal takes App messages when idle.
+- Hermes has no steering, so messages wait for the turn to end.
+
+If the harness refuses the message, Fleet tries again after the next tool call (three
+attempts per turn), then delivers it when the turn ends; the agent log says so.
+Stopping the turn also stops the messages that joined it.
 
 ### Mail monitor
 

@@ -24,6 +24,14 @@ export interface PendingPrompt {
   /** Last-moment validity check for an isolated prompt; see `refuseAtRelease`. */
   releaseGuard?: () => boolean;
   verifyInput?: () => void;
+  /** Admission order, so a message given back by a running turn regains its exact place. */
+  order: number;
+  /** A person's message: it joins a running turn at the next tool boundary (see HumanDelivery). */
+  afterTool?: boolean;
+  /** Set while a running turn holds this prompt; resolves without a result if it was given back. */
+  joining?: Promise<TurnResult | undefined>;
+  /** Reports the result of a joined turn without waiting for this prompt's own queue step. */
+  finish?: (result: TurnResult) => void;
 }
 
 /**

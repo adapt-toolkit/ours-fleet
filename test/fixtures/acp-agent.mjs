@@ -34,6 +34,9 @@ let promptsAnswered = 0;
 const STEERING_OCCUPIES = process.env.ACP_FIXTURE_STEERING_OCCUPIES === '1';
 const STEERING_TURN_MS = parseInt(process.env.ACP_FIXTURE_STEERING_TURN_MS ?? '400', 10) || 400;
 let steeringTurnActive = false;
+let toolwaitOpen = false, steeredDuringTool = false;
+// Steering answers in order ('refuse' or 'hang'); once used up, steering behaves normally.
+const steeringAnswers = (process.env.ACP_FIXTURE_STEERING_ANSWERS ?? '').split(',').filter(Boolean);
 let fixtureConfigOptions = JSON.parse(process.env.ACP_FIXTURE_CONFIG_OPTIONS ?? '[]');
 const fixtureModels = process.env.ACP_FIXTURE_CURRENT_MODEL_ID
   ? { currentModelId: process.env.ACP_FIXTURE_CURRENT_MODEL_ID }
@@ -203,7 +206,8 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (process.env.ACP_FIXTURE_REQUEST_JSON_LOG && message.method)
     appendFileSync(process.env.ACP_FIXTURE_REQUEST_JSON_LOG, JSON.stringify({
       pid: process.pid, method: message.method, sessionId: message.params?.sessionId,
-      prompt: message.method === 'session/prompt' ? message.params?.prompt : undefined,
+      prompt: ['session/prompt', '_session/steering'].includes(message.method) ? message.params?.prompt : undefined,
+      _meta: message.method === '_session/steering' ? message.params?._meta : undefined,
     }) + '\n');
   switch (message.method) {
     case 'initialize':
@@ -220,7 +224,7 @@ createInterface({ input: process.stdin }).on('line', line => {
               ...(process.env.ACP_FIXTURE_RESUME_SESSION === '1' ? { resume: {} } : {}),
             },
           },
-          _meta: { steering: { supported: true } },
+          _meta: { steering: { supported: process.env.ACP_FIXTURE_NO_STEERING !== '1' } },
         },
       });
       break;
@@ -441,14 +445,18 @@ createInterface({ input: process.stdin }).on('line', line => {
           sessionUpdate: 'tool_call', toolCallId: 'wait-tool', title: 'Wait fixture tool',
           kind: 'execute', status: 'in_progress',
         });
+        toolwaitOpen = true;
         const finishTool = () => {
           // The owning test releases this gate only after observing deferral.
           // Timed toolwait behavior stays unchanged for every other fixture user.
           const hold = process.env.ACP_FIXTURE_TOOLWAIT_HOLD_FILE;
           if (hold && existsSync(hold)) { setTimeout(finishTool, 10); return; }
+          toolwaitOpen = false;
           update({ sessionUpdate: 'tool_call_update', toolCallId: 'wait-tool', status: 'completed' });
           const answer = () => answerPrompt(message.id, stopReasonFor(text));
           pendingToolwaitAnswer = answer;
+          // A message steered in while the tool ran is already answered.
+          if (steeredDuringTool) { steeredDuringTool = false; pendingToolwaitAnswer = null; setTimeout(answer, 5); return; }
           setTimeout(() => {
             if (pendingToolwaitAnswer === answer) {
               pendingToolwaitAnswer = null;
@@ -498,6 +506,21 @@ createInterface({ input: process.stdin }).on('line', line => {
       break;
     }
     case '_session/steering': {
+      const scripted = steeringAnswers.shift();
+      if (scripted === 'hang') break;
+      if (scripted === 'refuse') {
+        send({ jsonrpc: '2.0', id: message.id, result: { outcome: 'failed' } });
+        // The turn goes on: one more tool call finishes shortly after the refusal.
+        setTimeout(() => {
+          update({ sessionUpdate: 'tool_call', toolCallId: 'next-tool', title: 'Next fixture tool', kind: 'execute', status: 'in_progress' });
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'next-tool', status: 'completed' });
+        }, 30);
+        break;
+      }
+      if (!activePromptId && message.params._meta?.steering?.idleBehavior === 'promptRequired') {
+        send({ jsonrpc: '2.0', id: message.id, result: { outcome: 'promptRequired', reason: 'noRunningTurn' } });
+        break;
+      }
       const text = message.params.prompt.find(block => block.type === 'text')?.text ?? '';
       // A steered wake that starts its own turn and runs a tool in it. Fleet
       // never gets a session/prompt response for this turn, so `readiness`
@@ -537,6 +560,7 @@ createInterface({ input: process.stdin }).on('line', line => {
         id: message.id,
         result: { outcome: startedNewTurn ? 'startedNewTurn' : 'injected' },
       });
+      if (toolwaitOpen) steeredDuringTool = true;
       if (pendingToolwaitAnswer) {
         const answer = pendingToolwaitAnswer;
         pendingToolwaitAnswer = null;

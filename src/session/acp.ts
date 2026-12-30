@@ -33,6 +33,10 @@ import type {
 } from './conversation-types.js';
 import { SessionEvents } from './events.js';
 import {
+  HumanDelivery, carriesHumanMessage, outputFeedFields, recordJoinedOutput,
+  type JoinOutcome, type JoinableTurn,
+} from './human-delivery.js';
+import {
   commandName, feedReplyFields, memberAuthority, memberBindings, personalRoute, pendingInventory, takeBatch, type PendingPrompt,
   refuseAtRelease, RELEASE_GUARD_REFUSED,
 } from './prompt-batch.js';
@@ -92,6 +96,8 @@ export const AFTER_TOOL_BOUNDARY_TIMEOUT_MS = 120_000;
  * live role.
  */
 export const STEERING_OCCUPANCY_IDLE_MS = 150_000;
+/** Operations on the session's own context, during which no message can reach the agent. */
+const CONTEXT_COMMAND = /^\/(?:compact|clear)(?:\s|$)/i;
 const TERMINAL_TOOL_STATUSES = new Set(['completed', 'failed']);
 
 /** Consumed only by Fleet's authenticated bundled-Codex app-server proxy. */
@@ -242,6 +248,12 @@ export interface AcpSessionOptions {
   cancelGraceMs?: number;
   /** Test seam for SIGTERM -> SIGKILL escalation after an ignored cancellation. */
   cancelTerminateGraceMs?: number;
+  /**
+   * The harness keeps a running tool untouched when steered and reads the input
+   * right after it. Then a person's message is handed over at once: waiting for
+   * the tool to finish would race the harness's next model step and could miss it.
+   */
+  steeringKeepsTool?: boolean;
   /** Test seam; production uses AFTER_TOOL_BOUNDARY_TIMEOUT_MS. */
   afterToolBoundaryTimeoutMs?: number;
   /** Test seam; production uses STEERING_OCCUPANCY_IDLE_MS. */
@@ -458,7 +470,11 @@ export class AcpSession implements AgentSession {
   private readonly toolBoundaryWaiters = new Set<() => void>();
   private fileExportBusy = false;
   private readonly ownerSteers = new OwnerSteers();
-  private activeTurn?: {
+  private admitted = 0;
+  private readonly human = this.humanDelivery();
+  private activeTurn?: JoinableTurn & {
+    /** Not agent work: the harness is rewriting its context and cannot take a message. */
+    contextCommand: boolean;
     fileDeliveryRevoked?: boolean;
     toolEvidence: Map<string, string>; planEvidence?: string;
     startedAt: number; toolIds: Set<string>; lastProgressAt: number; progressCount: number; transportFailures: number; boundaryUnknown: boolean;
@@ -730,6 +746,7 @@ export class AcpSession implements AgentSession {
       ...this.messages.snapshot(this.activeTurn?.promptIds),
       ...(this.activeTurn?.origin ? { activePromptSource: this.activeTurn.console
         ? 'owner-admin-console' as const : this.activeTurn.origin.kind } : {}),
+      ...(carriesHumanMessage(this.activeTurn) ? { carriesHumanMessage: true as const } : {}),
       lastError: this.lastError,
       pendingPermissionIds: [...this.pendingPermissions.keys()],
       pendingPermissionId: this.pendingPermissions.keys().next().value as string | undefined,
@@ -789,6 +806,7 @@ export class AcpSession implements AgentSession {
   private releaseToolIfIdle(toolCallId: string, call: ActiveToolCall): void {
     if (call.lifecycle || call.permissions.size > 0) return;
     if (!this.activeToolCalls.delete(toolCallId) || this.activeToolCalls.size > 0) return;
+    this.human.toolFinished();
     for (const notify of [...this.toolBoundaryWaiters]) notify();
   }
 
@@ -990,8 +1008,11 @@ export class AcpSession implements AgentSession {
     const run = this.observation.checkpoint(() => {
       if (!restored) this.admitToLedger(promptId, text, queuedBehind, options);
       this.queueDepth++;
-      return this.enqueue(promptId, text, options.origin, options.releaseGuard, options.ownerDelivery?.verify);
+      return this.enqueue(promptId, text, options.origin, options.releaseGuard, options.ownerDelivery?.verify, options.afterTool);
     });
+    const joining = Boolean(options.afterTool && this.joinableTurn()
+      && this.pendingPrompts.some(entry => entry.promptId === promptId && !entry.command));
+    if (options.afterTool) this.human.poke();
     const completion = run.then(
       result => {
         this.queueDepth = Math.max(0, this.queueDepth - 1);
@@ -1006,7 +1027,7 @@ export class AcpSession implements AgentSession {
     );
     return {
       promptId, queuedBehind, completion, origin: options.origin,
-      delivery: delivery ?? (queuedBehind > 0 ? 'queued' : 'started'),
+      delivery: delivery ?? (joining ? 'deferred' : queuedBehind > 0 ? 'queued' : 'started'),
     };
   }
 
@@ -1022,19 +1043,23 @@ export class AcpSession implements AgentSession {
    */
   private enqueue(
     promptId: string, text: string, origin: PromptOrigin | undefined, releaseGuard?: () => boolean, verifyInput?: () => void,
+    afterTool?: boolean,
   ): Promise<TurnResult> {
     verifyInput ??= recipientGuard(this.options.stateDir, origin);
     const entry: PendingPrompt = {
       promptId, text, origin, ...conversationSource(origin), admittedAt: new Date().toISOString(),
+      order: this.admitted++,
+      ...(afterTool ? { afterTool } : {}),
       command: (origin?.kind === 'owner' && !!releaseGuard) ||
         this.advertisedCommands.has(commandName(text) ?? ''),
       ...(releaseGuard ? { releaseGuard } : {}),
       ...(verifyInput ? { verifyInput } : {}),
     };
     this.pendingPrompts.push(entry);
-    const run = this.promptTail.then(() => this.release(entry));
-    this.promptTail = run.then(() => undefined, () => undefined);
-    return run;
+    const step = this.promptTail.then(() => this.release(entry));
+    this.promptTail = step.then(() => undefined, () => undefined);
+    // A joined message is answered when its turn ends, not after prompts queued before it.
+    return new Promise((resolve, reject) => { entry.finish = resolve; step.then(resolve, reject); });
   }
 
   /**
@@ -1045,6 +1070,7 @@ export class AcpSession implements AgentSession {
    * prompt an earlier boundary already took just reports that turn's result.
    */
   private release(entry: PendingPrompt): Promise<TurnResult> {
+    if (entry.joining) return entry.joining.then(result => result ?? this.release(entry));
     if (entry.released) return entry.released;
     const refused = refuseAtRelease(this.pendingPrompts, entry, Boolean(this.sessionId && this.isAlive()));
     if (refused) {
@@ -1900,7 +1926,7 @@ export class AcpSession implements AgentSession {
     this.retryNativeTurnId = undefined;
     let settle!: () => void;
     const settled = new Promise<void>(resolve => { settle = resolve; });
-    this.activeTurn = { toolEvidence: new Map(), startedAt: Date.now(), toolIds: new Set(), lastProgressAt: 0, progressCount: 0, transportFailures: 0, boundaryUnknown: false, id: turnId, output: '', origin, settled, settle, promptIds: TurnMessages.promptIds(members), console: members.some(member => member.origin?.kind === 'owner-admin-console') };
+    this.activeTurn = { toolEvidence: new Map(), startedAt: Date.now(), toolIds: new Set(), lastProgressAt: 0, progressCount: 0, transportFailures: 0, boundaryUnknown: false, contextCommand: CONTEXT_COMMAND.test(text), id: turnId, output: '', origin, settled, settle, promptIds: TurnMessages.promptIds(members), console: members.some(member => member.origin?.kind === 'owner-admin-console') };
     this.observation.publish();
     this.events.emit('state', { turnId, status: 'running', origin });
     try {
@@ -1914,13 +1940,12 @@ export class AcpSession implements AgentSession {
         payload: members.length > 1 ? { batch: { turnId, index, size: members.length } } : {},
       }));
       this.options.evidence?.beforePrompt(this.sessionId);
-      const response = await Promise.race([
-        this.connection.agent.request(acp.methods.agent.session.prompt, {
-          sessionId: this.sessionId,
-          prompt: batchContentBlocks(members),
-        }),
-        this.terminated,
-      ]);
+      const answered = this.connection.agent.request(acp.methods.agent.session.prompt, {
+        sessionId: this.sessionId,
+        prompt: batchContentBlocks(members),
+      });
+      this.human.poke();
+      const response = await Promise.race([answered, this.terminated]);
       this.readiness = 'idle';
       const cancellationSource = this.activeTurn?.id === turnId
         ? this.activeTurn.cancellationSource : undefined;
@@ -1963,6 +1988,7 @@ export class AcpSession implements AgentSession {
       // boundary: whatever a steering call started before it is over too. This
       // is the release path that does not depend on the silence timer.
       this.releaseSteeringOccupancy('turn boundary');
+      const ended = this.activeTurn?.id === turnId ? this.activeTurn : undefined;
       if (this.activeTurn?.id === turnId) {
         this.activeTurn.settle();
         if (this.cancelEscalation) clearTimeout(this.cancelEscalation);
@@ -1972,6 +1998,7 @@ export class AcpSession implements AgentSession {
       if (completionPayload) {
         closeMembers(completionPayload);
         this.ownerSteers.complete(turnId, completionPayload);
+        if (ended) this.human.finish(ended, completionPayload);
       }
       this.observation.publish();
     }
@@ -2009,6 +2036,61 @@ export class AcpSession implements AgentSession {
       this.lastError = detail;
       this.events.emit('error', { text: detail });
       return turnResult(false, 'failed', detail);
+    } finally { this.steeringRequests--; }
+  }
+
+  private joinableTurn() {
+    const turn = this.activeTurn;
+    return turn && this.steeringSupported && !turn.contextCommand && !this.closing && !this.cancelRecoveryReason
+      && this.sessionId && this.isAlive() ? turn : undefined;
+  }
+
+  private humanDelivery(): HumanDelivery<NonNullable<AcpSession['activeTurn']>> {
+    const session = this;
+    return new HumanDelivery({
+      pending: this.pendingPrompts, sharedTurns: this.sharedTurns,
+      get store() { return session.conversation; },
+      ids: () => ({ sessionGeneration: this.sessionGeneration, acpSessionId: this.sessionId }),
+      turnId: turn => turn.id,
+      joinable: () => this.joinableTurn(),
+      // Before its first update the adapter may not have opened the turn yet.
+      atBoundary: turn => turn.progressCount > 0
+        && (this.options.steeringKeepsTool === true || this.activeToolCalls.size === 0),
+      get boundaryTimeoutMs() { return session.options.afterToolBoundaryTimeoutMs ?? AFTER_TOOL_BOUNDARY_TIMEOUT_MS; },
+      join: (_turn, members) => this.joinTurn(members),
+      changed: () => this.observation.publish(),
+      log: line => this.options.log(`[${this.options.name}] ${line}`),
+    });
+  }
+
+  /**
+   * Hand people's messages to the running turn with their typed provenance.
+   * `promptRequired` keeps an idle race from starting a turn Fleet cannot see end.
+   */
+  private async joinTurn(members: PendingPrompt[]): Promise<JoinOutcome> {
+    // Throws before anything is sent, so the message is certainly not in the turn.
+    try { this.options.evidence?.beforePrompt(this.sessionId!); }
+    catch (error) { return { state: 'refused', reason: (error as Error)?.message ?? String(error) }; }
+    this.steeringWasUsed = true;
+    this.steeringRequests++;
+    try {
+      const { outcome } = await Promise.race([
+        this.connection.agent.request<{ outcome: SteeringResponse['outcome'] | 'promptRequired' }, unknown>(
+          '_session/steering', {
+            sessionId: this.sessionId, prompt: batchContentBlocks(members),
+            _meta: { steering: { idleBehavior: 'promptRequired' } },
+          }),
+        this.terminated,
+      ]);
+      if (outcome === 'injected') return { state: 'joined' };
+      if (outcome === 'startedNewTurn') {
+        this.holdSteeringOccupancy();
+        return { state: 'uncertain', reason: outcome };
+      }
+      return { state: 'refused', reason: outcome };
+    } catch (error) {
+      return { state: error instanceof acp.RequestError ? 'refused' : 'uncertain',
+        reason: (error as Error)?.message ?? String(error) };
     } finally { this.steeringRequests--; }
   }
 
@@ -2128,7 +2210,7 @@ export class AcpSession implements AgentSession {
       ].includes(kind)) active.boundaryUnknown = true;
       if (meaningful) {
         active.lastProgressAt = Date.now();
-        active.progressCount++;
+        if (active.progressCount++ === 0) this.human.signal();
         active.transportFailures = 0;
         const attempt = this.stallAttempt;
         if (attempt?.recoveryId === active.id && !attempt.resumed) {
@@ -2148,7 +2230,9 @@ export class AcpSession implements AgentSession {
       this.captureRuntimeMetadata(update.configOptions);
     if (update.sessionUpdate === 'available_commands_update')
       this.advertisedCommands = new Set((update.availableCommands ?? []).map(command => command.name));
-    this.recordConversationUpdate(update, scheduled);
+    // A person's answer in a reminder turn is theirs to read; the reminder's tools and thoughts stay private.
+    const privateText = scheduled && !(update.sessionUpdate === 'agent_message_chunk' && carriesHumanMessage(this.activeTurn));
+    this.recordConversationUpdate(update, privateText);
     if (update.sessionUpdate === 'usage_update') {
       // Claude subscription rate-limit snapshot (claude-agent-acp forwards the SDK rate_limit_event).
       const rateLimit = (update._meta as Record<string, unknown> | null | undefined)?.['_claude/rateLimit'];
@@ -2161,7 +2245,8 @@ export class AcpSession implements AgentSession {
         if (turn && phase !== 'commentary') {
           // ACP can send an unlabelled preamble followed by a single framed
           // startup message. Never join separate messages into an envelope.
-          if (turn.origin?.kind === 'startup') {
+          if (update.content.type === 'text' && phase !== 'ambiguous') recordJoinedOutput(turn, update.content.text);
+          if (turn.origin?.kind === 'startup' && !carriesHumanMessage(turn)) {
             const id = typeof update.messageId === 'string' && update.messageId || undefined;
             if (phase === 'ambiguous' || update.content.type !== 'text' ||
                 (turn.startupMessageId !== undefined && turn.startupMessageId !== id)) {
@@ -2172,13 +2257,14 @@ export class AcpSession implements AgentSession {
               turn.output = '';
             }
           }
-          if (turn.startupMessageId !== null && update.content.type === 'text' && phase !== 'ambiguous')
+          // The startup envelope is what the agent wrote before a person's message joined.
+          if (!(turn.origin?.kind === 'startup' && carriesHumanMessage(turn)) && turn.startupMessageId !== null && update.content.type === 'text' && phase !== 'ambiguous')
             turn.output += update.content.text;
         }
         this.events.emit('agent_text', {
           turnId: this.activeTurn?.id,
           origin: this.activeTurn?.origin,
-          text: scheduled ? '[scheduled-loop output redacted]'
+          text: privateText ? '[scheduled-loop output redacted]'
             : update.content.type === 'text' ? update.content.text : `[${update.content.type}]`,
           ...(phase === 'commentary' || phase === 'final_answer'
             ? { messagePhase: phase } : {}),
@@ -2262,7 +2348,7 @@ export class AcpSession implements AgentSession {
       ...(normalized.messageId ? { messageId: normalized.messageId } : {}),
       ...(normalized.toolCallId ? { toolCallId: normalized.toolCallId } : {}),
       source: this.replaying ? 'agent_replay' : 'agent',
-      ...feedReplyFields(this.replaying ? undefined : this.activeTurn?.origin),
+      ...outputFeedFields(this.replaying ? undefined : this.activeTurn),
       payload: normalized.payload,
       ...(normalized.adapterMeta ? { adapterMeta: normalized.adapterMeta } : {}),
     });

@@ -69,8 +69,9 @@ precise result rather than a missing tool:
 CURRENT_CHAT_DELIVERY_UNAVAILABLE: sending a file to this chat requires a Codex or Claude ACP session; this Agent runs <harness>/<session>. Pass contact to send through Ours instead
 ```
 
-Idle, scheduled, steered, cancelled and replaced turns return
-`CURRENT_CHAT_DELIVERY_UNAVAILABLE`; a second send while one is in progress
+Idle, scheduled, cancelled and replaced turns, and turns steered by a wake, return
+`CURRENT_CHAT_DELIVERY_UNAVAILABLE`; a person's message joining the turn does not.
+A second send while one is in progress
 returns `FILE_DELIVERY_BUSY`.
 
 A file is published only for a call that arrives over the Agent's

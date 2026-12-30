@@ -239,6 +239,11 @@ commands. Protect the socket, token and state directory as supervisor secrets.
 | Feed reply | `owner_admin_console` with `feedReply` | Verified card author identity and status ID |
 | Messenger | `owner_channel` | Verified sender and wire, rechecked before delivery |
 
+A person's message can join a turn that is already running. Its `prompt.started`
+and `turn.completed` then carry that turn's `turnId`, which differs from its own
+`promptId`. If the harness refuses the message, it is started again later, so one
+prompt can have more than one `prompt.started`; the last one names its turn.
+
 The durable admission binds the command ID, source, body digest and any
 Feed status ID or external sender digest. Recovery uses the recorded source,
 including the historical `browser` spelling for paired-console admissions.

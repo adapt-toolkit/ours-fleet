@@ -221,12 +221,15 @@ export class RoleTurnArbiter implements AgentSession {
    */
   private monitorAdmissionOptions(options: SubmitPromptOptions): SubmitPromptOptions {
     if (options.origin?.kind !== 'fleet-monitor') return options;
-    const active = this.session.snapshot().activePromptSource;
+    const { activePromptSource: active, carriesHumanMessage } = this.session.snapshot();
     // A self-reminder turn is protected the same way: a retried wake (say the
     // one an urgent reminder just interrupted) queues behind it instead of
     // cancelling it before the agent could inspect and acknowledge.
-    return active === 'owner-admin-console' || active === 'self-reminder'
-      ? { ...options, interrupt: false, steer: false } : options;
+    if (active === 'owner-admin-console' || active === 'self-reminder')
+      return { ...options, interrupt: false, steer: false };
+    // A turn that took in a person's message still accepts wakes, but a wake
+    // configured to interrupt must not cancel that message with it.
+    return carriesHumanMessage && options.interrupt ? { ...options, interrupt: false } : options;
   }
 
   async submitPrompt(text: string, options: SubmitPromptOptions = {}): Promise<TurnResult> {

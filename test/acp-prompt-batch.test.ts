@@ -22,13 +22,13 @@ afterEach(async () => {
 });
 
 /** A session whose first turn is held by a file, so everything queued behind it waits deterministically. */
-async function start(stateDir = mkdtempSync(join(tmpdir(), 'ours-acp-batch-')), localCommands: readonly ('clear'|'compact')[] = []) {
+async function start(stateDir = mkdtempSync(join(tmpdir(), 'ours-acp-batch-')), localCommands: readonly ('clear'|'compact')[] = [], env: Record<string, string> = {}) {
   if (!dirs.includes(stateDir)) dirs.push(stateDir);
   const hold = join(stateDir, 'hold');
   const log = join(stateDir, 'requests.jsonl');
   const session = await AcpSession.start({
     name: 'A', localCommands, argv: [process.execPath, fixture], cwd: stateDir, stateDir, mode: 'fresh',
-    env: { ACP_FIXTURE_PROMPT_HOLD_FILE: hold, ACP_FIXTURE_REQUEST_JSON_LOG: log },
+    env: { ACP_FIXTURE_PROMPT_HOLD_FILE: hold, ACP_FIXTURE_REQUEST_JSON_LOG: log, ...env },
     permissions: { approval: 'allow', filesystem: 'workspace', unattended: 'deny' },
     log: () => {}, cancelGraceMs: 2_000,
   });
@@ -131,7 +131,8 @@ describe('AcpSession releases every waiting message at one turn boundary', () =>
   });
 
   it('runs exact Feed and direct admissions in separate FIFO turns and tags only Feed output', async () => {
-    const { session, prompts, holdTurns, releaseTurns } = await start();
+    // Without steering these messages wait for the turn to end; with it they join (human-after-tool.test.ts).
+    const { session, prompts, holdTurns, releaseTurns } = await start(undefined, [], { ACP_FIXTURE_NO_STEERING: '1' });
     holdTurns();
     await session.queuePrompt('hold');
     await until(() => prompts().length === 1);
