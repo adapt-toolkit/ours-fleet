@@ -60,7 +60,7 @@ export const groups = {
     'session.send':
       'Target a temporary session. Persistent agents are reached in their personal chat. Supply generation and text. Never include secrets.',
     'card.answer':
-      'Use author role, card ID, revision and complete text. The recipient sees attribution via Assistant. Never include secrets.',
+      'Use author role, card ID, revision and complete text. The recipient sees that the answer came through you. Never include secrets.',
   },
   accounts: {
     'login.start':

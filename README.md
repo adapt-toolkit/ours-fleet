@@ -706,10 +706,11 @@ N is ignored, and an empty subscription selection remains blocked. Every cancell
 before the final Yes performs no host setup or config publication. Non-TTY use stops with
 the same zero-mutation guarantee unless `--settings PATH` supplies complete JSON answers.
 Prepared settings run without questions and use this strict shape (catalog model capabilities
-must match exactly):
+must match exactly). `assistantName` is what you call your personal agent; it has no default:
 
 ```json
 {
+  "assistantName": "Max",
   "subscriptions": ["codex"],
   "assignmentStrategy": "one-model",
   "models": {

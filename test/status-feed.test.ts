@@ -50,6 +50,23 @@ describe('scopes and order', () => {
     expect(() => listFeed({ kind: 'global' }, { limit: 201 })).toThrow(StatusError);
   });
 
+  it('counts unseen statuses by author and kind over the whole scope, whatever the page', () => {
+    const { s1, m1 } = fixture();
+    publishStatus({ identityCid: STANDALONE, role: 'helper' }, update('Another'), at(5));
+    const expected = [
+      { identity_cid: STANDALONE, kind: 'update', count: 2 }, { identity_cid: MISSION, kind: 'question', count: 1 },
+      { identity_cid: MISSION, kind: 'alert', count: 1 }, { identity_cid: OTHER_MISSION, kind: 'update', count: 1 },
+    ];
+    const first = listFeed({ kind: 'global' }, { limit: 1, eligible: true });
+    expect(first).toMatchObject({ items: [expect.objectContaining({ status_id: s1.status_id })], unseen_from: expected });
+    expect(listFeed({ kind: 'global' }, { limit: 1, eligible: true, after: m1.status_id }).unseen_from).toEqual(expected);
+    // Reading one lowers only its own count; the product's welcome cards have no author and are never listed here.
+    markStatusSeen(s1.status_id, 1);
+    const left = listFeed({ kind: 'global' }).unseen_from;
+    expect(left).toHaveLength(4);
+    expect(left).toEqual(expect.arrayContaining([{ ...expected[0]!, count: 1 }, ...expected.slice(1)]));
+  });
+
   it('parses scopes strictly', () => {
     expect(feedScope({})).toEqual({ kind: 'global' });
     expect(feedScope({ scope: 'agent', agent: agentId('Helper') + '@' + 'AB'.repeat(32) })).toEqual({ kind: 'agent', identityCid: agentId('Helper') + '@' + 'ab'.repeat(32) });
