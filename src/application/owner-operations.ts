@@ -1,5 +1,5 @@
 import { ROLE_NAME_RE } from '../config.js';
-import { isMemberProblem, memberProblems } from './member-choice.js';
+import { isMemberProblem, memberProblems, MemberRequestRejected } from './member-choice.js';
 import { commandArguments, commandName } from '../session/command-arguments.js';
 import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -94,6 +94,7 @@ export const writes = [
   'task.progress',
   'task.report',
   'member.add',
+  'member.remove',
   'session.attach',
   'session.detach',
   'task.layout',
@@ -126,7 +127,7 @@ export const workActions = [
   'templates', 'layouts', 'layout.validate', 'member.get', 'member.preview', 'session.linkStatus',
   'task.create', 'task.edit', 'task.move', 'task.start', 'task.block', 'task.unblock',
   'task.review', 'task.finish', 'task.cancel', 'task.delete', 'task.files', 'task.progress',
-  'task.report', 'task.layout', 'room.open', 'room.close', 'room.cleanup', 'member.add',
+  'task.report', 'task.layout', 'room.open', 'room.close', 'room.cleanup', 'member.add', 'member.remove',
   'session.attach', 'session.detach',
 ] as const satisfies readonly Operation['action'][];
 export function isWorkAction(action: string) {
@@ -348,14 +349,26 @@ function read(key: string, owner: string, previous: string[] = []) {
   try {
     const row = JSON.parse(readFileSync(file(key), 'utf8'));
     if ((row.owner !== owner && !previous.includes(row.owner)) || !row.result?.state) deny();
-    return row as { hash: string; memberAddition?: boolean; result: Outcome; viewHash?: string };
+    return row as { hash: string; member?: { taskId: string }; result: Outcome; viewHash?: string };
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
 }
 export function lookupStoredOperation(key: string, admission: Admission) {
   const row = read(key, admission.owner, previousWorkOwners(admission));
-  return row && { result: row.result, memberAddition: row.memberAddition === true };
+  return row && { result: row.result, member: row.member };
+}
+const workKey = (owner: string, a: Admission, requestId: string) =>
+  digest([owner, a.actor ? 'work' : 'administration', requestId]);
+/** Find the caller's own operation by the request ID it chose, or by the receipt it was given. */
+export function findStoredOperation(id: string, admission: Admission) {
+  for (const owner of [admission.owner, ...previousWorkOwners(admission)]) {
+    const key = workKey(owner, admission, id);
+    const row = read(key, owner);
+    if (row) return { key, result: row.result, member: row.member };
+  }
+  const row = /^[a-f0-9]{64}$/.test(id) ? lookupStoredOperation(id, admission) : undefined;
+  return row && { key: id, ...row };
 }
 export function lookupReceipt(key: string, owner: string) {
   return read(key, owner)?.result;
@@ -392,11 +405,12 @@ export async function runOnce(
     },
   });
 
-  const key = digest([owner, a.actor ? 'work' : 'administration', input.requestId]);
+  const key = workKey(owner, a, input.requestId!);
+  const member = ['member.add', 'member.remove'].includes(input.action) ? { taskId: target } : undefined;
   const write = (result: Outcome, viewHash?: string) =>
     replaceFileAtomically(
       file(key),
-      JSON.stringify({ owner, hash, result, viewHash, memberAddition: input.action === 'member.add' || undefined }),
+      JSON.stringify({ owner, hash, result, viewHash, member }),
       0o600,
       {},
       { durable: true },
@@ -500,6 +514,10 @@ export function ownerFailure(error: unknown, read = false): Outcome {
       ...(error.activeDeviceIds ? {activeDeviceIds:error.activeDeviceIds} : {})};
   if (error instanceof LaunchPrerequisiteError)
     return {state: 'rejected', code: 'prerequisite_unavailable', reason: error.reason, message: error.message};
+  // Names the caller's own field with a static explanation, never its value.
+  if (error instanceof MemberRequestRejected && error.field)
+    return { state: 'rejected', code: error.code, reason: error.problem ?? 'invalid_field', field: error.field,
+      message: error.problem ? memberProblems[error.problem] : error.message };
   const code =
     error instanceof FleetError
       ? error.code

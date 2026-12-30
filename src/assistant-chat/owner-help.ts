@@ -12,7 +12,7 @@ export const creationRoute =
   + 'Use agent.create with a new requestId and an access mode supported by the adapter. Check receipt for registration and actual running settings. ';
 
 export const existingMissionRoute =
-  'For an existing mission use fleet_owner with member.add to create a new participant, or session.attach for an existing session. Do not start another team.';
+  'For an existing mission use fleet_owner with member.add to create a new participant, member.remove to take one off, or session.attach for an existing session. Do not start another team.';
 
 const previewAdvice = ' If canSave is false, explain reason and correct the inputs first. When canSave is true, report warnings separately. A failed preflight alone does not block saving.';
 
@@ -138,7 +138,7 @@ export const groups = {
     'session.command':
       'Choose a supported native command that fulfills the request. The Owner need not name the slash command. Use generation, command and optional args (up to 2000 characters). For model or effort use the advertised choices.',
     'session.attach': 'Mission key and roleId. Add an existing session without restarting it.',
-    'session.detach': 'Mission key and roleId. Keep the session running.',
+    'session.detach': 'Mission key and roleId. Keep the session running. member.remove does the same for an attached session.',
     'session.linkStatus': 'Use requestId as target.',
   },
   missions: {
@@ -159,12 +159,14 @@ export const groups = {
     'task.progress': 'One milestone in text.',
     'task.report': 'Use markdown and expectedMarkdown.',
     'member.preview':
-      'Optional inspection of a participant choice. Target the mission. Use slot, role, agentTemplate and optional brain. The choices action lists templateRoles and configurationRevision. Apply established preferences. Ask only about a new decision.',
+      'Optional inspection of a participant choice. Target the mission. Use slot, role, agentTemplate and optional brain in the member.add shape. The choices action lists templateRoles and configurationRevision. Apply established preferences. Ask only about a new decision.',
     'member.add':
-      'Target the mission. Supply a unique technical slot, role, agentTemplate and optional brain. Use a stable request.requestId. A prior preview is optional. Include previewHash or configurationRevision to check a reviewed selection. Use the same ID and fields after an interruption. A separate participant gets a separate ID and slot.',
-    'member.get': 'Use params.requestId from the addition receipt. Only failed with retryable=true proves no launch. Never repeat a running or uncertain launch.',
+      'Target the mission. Supply a unique technical slot, role, agentTemplate and optional brain. brain is {"ref":"<saved Brain>"} or {"inline":{"harness":"codex","session":"acp","model":"<model>","effort":"high"}}. Do not put harness, model or effort directly in brain. Omit brain for the template default. To replace a mission agent add replaces with its key or agent: it is removed only after the new one joins. That needs the same authority as member.remove. An attached session cannot be replaced this way: add the new agent, then remove the session. Use a stable request.requestId. A prior preview is optional. Include previewHash or configurationRevision to check a reviewed selection. Use the same ID and fields after an interruption. A separate participant gets a separate ID and slot. rejected names the field and proves nothing started. running needs member.get.',
+    'member.remove':
+      'Target the mission with params {member}, a participant key or agent from task.rooms. An agent created for the mission is stopped and retired, and its history stays. An attached session or permanent agent only leaves the mission and keeps running (outcome retired or detached). succeeded means it is done. running needs member.get. On attention repeat it with a new requestId, which finishes the saved removal.',
+    'member.get': 'Target the mission with params {requestId}, the ID you sent with member.add or member.remove or its receipt. Returns the recorded state, including rejected requests. Only rejected, or failed with retryable=true, proves no launch. Never repeat a running or uncertain launch.',
     'task.layout': 'Use layout and expectedLayout (null if none).',
-    'task.rooms': 'Inspect members and readiness.',
+    'task.rooms': 'Inspect rooms, participants (removed ones are marked) and attached sessions.',
     'room.open': 'Use room key in room.',
     'room.close': 'Target the mission and use the exact room key in room.',
     'room.cleanup': 'Retry layout cleanup.',

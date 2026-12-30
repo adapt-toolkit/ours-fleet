@@ -47,6 +47,31 @@ function fixture() {
   return { file, layout, supervisor, cowork, running, rooms, reload: () => new RoomLayout(file, cowork, supervisor) };
 }
 
+describe('member removal', () => {
+  it('takes a borrowed instance out of every open room without stopping it', async () => {
+    const f = fixture(), borrowed = instance('Personal'); f.running.set(borrowed.launch, borrowed);
+    Object.assign(f.cowork, { removeParticipant: vi.fn(async (id: string, cid: string) => {
+      const seat = f.rooms.get(id).seats.find((item: any) => item.identity_cid === cid);
+      if (seat) seat.seat_state = 'removed';
+      return { removed: !!seat };
+    }) });
+    await f.layout.create(definition(), 'operator', { developer: borrowed });
+    await f.layout.activate('operator', 'design');
+    await f.layout.activate('operator', 'delivery');
+    await f.layout.removeMember('operator', 'developer');
+    await f.reload().removeMember('operator', 'developer'); // already done
+    expect(f.cowork.removeParticipant).toHaveBeenCalledTimes(2);
+    expect(f.supervisor.retire).not.toHaveBeenCalled();
+    expect(f.running.get(borrowed.launch)).toEqual(borrowed);
+    expect(f.layout.snapshot().rooms.design.spec.members).toEqual(['architect', 'doctor']);
+    expect(await f.layout.readiness()).toBeUndefined();
+    // The pinned source is unchanged, and a room opened later omits the removed member.
+    expect(f.layout.snapshot().definition).toEqual(definition());
+    await expect(f.layout.removeMember('operator', 'unknown')).rejects.toThrow('unknown participant');
+    await expect(f.layout.removeMember('someone-else', 'doctor')).rejects.toThrow('controller authorization');
+  });
+});
+
 describe('explicit layout deletion', () => {
   it('persists boot-service intent before a spawn with an unknown outcome', async () => {
     const f = fixture();

@@ -8,7 +8,10 @@ import {
   type AddMemberRequest,
   type MemberPreview,
 } from '../rooms-tasks/add-member.js';
-import type { Admission, Outcome } from '../application/owner-operations.js';
+import { removalProblems } from '../rooms-tasks/remove-member.js';
+import { memberProblems, MemberRequestRejected } from '../application/member-choice.js';
+import { findStoredOperation, type Admission, type Outcome } from '../application/owner-operations.js';
+import { listAssociations, sessionLookupFrom } from '../application/session-missions.js';
 import type { WebServices } from './server.js';
 import { SessionCatalog } from '../application/session-catalog.js';
 import { createMission, transitionTask } from './owner-shared.js';
@@ -35,16 +38,21 @@ const summary = ({
 
 // Project only public receipt fields under the current Owner binding.
 export function memberStatus(
-  member: Awaited<ReturnType<NonNullable<WebServices['taskRooms']>['memberAddition']>>,
+  member: NonNullable<Awaited<ReturnType<NonNullable<WebServices['taskRooms']>['memberRequest']>>>,
 ) {
-  const { requestId, roleId, state, taskId, retryable, reason } = member;
+  const { requestId, roleId, state, taskId } = member;
   if (!['running', 'succeeded', 'attention', 'failed'].includes(state))
     return { state: 'uncertain', code: 'unconfirmed' };
+  const receipt = { requestId, roleId, state, taskId };
+  // The stored text can quote a provider or a room. Return only our own explanation.
+  if (member.operation === 'remove') return { ...receipt, ...(member.outcome ? { outcome: member.outcome } : {}),
+    ...(member.reason ? { reason: member.reason, message: removalProblems[member.reason] } : {}) };
+  const { retryable, reason, replaces } = member;
   return {
-    requestId,
-    roleId,
-    state,
-    taskId,
+    ...receipt,
+    ...(replaces ? { replaces } : {}),
+    ...(reason === 'previous_not_removed'
+      ? { reason, message: 'The new agent joined, but the previous one was not removed. Remove it with member.remove.' } : {}),
     ...(state === 'failed' &&
     retryable === true &&
     (reason === 'check_expired' || reason === 'check_failed')
@@ -52,6 +60,26 @@ export function memberStatus(
       : {}),
   };
 }
+
+const memberFields = {
+  'member.add': ['slot', 'role', 'agentTemplate', 'brain', 'previewHash', 'configurationRevision', 'replaces'],
+  'member.preview': ['slot', 'role', 'agentTemplate', 'brain', 'configurationRevision'],
+  'member.remove': ['member'],
+  'member.get': ['requestId'],
+};
+/** A misspelled or misplaced field must not be ignored: the caller would get a different agent. */
+function assertMemberFields(action: keyof typeof memberFields, params: Record<string, unknown>) {
+  const known = memberFields[action];
+  const extra = Object.keys(params).find((key) => !known.includes(key));
+  if (extra) throw new MemberRequestRejected(
+    `Unknown field in params. ${action} accepts ${known.join(', ')}.`, 'invalid_request', undefined, extra.slice(0, 64));
+}
+const optionalText = (field: string, value: unknown) => {
+  if (value === undefined) return {};
+  if (typeof value !== 'string' || !value.trim() || value.length > 256)
+    throw new MemberRequestRejected(`${field} must be the text returned by the earlier read.`, 'invalid_request', undefined, field);
+  return { [field]: value.trim() };
+};
 
 export async function missionAction(
   s: WebServices,
@@ -234,12 +262,16 @@ export async function missionAction(
         created,
         closed,
         rooms: rooms.map(({ key, state, members }) => ({ key, state, members })),
-        participants: participants.map(({ key, agent, owned, retired }) => ({
+        participants: participants.map(({ key, agent, owned, retired, removed, removing }) => ({
           key,
           agent,
           owned,
           retired,
+          ...(removed ? { removed } : {}),
+          ...(removing ? { removing } : {}),
         })),
+        attached: listAssociations().filter((link) => link.taskId === taskId)
+          .map(({ roleId, state }) => ({ agent: roleId, state })),
       };
     }
     case 'room.open':
@@ -254,23 +286,45 @@ export async function missionAction(
       await api.retryTaskLayoutCleanup(input);
       return { state: 'accepted', taskId };
     case 'member.get': {
-      const member = await api.memberAddition(taskId, str.parse(p.requestId));
+      assertMemberFields(action, p);
+      if (typeof p.requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(p.requestId))
+        throw new MemberRequestRejected('requestId is required. Use the one sent with member.add or member.remove, or its receipt.',
+          'invalid_request', undefined, 'requestId');
+      // Agents know the ID they chose; the member's own record is kept under the journal key.
+      const stored = findStoredOperation(p.requestId, a);
+      const ours = stored?.member?.taskId === taskId ? stored : undefined;
+      const id = ours?.key ?? p.requestId;
+      const member = await api.memberRequest(taskId, id);
       requireBoundOwner(a);
-      if (member.taskId !== taskId || member.requestId !== p.requestId)
-        return {state:'uncertain',code:'unconfirmed'};
-      return memberStatus(member);
+      if (member && (member.taskId !== taskId || member.requestId !== id)) return { state: 'uncertain', code: 'unconfirmed' };
+      if (member) return memberStatus(member);
+      // Refused before anything was recorded or started: repeat that exact answer.
+      if (ours?.result.state === 'rejected') return ours.result;
+      if (ours) return { state: 'uncertain', code: 'unconfirmed', receipt: ours.key };
+      throw new FleetError('resource_not_found', 'No member request with this ID on this mission.');
+    }
+    case 'member.remove': {
+      assertMemberFields(action, p);
+      const { state, roleId, outcome } = await api.removeMember(taskId, { member: p.member as string, requestId: key },
+        sessionLookupFrom(() => s.query.list(true)), () => requireBoundOwner(a));
+      return { state, taskId, roleId, ...(outcome ? { outcome } : {}), requestId: key };
     }
     case 'member.preview':
     case 'member.add': {
-      const request = {
+      assertMemberFields(action, p);
+      // Replacing removes someone, so it needs the same authority as member.remove. Checked before anything starts.
+      if (p.replaces !== undefined && !owns(api.getTask(taskId).task))
+        throw new FleetError('forbidden', memberProblems.replace_not_allowed, { details: { reason: 'replace_not_allowed' } });
+      // The member request validates its own fields and names the first invalid one.
+      const trimmed = (value: unknown) => (typeof value === 'string' ? value.trim() : value) as string;
+      const request: AddMemberRequest = {
         requestId: key,
-        ...(p.previewHash === undefined ? {} : { previewHash: str.parse(p.previewHash) }),
-        slot: str.parse(p.slot),
-        role: str.parse(p.role),
-        agentTemplate: str.parse(p.agentTemplate),
-        ...(p.configurationRevision === undefined
-          ? {}
-          : { configurationRevision: str.parse(p.configurationRevision) }),
+        ...optionalText('previewHash', p.previewHash),
+        ...optionalText('configurationRevision', p.configurationRevision),
+        slot: trimmed(p.slot),
+        role: trimmed(p.role),
+        agentTemplate: trimmed(p.agentTemplate),
+        ...(p.replaces === undefined ? {} : { replaces: trimmed(p.replaces) }),
         brain: p.brain as AddMemberRequest['brain'],
       };
       const guard = () => requireBoundOwner(a);

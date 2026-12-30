@@ -466,10 +466,33 @@ the shared daemon only through an explicit operator or installer/setup flow.
 
 Permanent and temporary agents use fleet_owner for assigned missions, rooms
 and membership. The supervisor supplies their authenticated workspace identity.
-Use help with target missions for operations including task.move, member.add
-and session.attach. Preserve existing assignments and inspect actual state
-before announcing progress. Private, account and administrative operations
+Use help with target missions for operations including task.move, member.add,
+member.remove and session.attach. Preserve existing assignments and inspect
+actual state before announcing progress. Private, account and administrative operations
 retain their own authorization rules. Never share credentials or invitations.
+
+### Mission participants
+
+Change the participants of an active or in-review mission with \`fleet_owner\`,
+targeting the mission. \`task.rooms\` lists participants and attached sessions.
+
+| Goal | Action | Params |
+| --- | --- | --- |
+| Add an agent | \`member.add\` | \`slot\`, \`role\`, \`agentTemplate\`, optional \`brain\` |
+| Remove one | \`member.remove\` | \`member\`: its key or agent |
+| Replace one | \`member.add\` | the fields above and \`replaces\`: the old key or agent |
+| Check a request | \`member.get\` | \`requestId\`: the ID you sent, or the receipt |
+
+\`brain\` is \`{"ref":"<saved Brain>"}\` or \`{"inline":{"harness","session","model",
+"effort"}}\`. Omit it to use the Agent Template's own Brain.
+
+Removing an agent the mission created stops its process and retires it. Its
+record, conversation archive and room history stay. An attached session or
+permanent agent is detached and keeps running. A replacement joins first and
+only then is the previous agent removed. \`rejected\` names the field to correct
+and proves that nothing changed. \`running\` continues in the background.
+\`attention\` explains what is left, and repeating a removal finishes it. Only the
+Assistant or the agent that created the mission can remove participants.
 
 ### Assistant teams
 
