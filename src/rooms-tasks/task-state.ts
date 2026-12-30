@@ -517,7 +517,7 @@ function recordFromReceipt(receipt: CreationReceipt, idempotencyKey: string): St
 export function createTask(input: CreateTaskInput): TaskRecord {
   const key = input.idempotency_key ?? randomUUID();
   if (input.assistant_intent && (input.start !== false || input.layout || input.template || input.execution_plan || input.no_room || input.room_id))
-    throw new TaskStateError('Assistant requests must first be saved without a launch plan');
+    throw new TaskStateError('Agent requests must first be saved without a launch plan');
   if (input.templateLayout && (!input.execution_plan || input.layout || input.no_room || input.room_id))
     throw new TaskStateError('a template layout requires an exclusive execution plan');
   const requestedPlan = creationPlan(input.execution_plan, input.layout);
@@ -749,7 +749,7 @@ export function getTask(id: string): TaskRecord { return withTaskLock(id, () => 
 function useManualPlan(task: TaskRecord, manual: boolean) {
   if (!task.assistant_intent) return;
   if (!manual || task.state !== 'backlog' || task.room_id || task.member_roles.length || task.terminal_intent)
-    throw new TaskStateError('Assistant task requires a sealed team');
+    throw new TaskStateError('This mission requires a sealed team');
   delete task.assistant_intent;
   delete task.assistant_team;
   delete task.assistant_telegram_route;
@@ -825,10 +825,10 @@ export function startTask(id: string, expectedTeam?: string): TaskRecord {
   assertNoPendingDeletion(t);
   assertNoPendingTerminalIntent(t);
   if (t.assistant_intent && (!t.assistant_team || !t.layout || t.no_room || t.template || t.execution_plan || t.room_id))
-    throw new TaskStateError('Assistant task requires a sealed team');
+    throw new TaskStateError('This mission requires a sealed team');
   if (expectedTeam !== undefined) {
     if (!t.assistant_intent || t.assistant_team?.seal !== expectedTeam)
-      throw new TaskStateError('Assistant team changed before launch');
+      throw new TaskStateError('The team changed before launch');
     if (['provisioning', 'active', 'review'].includes(t.state)) return t;
   }
   assertTransition(t.state, 'provisioning');

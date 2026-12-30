@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { stateRoot } from '../paths.js';
 import type { StatusRecord } from '../statuses/status-store.js';
 import { staged, linkFiles } from './files.js';
-import { openChat, digest, pushLabel } from './store.js';
+import { openChat, digest, pushLabel, pushTitle } from './store.js';
 import { activePrompts, type ChatBinding } from './binding.js';
 
 export interface PersonalCard {
@@ -26,7 +26,7 @@ export function prepareCard(b:ChatBinding,record:StatusRecord){
    }
    linkFiles(s,b.scope,files,id);
    return {id,promptIds:activePrompts(b.runtime),recipient:currentRecipient(),scope:b.scope,seq:s.reserve(),original:cardDigest(record),edits:[],
-    push:{title:b.runtime.role,body:pushLabel(record.kind==='question'?'question':'update')}};
+    push:{title:pushTitle(b.runtime.role,b.runtime.name),body:pushLabel(record.kind==='question'?'question':'update')}};
   });
  }finally{s.close()}
 }

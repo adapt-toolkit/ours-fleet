@@ -40,7 +40,7 @@ async function fixture(readOnly=false,afterSave?:()=>Promise<void>){
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');
   const configPath=join(home,'fleet.yaml'), dir=agentDir('Assistant');
   const brain={harness:'codex',session:'acp',model:'gpt-6.1-sol',effort:'medium'} as const;
-  await publishSetup(configPath,generateSetup({subscriptions:['codex'],assignmentStrategy:'one-model',
+  await publishSetup(configPath,generateSetup({assistantName: 'Max', subscriptions:['codex'],assignmentStrategy:'one-model',
     models:{development:brain,review:brain,coordination:brain},
     ...(readOnly?{assistantPermissions:{approval:'ask',filesystem:'workspace'}}:{})}));
   // Saved by an earlier release, which also offered read-only access.

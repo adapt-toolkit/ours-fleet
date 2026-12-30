@@ -676,7 +676,7 @@ it('upgrades the stock coordinator from revision 16 and reports customized instr
   const report = preview('pause');
   expect(report).toContain('Preserve customized ' + role);
   expect(report).toContain('Customized Coordinator kept at ' + role);
-  expect(report).toContain('Personal Assistant chat is paused.');
+  expect(report).toContain('Personal chat is paused.');
   expect(report).toContain('ours-fleet assistant-chat on');
   expect(report).toContain('ours-fleet restart Assistant');
   expect(preview('1')).not.toContain('requires personal chat');
@@ -713,13 +713,18 @@ it('gives untouched revision-17 charters the once-per-event reporting rules and 
   bootstrapPresets(config);
   const root = splitRootFor(config);
   const files = [...['Coordinator', 'Critic', 'Developer', 'Engineer', 'LocalCoordinator'].map(name => [`roles/${name}.yaml`, `${name}.revision-17.yaml`]),
-    ['agent_templates/LocalCoordinator.yaml', 'LocalCoordinator-template.revision-17.yaml']] as [string, string][];
+    ['agent_templates/LocalCoordinator.yaml', 'LocalCoordinator-template.revision-17.yaml'],
+    ['room_templates/pair.yaml', 'pair-room-template.revision-17.yaml'], ['room_layouts/pair.yaml', 'pair-room-layout.revision-17.yaml']] as [string, string][];
   const current = new Map(files.map(([path]) => [path, readFileSync(join(root, path), 'utf8')]));
   for (const [path, fixture] of files) writeFileSync(join(root, path), readFileSync(new URL(`./fixtures/presets/${fixture}`, import.meta.url)));
   const edited = join(root, 'roles/Critic.yaml');
   const custom = readFileSync(edited, 'utf8').replace('do not edit the implementation', 'never edit anything');
   writeFileSync(edited, custom);
+  const deleted = join(root, 'room_layouts/single.yaml');
+  rmSync(deleted);
   const result = migratePackagedRoleDefaults(config, { write: true });
   expect(result.customized).toContain(edited);
+  expect(result.removals).toEqual([]);
+  expect(existsSync(deleted)).toBe(false);
   for (const [path] of files) expect(readFileSync(join(root, path), 'utf8'), path).toBe(path === 'roles/Critic.yaml' ? custom : current.get(path));
 });

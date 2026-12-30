@@ -1,4 +1,5 @@
-import { ASSISTANT_NAME } from './assistant-chat/setup.js';
+import { createInterface } from 'node:readline';
+import { agentName } from './application/agent-name.js';
 import {
   chmodSync, closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync,
   openSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
@@ -31,8 +32,8 @@ export { setupPermissions };
 
 export interface InitAnswers {
   assistantPermissions?: CommonPermissions;
-  /** First display name of the Assistant. The configured agent stays `Assistant`. */
-  assistantName?: string;
+  /** The name chosen for the personal agent. There is no default: its role ID `Assistant` is never shown instead. */
+  assistantName: string;
   subscriptions: Subscription[];
   assignmentStrategy: AssignmentStrategy;
   models: Partial<Record<WorkKind, PurposeChoice>> & { coordination: PurposeChoice };
@@ -44,6 +45,8 @@ export interface InitPrompter {
   confirm(message: string, detail: string): Promise<boolean | undefined>;
   multiSelect<T>(message: string, choices: Choice<T>[]): Promise<T[] | undefined>;
   select<T>(message: string, choices: Choice<T>[], initial?: number): Promise<T | undefined>;
+  /** One line of text; `check` throws the reason an entry cannot be used. */
+  text(message: string, check: (value: string) => string): Promise<string | undefined>;
   note(message: string): void;
 }
 
@@ -76,6 +79,8 @@ export const PURPOSE_BRAINS: Record<WorkKind, { id: string; label: string }> = {
   review: { id: 'critic', label: 'Critic' },
   coordination: { id: 'coordination', label: 'Coordination' },
 };
+/** Short names offered for the personal agent; the App offers the same ones. Any other name can be entered. */
+export const NAME_SUGGESTIONS = ['Max', 'Brian', 'Sam', 'Leo', 'Mia', 'Assistant'];
 // Legacy --settings files chose one reasoning level for every purpose.
 const LEGACY_REASONING: Record<string, string> = { quick: 'low', balanced: 'medium', thorough: 'high' };
 
@@ -94,9 +99,9 @@ export function readInitSettings(path: string): InitAnswers {
   try { value = JSON.parse(readFileSync(resolve(path), 'utf8')); }
   catch (error) { throw new Error(`cannot read valid Fleet init settings ${path}: ${(error as Error).message}`, { cause: error }); }
   if (!isObject(value)) throw new Error('Fleet init settings must be a JSON object');
-  const legacy = hasExactKeys(value, ['subscriptions', 'assignmentStrategy', 'models', 'reasoning']);
-  if (!legacy && !hasExactKeys(value, ['subscriptions', 'assignmentStrategy', 'models']))
-    throw new Error('Fleet init settings must contain exactly subscriptions, assignmentStrategy, and models');
+  const legacy = hasExactKeys(value, ['assistantName', 'subscriptions', 'assignmentStrategy', 'models', 'reasoning']);
+  if (!legacy && !hasExactKeys(value, ['assistantName', 'subscriptions', 'assignmentStrategy', 'models']))
+    throw new Error('Fleet init settings must contain exactly assistantName, subscriptions, assignmentStrategy, and models');
   const models = value.models;
   if (!isObject(models) || !hasExactKeys(models, WORK_KINDS))
     throw new Error('Fleet init settings models must contain exactly development, review, and coordination');
@@ -118,6 +123,7 @@ export function readInitSettings(path: string): InitAnswers {
     }
   }
   const answers: InitAnswers = {
+    assistantName: value.assistantName as string,
     subscriptions: value.subscriptions as Subscription[],
     assignmentStrategy: value.assignmentStrategy as AssignmentStrategy,
     models: chosen,
@@ -140,6 +146,12 @@ export async function askInitQuestions(
     `It will add missing defaults under ${configPath} and ${splitRoot}; existing configuration and templates remain byte-identical. Explicit default adoption is a separate migration. Identities and project files are not changed. Host service setup may also be updated after you finish the questions.`,
   );
   if (!confirmed) return undefined;
+
+  const suggested = await prompter.select<string>('What would you like to call your personal agent?',
+    [...NAME_SUGGESTIONS.map(name => ({ label: name, value: name })), { label: 'Another name…', value: '' }]);
+  if (suggested === undefined) return undefined;
+  const assistantName = suggested || await prompter.text('Name of your personal agent:', agentName);
+  if (assistantName === undefined) return undefined;
 
   const subscriptions = await prompter.multiSelect<Subscription>(
     'Which supported subscriptions do you have?',
@@ -195,7 +207,7 @@ export async function askInitQuestions(
       selected[work] = { harness: model.harness, session: model.session, model: model.model, effort };
     }
   }
-  const answers = { subscriptions: [...subscriptions].sort(), assignmentStrategy, models: selected };
+  const answers = { assistantName, subscriptions: [...subscriptions].sort(), assignmentStrategy, models: selected };
   const summary = formatSetupSummary(answers, configuration);
   const finalized = await prompter.confirm(
     'Create this default Fleet setup?',
@@ -231,10 +243,10 @@ export function formatSetupSummary(answers: InitAnswers, configuration: string):
     '  Reviewed pair: Developer + independent Critic',
     '  Team: LocalCoordinator + Developer + Critic',
     '  Gated engineering: Engineer (gate pipeline) + independent Critic',
-    '  Assistant: Coordination Brain',
+    `  Personal agent: ${answers.assistantName}, Coordination Brain`,
     answers.models.development && answers.models.review
       ? '  Brains: three editable purpose Brains (development, critic, coordination); change them or add more in Settings > Brains'
-      : '  Brains: personal Assistant only; choose mission models when you need a team',
+      : '  Brains: personal agent only; choose mission models when you need a team',
     '',
     'After the final Yes, Fleet performs host service setup before publishing the complete configuration.',
     'A hard termination after that Yes can leave host integration or private stage/recovery evidence to inspect.',
@@ -274,7 +286,7 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     '  permissions: { approval: ask, filesystem: workspace }',
     '',
   ].join('\n'));
-  if (!answers.models.coordination) throw new Error('Choose a model for the personal Assistant');
+  if (!answers.models.coordination) throw new Error('Choose a model for the personal agent');
   if (!!answers.models.development !== !!answers.models.review)
     throw new Error('Choose both Developer and Critic models, or leave mission models for later');
   for (const work of WORK_KINDS) {
@@ -323,9 +335,9 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     if (!/^permissions: .*$/m.test(assistant)) throw new Error('Missing Assistant permission preset');
     assistant = assistant.replace(/^permissions: .*$/m, `permissions: { approval: ${access.approval}, filesystem: ${access.filesystem} }`);
   }
-  // Only the display name of a new Assistant. An existing agent file is never rewritten.
-  if (answers.assistantName !== 'Assistant')
-    assistant += `identity: ${JSON.stringify(answers.assistantName ?? ASSISTANT_NAME)}\n`;
+  // Only the display name of a new personal agent. An existing agent file is never rewritten.
+  const name = agentName(answers.assistantName);
+  if (name !== 'Assistant') assistant += `identity: ${JSON.stringify(name)}\n`;
   files.set('agents/Assistant.yaml', assistant);
   for (const name of ['single', 'pair', 'team', 'engineering']) {
     files.set(`room_templates/${name}.yaml`, preset(`room_templates/${name}.yaml`));
@@ -719,6 +731,21 @@ export class TerminalPrompter implements InitPrompter {
       if (key === 'enter') return choices[cursor].value;
       if (key === 'up') cursor = (cursor - 1 + choices.length) % choices.length;
       if (key === 'down') cursor = (cursor + 1) % choices.length;
+    }
+  }
+
+  async text(message: string, check: (value: string) => string): Promise<string | undefined> {
+    for (;;) {
+      const lines = createInterface({ input: this.input, output: this.output });
+      // End of input or Ctrl+C cancels, as Esc does in the other questions.
+      const value = await new Promise<string | undefined>(resolve => {
+        lines.once('close', () => resolve(undefined));
+        lines.question(`\n${message} `, resolve);
+      });
+      lines.close();
+      if (value === undefined) return undefined;
+      try { return check(value); }
+      catch (error) { this.output.write(`${(error as Error).message}\n`); }
     }
   }
 

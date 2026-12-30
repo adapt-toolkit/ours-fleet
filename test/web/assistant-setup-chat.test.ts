@@ -262,6 +262,10 @@ describe('the first conversation with Assistant', () => {
   it('continues in the older history when the Assistant kept its address', async () => {
     const host = await computer();
     const { scopeToken } = (await host.post('/setup', { action: 'open' })).json();
+    // Setup names nobody by itself: without an answer it stops and writes nothing.
+    const unnamed = await host.save();
+    expect([unnamed.statusCode, unnamed.json().error.message]).toEqual([400, 'Choose a name for your agent first.']);
+    await host.post('/setup', { scopeToken, action: 'name', key: 'n', name: 'Max' });
     await host.save();
     launch();
     host.online(true);
@@ -273,7 +277,7 @@ describe('the first conversation with Assistant', () => {
     expect((await host.get('/messages?scopeToken=' + next)).items).toHaveLength(3);
     expect(launch(2).scope).toBe(scopeToken);
     const page = await host.get('/messages?scopeToken=' + scopeToken);
-    expect(page.items).toHaveLength(3 + 2 + 3);
+    expect(page.items).toHaveLength(3 + 2 + 2 + 3);
     expect(page.setup).toBeDefined();
   });
 });

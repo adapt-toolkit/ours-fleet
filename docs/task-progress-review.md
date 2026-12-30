@@ -110,8 +110,8 @@ an existing installation in three parts:
 2. **Role files** in the configuration keep their installed copies until you run
    `ours-fleet migrate-role-defaults -c FILE` (a zero-write plan) and then with
    `--write`. Untouched packaged copies of the Developer, Critic, Engineer,
-   LocalCoordinator and Coordinator roles and of the LocalCoordinator Agent
-   Template adopt the new text. Edited copies are preserved byte-for-byte and
+   LocalCoordinator and Coordinator roles, of the LocalCoordinator Agent Template
+   and of the Room Templates and Room Layouts adopt the new text. Edited copies are preserved byte-for-byte and
    reported; copy the rules from "When agents write to the Owner" in
    `ours-fleet docs` into them by hand.
 3. **Briefing files** are generated: never edit them. Each agent's `briefing.md` is

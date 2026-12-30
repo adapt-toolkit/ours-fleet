@@ -132,7 +132,7 @@ export function teamLayout(raw: unknown, limit = 4) {
   if (seats.length > limit) return fail('capacity');
   const source = validateRoomLayout({
     version: 1,
-    description: 'Assistant ' + kind,
+    description: 'Planned ' + kind,
     participants: Object.fromEntries(
       seats.map((s) => [s.key, { agent_template: roles[s.purpose] }]),
     ),

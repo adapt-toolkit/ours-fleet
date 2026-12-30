@@ -1,3 +1,4 @@
+import { currentAgentName } from './application/agent-display-name.js';
 import { APP_GUIDE_URL } from './app-guide.js';
 export { APP_GUIDE_URL } from './app-guide.js';
 import { addressNote } from './application/agent-contact.js';
@@ -236,6 +237,7 @@ function generateRoomMemberBriefing(
   L.push('', '## Infrastructure escalation');
   if (role.coordinator) {
     L.push(`Assistant contact: \`${role.coordinator}\`${addressNote(role.coordinator)}.`);
+    L.push(...coordinatorName(role.coordinator));
     L.push('Distinguish an infrastructure or orchestration failure—identity creation/binding,');
     L.push('invalid or consumed invite, identity or room CID mismatch, unavailable room traffic, a required');
     L.push('member absent beyond the bounded window, lost lifecycle state, recovery/cleanup failure, or a');
@@ -283,6 +285,13 @@ function generateRoomMemberBriefing(
   return L.join('\n') + '\n';
 }
 
+/** How to speak about the coordinator to people. Its role ID stays the contact name for tools. */
+function coordinatorName(coordinator: string): string[] {
+  const name = currentAgentName(coordinator);
+  return name && name !== coordinator
+    ? [`The Owner calls this agent **${name}**. Use that name for it whenever you write to a person.`] : [];
+}
+
 /** Render a role's briefing.md: narrative (or curated body) + mechanical boot steps. */
 export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: BriefingOpts): string {
   const L: string[] = [];
@@ -292,6 +301,11 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
   const lifetime = opts.temporaryIdentity ? 'temporary' : 'persistent';
   L.push(`You are **${role.name}** (ours identity: **${id}**), a ${lifetime} agent on this`);
   L.push(`host, running as the \`${hostUser}\` user.`);
+  // A role ID is an internal key. The person knows the agent by the name they gave it.
+  const known = opts.temporaryIdentity ? id : currentAgentName(role.name) ?? id;
+  if (known !== role.name)
+    L.push(`People know you as **${known}**. Use that name for yourself in everything a person can read; never show them`,
+      `the internal role ID \`${role.name}\`.`);
 
   if (role.roomMemberStartup) return generateRoomMemberBriefing(role, v, opts, L);
 
@@ -384,6 +398,7 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     L.push(`For an assigned task without a mission room, announce yourself once: call **${v.sendTool}** to contact "${role.coordinator}"${addressNote(role.coordinator)}.`);
     L.push('After console readiness, name the actual task and your next action. Work in a mission room is acknowledged in');
     L.push('that room only. An idle launch needs no coordinator call.');
+    L.push(...coordinatorName(role.coordinator));
     L.push(`Await messages. When the monitor wakes you (or the owner requests a manual check),`);
     L.push(`   call **${v.getMessagesTool}**, act, and reply.`);
   } else {

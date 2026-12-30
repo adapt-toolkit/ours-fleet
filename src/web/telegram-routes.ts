@@ -1,3 +1,4 @@
+import { ownAgentName } from '../application/agent-display-name.js';
 import { type StatusChannel, setStatusChannel, statusChannel, statusError } from '../statuses/telegram.js';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -228,7 +229,7 @@ function telegramServices(deps:TelegramRoutes) {
     const chat = bots.filter((bot: any) => bot.healthy !== false).flatMap((bot: any) => bot.chats)
       .find((row: any) => row.route === body.route && row.revision && row.revision === body.revision);
     if (!chat || chat.chatType !== 'private' || !chat.connectedBy?.verified || chat.target?.kind !== 'agent' || chat.target.id !== 'Assistant')
-      throw new FleetError('conflict', 'Connect a private chat to Assistant with a Telegram pairing code, then select it again.');
+      throw new FleetError('conflict', `Connect a private chat to ${ownAgentName()} with a Telegram pairing code, then select it again.`);
     const channel = { route: chat.route, revision: chat.revision, workspace, since: new Date().toISOString() };
     await saveDelivery(channel);
     return { channel };
@@ -243,7 +244,7 @@ function telegramServices(deps:TelegramRoutes) {
     const expectedRevision = revisionOf(body?.expectedRevision);
     const resolved = await deps.resolveTarget(target(body?.target));
     if (ownerTelegramChannel()?.route === route && !(resolved.kind === 'agent' && resolved.id === 'Assistant'))
-      throw new FleetError('conflict', 'Your primary channel must stay with Assistant; choose another primary channel first.');
+      throw new FleetError('conflict', `Your primary channel must stay with ${ownAgentName()}; choose another primary channel first.`);
     return staleBinding(() => connector('PATCH', `/connections/${encodeURIComponent(route)}`, { target: resolved, expectedRevision }));
   }
   async function disconnect(route:string, revision:unknown) {
@@ -265,7 +266,7 @@ function telegramServices(deps:TelegramRoutes) {
     const connection = (connections as any[]).find(row => row.name === route);
     if (!chat || !connection) throw new FleetError('role_not_found', 'No such Telegram chat.');
     if (chat.chatType !== 'private') throw new FleetError('invalid_request', 'Only a private chat with the bot can be your primary channel.');
-    if (chat.target?.kind !== 'agent' || chat.target.id !== 'Assistant') throw new FleetError('invalid_request', 'Connect this chat to Assistant first.');
+    if (chat.target?.kind !== 'agent' || chat.target.id !== 'Assistant') throw new FleetError('invalid_request', `Connect this chat to ${ownAgentName()} first.`);
     if (!chat.connectedBy?.verified) throw new FleetError('invalid_request', 'Connect this chat with a pairing code from Telegram first.');
     if (typeof connection.address !== 'string' || !OURS_ADDRESS.test(connection.address)) throw new FleetError('capability_unavailable', 'The chat\'s Ours identity is not available right now.');
     if (chat.revision && connection.revision && chat.revision!==connection.revision)
@@ -308,11 +309,11 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
         if (!response.ok) throw Error();
         const settings = await response.json() as ExternalSettings;
         if ('enabled' in settings && !matches(settings, channel!))
-          errors.push('Messenger and Fleet have different Telegram status settings. Select the Assistant chat again.');
+          errors.push(`Messenger and Fleet have different Telegram status settings. Select the chat with ${ownAgentName()} again.`);
         const { failedAt } = settings;
         if (failedAt !== null) {
           if (typeof failedAt !== 'string' || new Date(failedAt).toISOString() !== failedAt) throw Error();
-          errors.push(`An external agent’s status could not be delivered at ${failedAt}. Check the Telegram connector and reconnect Assistant if needed.`);
+          errors.push(`An external agent’s status could not be delivered at ${failedAt}. Check the Telegram connector and reconnect ${ownAgentName()} if needed.`);
         }
       } catch {
         errors.push('Could not check external status delivery. Check the Messenger service.');
@@ -417,7 +418,7 @@ export function registerTelegramRoutes(app: FastifyInstance, auth: WebAuth, deps
       const pairing = await connector('GET', `/pairings/${request.params.code}`);
       const replacing = pairing.replaces?.route ?? null;
       if ((replacing && replacing === owner.route) || (expectedRoute && expectedRoute === owner.route))
-        throw new FleetError('conflict', 'This chat is your Assistant’s main channel. Choose another chat, or change the main channel in Settings → Telegram first.');
+        throw new FleetError('conflict', `This chat is the main channel of ${ownAgentName()}. Choose another chat, or change the main channel in Settings → Telegram first.`);
     }
     try {
       return annotate(await connector('POST', `/pairings/${request.params.code}/confirm`, { replace: body?.replace === true, expectedRoute, expectedRevision }));

@@ -8,6 +8,8 @@ import { canonicalJson } from '../canonical-json.js';
 import { openDatabase } from './schema.js';
 import type { Command, Delta, Entry, Job, JobKind, Page, PageQuery, Receipt, Scope } from './types.js';
 
+/** Who a push is from: the agent's own name. The role ID of the personal agent is never shown in place of one. */
+export const pushTitle=(role?:string,name?:string)=>name||(!role||role==='Assistant'?'Your agent':role);
 export function pushLabel(kind:'message'|'question'|'update'){
  let language='';
  try{language=readOnboardingTour()?.language?.trim().toLowerCase()??''}catch{/* optional preference */}
@@ -90,7 +92,7 @@ export class ChatStore {
    }
    attach?.(id);
    const payload=owner?{commandId:'assistant:'+id,text:prompt??text,...(reference?{reference}:{})}:{
-    eventId:'assistant:'+id,delivery:'push-only',title:input.agentName??input.agentId??'Assistant',body:pushLabel('message'),
+    eventId:'assistant:'+id,delivery:'push-only',title:pushTitle(input.agentId,input.agentName),body:pushLabel('message'),
     target:{kind:'agent',agentId:input.agentId??'Assistant'},anchor:{kind:'fleet-message',messageId:id}
    };
    this.db.prepare('INSERT INTO jobs(id,scope,kind,payload,recipient) VALUES(?,?,?,?,?)').run(id,scope,owner?(reference?'channel_owner':'owner'):'push',JSON.stringify(payload),owner?null:currentRecipient());

@@ -195,12 +195,47 @@ const TEMPLATE_QUESTION_ROLE: Readonly<Record<string, readonly string[]>> = {
 // limited to one place per event and one agent speaking to the Owner (timed updates, "Owner review required"
 // Progress entries, CONTINUITY ACTIVE). Untouched copies adopt the current text; edited ones stay.
 const TIMED_UPDATES_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  'roles/Coordinator.yaml': ['0b0d149cde989cb2187d6d23ea9b9694f56ef990f0dc9e053ebc952313b14d98'],
+  'roles/Coordinator.yaml': ['0b0d149cde989cb2187d6d23ea9b9694f56ef990f0dc9e053ebc952313b14d98',
+    // The same revision once it stopped calling itself "the Assistant".
+    'd16310066f6d17395d864e5a1838717ab32333909695862a52f1e8424e7e8216'],
   'roles/Critic.yaml': ['9be2e4abb7cfb677bdd514b3954ec3af486cefbe36122edced81470aad0caf28'],
   'roles/Developer.yaml': ['281256f82083abcb3cf66392e72d6eb80ea8500f9af9f4c976e7e418cdf62bb4'],
   'roles/Engineer.yaml': ['9171c1083423eca821c5be7211f05df788db605cac6edb258988efa2d28c5f96'],
   'roles/LocalCoordinator.yaml': ['7404fdd9cc473707cd02eeabc1cd74c2baa7e1c12d07383d67f1f32ca5ea2ea7'],
   'agent_templates/LocalCoordinator.yaml': ['d53eb1949a998e649fed8362ee36b86905d03552ce0572ad0dd3c73b5acc60ef'],
+  // Contracts that kept members from passing a question for the Owner to the personal agent.
+  'room_layouts/engineering.yaml': [
+    '53ffc1f37024174aaee319d83b83333dfb4d40f7240f54a15100961e52aecce5',
+    'da94eefe5ecb81a4ddc8a7846d4ed1f3a0d762f22f7aca35f08c4a0cecfcb0c0',
+  ],
+  'room_layouts/pair.yaml': [
+    'd8ac142604f54c6f911911074ffb241c3cf0beba29057b8fa0324d9a90703667',
+    '1722d12f8ee1963b58eb97ade9b3937a8cdf97712282b27c498fe240f4236f08',
+  ],
+  'room_layouts/single.yaml': [
+    'f0fcd97521d291b56108f501275bb42420497d8311703c56e20443563aa11a6f',
+    '175630dd16de5912e5efd9a0c6653589a25dbf21a0139d0cf68dd5425eeca9fe',
+  ],
+  'room_layouts/team.yaml': [
+    'b125acdfa62ce44655016d26c519cc28179f464a97c2410e6b0c0da395718d57',
+    'c5000191397e240afddf49f9fc3b6fd86de726e06892f89cd80d63a0c48c3e78',
+  ],
+  'room_templates/engineering.yaml': [
+    '1dfe62a1d816687b92de18eeb4f64c698868e0b88c603402a0ca0bc91ce51c9e',
+    '6e4c8dd139047aa52cd547d2bbc616cf9d1ee5accd1a0ec27126861f3e697308',
+  ],
+  'room_templates/pair.yaml': [
+    '0a7be2f4b0218f416ccf119f2b57c264b41a83d90a50743c0aa7dbcdefad7fdb',
+    '61cc9cea432b11b3b515a4f14f764731cd6c2b2db5e7b991a7a5b12e505e355b',
+  ],
+  'room_templates/single.yaml': [
+    '53295232503640fff4faeaa1fe8037cce63b5e1ff896f746cf61cad6f37087be',
+    '598969880e6702c286bebe2d8ee05b206d33d3b8f6417f34c2b9367b7f3f008f',
+  ],
+  'room_templates/team.yaml': [
+    'e378ef728f909e450014fe72c6382db092be1149276db81e0409f7421665642e',
+    '704561d30117775f07661e02a576408277ea139be8abea299e6357633d99edaf',
+  ],
 });
 
 const CURRENT_ROLE_DEFAULTS = new Set([
@@ -413,7 +448,8 @@ export function migratePackagedRoleDefaults(
         ...(ASSISTANT_NAMING_ROLE_DEFAULTS[relative] ?? []),
       ].some(expected => expected !== undefined && actual.includes(expected));
       if (recognized)
-        (CURRENT_ROLE_DEFAULTS.has(relative) ? replacements : removals).push(path);
+        // Untouched Room Layouts are updated in place; a deleted one is the owner's choice and is not added back.
+        (CURRENT_ROLE_DEFAULTS.has(relative) || relative.startsWith('room_layouts/') ? replacements : removals).push(path);
       else {
         preserved.push(path);
         customized.push(path);

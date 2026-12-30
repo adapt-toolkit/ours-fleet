@@ -1,3 +1,4 @@
+import { ownAgentName } from './agent-display-name.js';
 import { SessionCatalog } from './session-catalog.js';
 import { reviewPrimaryRoom, taskReviewTarget, type RoomReviewRequest, type PrimaryRoomReview } from '../rooms-tasks/primary-room-review.js';
 import { requireManualLaunch } from './team-authority.js';
@@ -1269,7 +1270,7 @@ export class TaskRoomApplicationService {
   ): Promise<void> {
     const issue = await this.observeLiveReadiness(task, room, cfg);
     if (issue) throw new TaskRoomApplicationError('task_not_ready',
-      `Task readiness is ${issue.state}: ${issue.reason}. Ask the Assistant to inspect the room and member status and choose supported recovery; do not blindly relaunch or reuse invites.`,
+      `Task readiness is ${issue.state}: ${issue.reason}. Ask ${ownAgentName()} to inspect the room and member status and choose supported recovery; do not blindly relaunch or reuse invites.`,
       { task: task.task_id, room: task.room_id ?? 'missing', readiness: issue.state,
         reason: issue.reason, ...(issue.member ? { member: issue.member } : {}) });
   }
@@ -1286,7 +1287,7 @@ export class TaskRoomApplicationService {
         (!task.assistant_intent || task.assistant_team?.seal !== input.expectedAssistantSeal))
       throw Error('intent_manual_change');
     const manual = !!task.assistant_intent && input.actor.kind !== 'internal_worker' && task.state === 'backlog' && !task.layout;
-    if (task.assistant_intent && !task.layout && !manual) throw new FleetError('conflict', 'Assistant task requires an approved team.');
+    if (task.assistant_intent && !task.layout && !manual) throw new FleetError('conflict', 'This mission requires an approved team.');
     if (templateMission(task)) {
       const plan = task.execution_plan!;
       const { snapshot } = plan;

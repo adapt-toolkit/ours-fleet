@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { attachOursClient, type OursClient } from '@ours.network/sdk';
+import { descriptor, descriptorPath } from './agent-display-name.js';
 import { replaceFileAtomically } from '../atomic-file.js';
 import { readClientProfile } from '../client-profile.js';
-import { agentIdOf, canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
+import { agentIdOf, canonicalAddress } from '../ours-address.js';
 import { agentDir } from '../paths.js';
 import { managedMemberEnvironment, memberKey, readMember } from '../supervisor/catalog.js';
 import { FleetError } from './errors.js';
@@ -34,19 +33,6 @@ export function agentName(value: unknown): string {
   return name;
 }
 const taken = (name: string) => new FleetError('conflict', `Another agent on this computer is already called “${name}”. Choose a different name.`);
-
-const descriptorPath = (role: string) => join(agentDir(role), '.ours-bridge', 'descriptor.json');
-function descriptor(role: string): Record<string, unknown> | undefined {
-  try {
-    const value = JSON.parse(readFileSync(descriptorPath(role), 'utf8'));
-    return value?.role === role && typeof value.cid === 'string' && OURS_ADDRESS.test(value.cid) ? value : undefined;
-  } catch { return undefined; }
-}
-/** The current name of a persistent agent. Its role ID never changes with it. */
-export function currentAgentName(role: string): string | undefined {
-  const name = descriptor(role)?.name;
-  return typeof name === 'string' && name ? name : undefined;
-}
 
 /**
  * Rename one persistent agent. Only its label changes: the agent ID keeps its role, address, personal chat,
@@ -81,10 +67,9 @@ export async function renamePersistentAgent(role: string, value: unknown, guard:
   return { roleId: role, agentId: renamed.id, name: renamed.name };
 }
 
-/** Before first setup: whether the Assistant's first name is free. An unreachable daemon is reported by the start itself. */
+/** Before first setup: whether the personal agent's first name is free. An unreachable daemon is reported by the start itself. */
 export async function checkNewAgentName(value: unknown, access = daemon): Promise<string> {
   const name = agentName(value);
-  if (name === 'Assistant') return name;
   let names: string[];
   try { names = (await access(undefined, client => client.listIdentities())).filter(row => row.principal === 'default').map(row => row.name); }
   catch { return name; }

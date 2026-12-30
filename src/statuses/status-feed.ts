@@ -128,6 +128,19 @@ export function feedItem(status: StatusRecord): FeedItem {
   };
 }
 
+function unseenFrom(unseen: FeedItem[]) {
+  const groups = new Map<string, { identity_cid: string; kind: string; count: number }>();
+  for (const item of unseen) {
+    const identity_cid = item.author?.identity_cid;
+    if (item.projected || !identity_cid) continue;
+    const key = JSON.stringify([identity_cid, item.kind]);
+    const group = groups.get(key);
+    if (group) group.count++;
+    else groups.set(key, { identity_cid, kind: item.kind, count: 1 });
+  }
+  return [...groups.values()];
+}
+
 /**
  * One chronological page; `after` continues after a returned status ID. Totals cover the whole scope.
  *
@@ -138,6 +151,11 @@ export function feedItem(status: StatusRecord): FeedItem {
  */
 export function listFeed(scope: FeedScope, options: { after?: string; limit?: number; eligible?: boolean } = {}): {
   items: FeedItem[]; next_after: string | null; total: number; unseen: number; open_questions: string[]; opens_at: string | null; caught_up: boolean;
+  /**
+   * The unseen native statuses of the whole scope, on this page or not, by author and kind: what an App needs to
+   * count news per agent. Projected mission items (the missions' own counts) and the product's cards are not in it.
+   */
+  unseen_from: { identity_cid: string; kind: string; count: number }[];
   /** Task records that could not be read: their To Review items are missing, so the feed is incomplete. */
   unavailable_tasks: number;
   /**
@@ -171,7 +189,7 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
   const pending = all.find(item => !item.seen || item.awaits_owner);
   return {
     items: page, next_after: start >= 0 && start + page.length < all.length ? page.at(-1)!.status_id : null,
-    total: all.length, unseen: unseen.length,
+    total: all.length, unseen: unseen.length, unseen_from: unseenFrom(unseen),
     open_questions: all.filter(item => item.awaits_owner).map(item => item.status_id),
     opens_at: pending?.status_id ?? all.at(-1)?.status_id ?? null,
     // Never "caught up" while mission content could not be loaded.

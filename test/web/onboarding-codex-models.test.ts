@@ -2,6 +2,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { answerSetup, openFirstSetup } from '../../src/assistant-chat/setup.js';
+import { openChat } from '../../src/assistant-chat/store.js';
+import { stateRoot } from '../../src/paths.js';
 import { updateSubscriptionState } from '../../src/subscriptions/store.js';
 import { WebAuth } from '../../src/web/auth.js';
 import { AuditSink } from '../../src/web/audit.js';
@@ -24,6 +27,10 @@ const saved: Record<string, string | undefined> = {};
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'ours-fleet-codex-models-'));
   for (const key of ['OURS_FLEET_HOME', 'HOME']) { saved[key] = process.env[key]; process.env[key] = root; }
+  // The first setup already has a name for the agent.
+  const chat = openChat(stateRoot());
+  try { answerSetup(chat, openFirstSetup(chat), { action: 'name', key: 'name', name: 'Max' }); }
+  finally { chat.close(); }
 });
 afterEach(() => {
   for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;

@@ -139,7 +139,7 @@ describe('managed readiness and deferred work', () => {
         expect(briefing()).not.toContain('fleet_assistant_publish');
         expect(briefing()).not.toContain('fleet_assistant_stage_file');
         for (const text of [briefing(), managedStartupPrompt(dir, 'resume'), managedStartupPrompt(dir, 'fresh')]) {
-          expect(text).toContain('Personal Assistant chat is paused');
+          expect(text).toContain('Personal chat is paused');
           expect(text).toContain('privacy.get');
           expect(text).toContain('privacy.change');
           expect(text).toContain('Telegram');

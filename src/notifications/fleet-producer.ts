@@ -1,3 +1,4 @@
+import { shownAgentName } from '../application/agent-display-name.js';
 import { agentDir } from '../paths.js';
 import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { observeFleetResources } from '../application/resource-observer.js';
@@ -177,7 +178,7 @@ export class FleetNotificationProducer {
         if (!outbox) {
           const key = createHash('sha256').update(roleDir).digest('hex');
           outbox = new NotificationOutbox(join(this.stateDir, key + '.json'), this.config,
-            async (value, eventId) => ({ eventId, title: `${roleId}: agent completed`, body: 'Your agent finished responding. Open the chat to view the result.',
+            async (value, eventId) => ({ eventId, title: `${shownAgentName(roleId, 'Your agent')}: agent completed`, body: 'Your agent finished responding. Open the chat to view the result.',
               ...(value as object), target: { kind: 'agent', agentId: roleId } }), this.warn, journalAllowed);
           this.queues.set(roleDir, outbox);
         }
