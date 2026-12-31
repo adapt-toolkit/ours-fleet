@@ -121,6 +121,8 @@ jobs:
           npm publish --access public --ignore-scripts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Verify the published @ours.network/fleet before the next package
+        run: bash .github/workflows/scripts/verify-published.sh .
       - name: Publish @ours.network/fleet-claude-code
         working-directory: integrations/claude-code
         run: |
@@ -128,6 +130,8 @@ jobs:
           npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Verify the published @ours.network/fleet-claude-code before the next package
+        run: bash .github/workflows/scripts/verify-published.sh integrations/claude-code
       - name: Publish @ours.network/fleet-codex
         working-directory: integrations/codex/ours-fleet
         run: |
@@ -135,6 +139,8 @@ jobs:
           npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Verify the published @ours.network/fleet-codex before the next package
+        run: bash .github/workflows/scripts/verify-published.sh integrations/codex/ours-fleet
       - name: Summary
         run: |
           echo "Published @ours.network/fleet@${{ needs.version-bump.outputs.cli-version }}, @ours.network/fleet-claude-code@${{ needs.version-bump.outputs.plugin-version }}, and @ours.network/fleet-codex@${{ needs.version-bump.outputs.codex-plugin-version }}." >> "$GITHUB_STEP_SUMMARY"
