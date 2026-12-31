@@ -1,3 +1,5 @@
+import { welcomeFeed } from './welcome-feed.js';
+import { canonicalAddress } from '../ours-address.js';
 /**
  * Feed queries over Fleet's statuses: one chronological sequence (oldest first, D3) per scope.
  *
@@ -10,10 +12,15 @@
  * status, else the newest (caught up).
  */
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 
 import { acknowledgeTaskProgress, acknowledgeTaskReview, getTask, TaskStateError } from '../rooms-tasks/task-state.js';
-import { allTaskContributions, type ContributionItem } from '../rooms-tasks/task-contributions.js';
-import { canonicalCid, listAllStatuses, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
+import { listAssociations } from '../application/session-missions.js';
+import type { RoomLayoutState } from '../rooms-tasks/layout.js';
+import { layoutRunPath } from '../rooms-tasks/layout-service.js';
+import { TASK_TERMINAL_STATES } from '../rooms-tasks/types.js';
+import { allTaskContributions, taskContribution, type ContributionItem } from '../rooms-tasks/task-contributions.js';
+import { canonicalCid, listAllStatuses, listAuthorStatuses, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
 
 export type FeedScope = { kind: 'global' } | { kind: 'agent'; identityCid: string } | { kind: 'mission'; taskId: string };
 export interface FeedItem {
@@ -74,9 +81,28 @@ function inScope(scope: FeedScope): (item: FeedItem) => boolean {
   return item => item.task_id === scope.taskId
     || (item.task_id === undefined && !item.projected && !!item.author?.identity_cid && members.has(item.author.identity_cid));
 }
+/**
+ * The identities in a mission now. A single-room mission records its members on the task; a layout mission has them in
+ * its layout run. Attached sessions are in neither: each has its own link. Once a mission has ended, its permanent
+ * agents and sessions work elsewhere, so what they publish then is not its news.
+ */
 function missionMembers(taskId: string): Set<string> {
-  try { return new Set((getTask(taskId).member_roles ?? []).flatMap(member => member.identity_cid ? [member.identity_cid.toUpperCase()] : [])); }
+  let task: ReturnType<typeof getTask>;
+  try { task = getTask(taskId); }
   catch { return new Set(); }
+  const cids = (task.member_roles ?? []).map(member => member.identity_cid);
+  if (!TASK_TERMINAL_STATES.includes(task.state))
+    cids.push(...layoutMembers(task.layout?.run_id), ...listAssociations({ skipUnreadable: true })
+      .filter(link => link.taskId === taskId && (link.state === 'attached' || link.state === 'leaving')).map(link => link.cid));
+  return new Set(cids.filter(Boolean).map(canonicalAddress));
+}
+function layoutMembers(runId: string | undefined): string[] {
+  if (!runId) return [];
+  // Not opened yet, or unreadable: the mission's own statuses are still listed.
+  try {
+    const run = JSON.parse(readFileSync(layoutRunPath(runId), 'utf8')) as RoomLayoutState;
+    return Object.values(run.participants).flatMap(member => member.instance?.cid && !member.removed ? [member.instance.cid] : []);
+  } catch { return []; }
 }
 
 /** A mission Progress entry or To Review package as a projected status; its ID and revision follow the task record. */
@@ -96,6 +122,14 @@ const PROJECTED = /^(progress|review):([0-9a-z]{9}[0-9a-f]{8})(?::(.+))?$/;
  * Mark a feed item seen at `revision`. Native statuses keep their own seen revision; Progress and To Review use the
  * existing task read markers, so the task page and the Notifications screen see the same state.
  */
+export function exactProjectedItem(statusId: string): ContributionItem | undefined {
+  const match = PROJECTED.exec(statusId);
+  if (!match) return undefined;
+  const [, kind, taskId, entryId] = match;
+  if ((kind === 'progress') !== (entryId !== undefined)) return undefined;
+  return taskContribution(taskId!, kind as ContributionItem['kind'], entryId);
+}
+
 export function markFeedItemSeen(statusId: string, revision: number): { seen: boolean } {
   const projected = PROJECTED.exec(statusId);
   if (!projected) return { seen: markStatusSeen(statusId, revision).seen };
@@ -110,7 +144,7 @@ export function markFeedItemSeen(statusId: string, revision: number): { seen: bo
     if (error instanceof TaskStateError) throw new StatusError(/not found/.test(error.message) ? 'not_found' : 'conflict', error.message);
     throw error;
   }
-  const item = allTaskContributions().items.find(candidate => projectedItem(candidate).status_id === statusId);
+  const item = exactProjectedItem(statusId);
   if (!item) throw new StatusError('not_found', `status ${statusId} not found`);
   return { seen: !item.unread };
 }
@@ -127,6 +161,19 @@ export function feedItem(status: StatusRecord): FeedItem {
   };
 }
 
+function unseenFrom(unseen: FeedItem[]) {
+  const groups = new Map<string, { identity_cid: string; kind: string; count: number }>();
+  for (const item of unseen) {
+    const identity_cid = item.author?.identity_cid;
+    if (item.projected || !identity_cid) continue;
+    const key = JSON.stringify([identity_cid, item.kind]);
+    const group = groups.get(key);
+    if (group) group.count++;
+    else groups.set(key, { identity_cid, kind: item.kind, count: 1 });
+  }
+  return [...groups.values()];
+}
+
 /**
  * One chronological page; `after` continues after a returned status ID. Totals cover the whole scope.
  *
@@ -137,6 +184,11 @@ export function feedItem(status: StatusRecord): FeedItem {
  */
 export function listFeed(scope: FeedScope, options: { after?: string; limit?: number; eligible?: boolean } = {}): {
   items: FeedItem[]; next_after: string | null; total: number; unseen: number; open_questions: string[]; opens_at: string | null; caught_up: boolean;
+  /**
+   * The unseen native statuses of the whole scope, on this page or not, by author and kind: what an App needs to
+   * count news per agent. Projected mission items (the missions' own counts) and the product's cards are not in it.
+   */
+  unseen_from: { identity_cid: string; kind: string; count: number }[];
   /** Task records that could not be read: their Progress / To Review items are missing, so the feed is incomplete. */
   unavailable_tasks: number;
   /**
@@ -151,26 +203,30 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > FEED_PAGE_MAX) throw new StatusError('invalid_request', `limit must be 1-${FEED_PAGE_MAX}`);
   // One chronological sequence of native statuses and projected mission items.
   const projected = allTaskContributions();
-  const scoped = [...listAllStatuses().map(feedItem), ...projected.items.map(projectedItem)].filter(inScope(scope))
+  // Sidebar badges request one scope per author. Read only that author's native
+  // files, retaining the task projection (including its unavailable count).
+  const statuses = scope.kind === 'agent' ? listAuthorStatuses(scope.identityCid) : listAllStatuses();
+  const scoped = [...statuses.map(feedItem), ...projected.items.map(projectedItem), ...(scope.kind === 'global' ? welcomeFeed() : [])].filter(inScope(scope))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
   let from = 0;
   if (options.after !== undefined) {
     from = scoped.findIndex(item => item.status_id === options.after) + 1;
     if (!from) throw new StatusError('invalid_request', 'after must be a status ID in this scope');
   }
-  const listed = scoped.map((item, position) => ({ item, position })).filter(({ item }) => !options.eligible || !item.seen);
+  const listed = scoped.map((item, position) => ({ item, position })).filter(({ item }) => !options.eligible || !item.seen || item.awaits_owner);
   const all = listed.map(({ item }) => item);
   // The first listed item at or after the position following `after` in the whole scope.
   const start = listed.findIndex(({ position }) => position >= from);
   const page = start < 0 ? [] : all.slice(start, start + limit);
   const unseen = all.filter(item => !item.seen);
+  const pending = all.find(item => !item.seen || item.awaits_owner);
   return {
     items: page, next_after: start >= 0 && start + page.length < all.length ? page.at(-1)!.status_id : null,
-    total: all.length, unseen: unseen.length,
+    total: all.length, unseen: unseen.length, unseen_from: unseenFrom(unseen),
     open_questions: all.filter(item => item.awaits_owner).map(item => item.status_id),
-    opens_at: unseen[0]?.status_id ?? all.at(-1)?.status_id ?? null,
+    opens_at: pending?.status_id ?? all.at(-1)?.status_id ?? null,
     // Never "caught up" while mission content could not be loaded.
-    caught_up: unseen.length === 0 && projected.unavailable === 0,
+    caught_up: !pending && projected.unavailable === 0,
     unavailable_tasks: projected.unavailable,
     scope_version: createHash('sha256').update(JSON.stringify(all)).digest('hex').slice(0, 32),
     ...(options.eligible ? { eligible: true as const } : {}),

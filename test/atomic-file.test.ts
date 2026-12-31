@@ -58,6 +58,19 @@ describe('withFileLock', () => {
     await expect(withFileLock(lock, () => 'recovered')).resolves.toBe('recovered');
   });
 
+  it('retires a stale claim and its successor without leaving private directories', async () => {
+    const lock = join(home, 'retire.lock');
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'ts'), '');
+    writeFileSync(join(lock, 'legacy'), 'previous holder');
+    await withFileLock(lock, () => {
+      expect(existsSync(join(lock, 'legacy'))).toBe(false);
+      expect(existsSync(join(lock, 'owner.json'))).toBe(true);
+    }, {}, 10);
+    expect(readdirSync(home).filter(file => file.startsWith('retire.lock.retired.'))).toEqual([]);
+    expect(existsSync(lock)).toBe(false);
+  });
+
   it('does not steal or remove a live lock after the stale interval', async () => {
     const lock = join(home, 'live.lock');
     let clock = 0;
@@ -212,6 +225,7 @@ describe('withFileLock', () => {
       })));
       expect(readFileSync(count, 'utf8')).toBe('40');
       expect(existsSync(lock)).toBe(false);
+      expect(readdirSync(home).filter(name => name.startsWith('many.lock.retired.'))).toEqual([]);
     }, 30_000);
   });
 
@@ -234,6 +248,13 @@ describe('withFileLock', () => {
 });
 
 describe('replaceFileAtomically', () => {
+  it('can publish a new file without replacing a competing writer', () => {
+    const file=join(home,'role.yaml');
+    replaceFileAtomically(file,'first',0o600,{}, {exclusive:true});
+    expect(()=>replaceFileAtomically(file,'second',0o600,{}, {exclusive:true})).toThrow(/EEXIST/);
+    expect(readFileSync(file,'utf8')).toBe('first');
+    expect(readdirSync(home)).toEqual(['role.yaml']);
+  });
   it('replaces contents and leaves no temp file behind', () => {
     const target = join(home, 'f.json');
     writeFileSync(target, 'old');

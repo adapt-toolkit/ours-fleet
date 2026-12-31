@@ -65,7 +65,7 @@ describe('adding sketches to the fleet', () => {
 
   const promote = (ids: string[]) => service.promote({
     ids, configRevision: configuration.read().revision, draftRevision: drafts.read().revision,
-  });
+  }, () => {});
 
   it('writes a complete agent sketch into the configuration and clears the draft', async () => {
     await seed('# keep me\nroles:\n  Alice:\n    mission: Ship\n', {
@@ -116,7 +116,7 @@ describe('adding sketches to the fleet', () => {
     opened.model.agents.Bob = {
       role: { inline: { mission: 'Review' } }, brain: { inline: { harness: 'claude-code' } },
     };
-    await configuration.write(opened.revision, opened.model);
+    await configuration.write(opened.revision, opened.model, () => {});
     expect(loadConfig(file).watchdogs[0].watch).toEqual(['Alice', 'Bob']);
   });
 
@@ -244,7 +244,7 @@ describe('adding sketches to the fleet', () => {
       opened.model.agents.Bob = {
         role: { inline: { mission: 'Review' } }, brain: { inline: { harness: 'claude-code' } },
       };
-      await configuration.write(opened.revision, opened.model);
+      await configuration.write(opened.revision, opened.model, () => {});
       expect(loadConfig(file).watchdogs[0].watch).toEqual(['Alice']);
       expect(drafts.read().draft.drafts.edges).toEqual([]);
     });
@@ -311,7 +311,7 @@ describe('adding sketches to the fleet', () => {
       opened.model.agents.Bob = {
         role: { inline: { mission: 'Review' } }, brain: { inline: { harness: 'claude-code' } },
       };
-      await configuration.write(opened.revision, opened.model);
+      await configuration.write(opened.revision, opened.model, () => {});
       expect(loadConfig(file).watchdogs[0].watch).toEqual(['Alice', 'Bob']);
       expect(readFileSync(file, 'utf8')).not.toContain('watch:');
     });
@@ -371,9 +371,9 @@ describe('adding sketches to the fleet', () => {
     await seed('roles:\n  Alice:\n    mission: Ship\n', undefined);
     const configRevision = configuration.read().revision;
 
-    await expect(service.promote({ ids: [], configRevision })).rejects.toThrow(/name at least one sketch/);
-    await expect(service.promote({ ids: ['agent:Nope'], configRevision })).rejects.toThrow(/no sketch called/);
-    await expect(service.promote({ ids: ['agent:Alice'], configRevision }))
+    await expect(service.promote({ ids: [], configRevision }, () => {})).rejects.toThrow(/name at least one sketch/);
+    await expect(service.promote({ ids: ['agent:Nope'], configRevision }, () => {})).rejects.toThrow(/no sketch called/);
+    await expect(service.promote({ ids: ['agent:Alice'], configRevision }, () => {}))
       .rejects.toThrow(/already part of the fleet configuration/);
   });
 
@@ -383,7 +383,7 @@ describe('adding sketches to the fleet', () => {
       drafts: { nodes: [{ id: 'agent:Reviewer', kind: 'agent', fields: { mission: 'Review' } }], edges: [] },
     });
 
-    await expect(service.promote({ ids: ['agent:Reviewer'], configRevision: 'stale' }))
+    await expect(service.promote({ ids: ['agent:Reviewer'], configRevision: 'stale' }, () => {}))
       .rejects.toThrow(/changed since it was opened/);
     expect(readFileSync(file, 'utf8')).not.toContain('Reviewer');
   });
@@ -438,7 +438,7 @@ describe('adding sketches to the fleet', () => {
       ids: ['agent:Reviewer'],
       configRevision: configuration.read().revision,
       draftRevision: 'stale-sidecar',
-    });
+    }, () => {});
 
     expect(result.saved).toBe(true);
     expect(result.draftsCleared).toBe(false);

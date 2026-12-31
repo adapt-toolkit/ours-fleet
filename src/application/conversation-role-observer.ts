@@ -1,3 +1,4 @@
+import { isSessionBackend } from '../session/backends.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync, watch, type FSWatcher } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -110,7 +111,7 @@ export class ConversationRoleObserver implements ConversationRoleObservation {
       if (!configured && temporaryId && identity(join(this.temporary, 'role.yaml'))) {
         const raw = parse(readFileSync(join(this.temporary, 'role.yaml'), 'utf8'));
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)
-            || (raw.session !== undefined && raw.session !== 'acp' && raw.session !== 'codex-app-server')) throw new Error('invalid temporary role snapshot');
+            || (raw.session !== undefined && !isSessionBackend(raw.session))) throw new Error('invalid temporary role snapshot');
         temporary = { session: raw.session ?? 'acp', harness: typeof raw.harness === 'string' ? raw.harness : 'claude-code' };
       }
       const backend = configured?.session ?? temporary?.session;

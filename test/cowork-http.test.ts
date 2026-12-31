@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { test, expect, afterEach } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -26,7 +27,7 @@ async function fixture({wrongInstance=false,redirect=false,badToken=false,mode='
       if(mode==='rpc503'){res.statusCode=503;return res.end(JSON.stringify({version:1,id:rpc.id,error:{code:'not_ready',message:'fixture warming up'}}));}
       if(mode==='wrong-id')return res.end(JSON.stringify({version:1,id:'wrong',result:[]}));
       if(mode==='error'){res.statusCode=400;return res.end(JSON.stringify({version:1,id:rpc.id,error:{code:'invalid_state',message:'fixture refusal'}}));}
-      res.end(JSON.stringify({version:1,id:rpc.id,result:rpc.method==='room.list'?[]:{identity:'A'.repeat(64),state:'pending'}}));
+      res.end(JSON.stringify({version:1,id:rpc.id,result:rpc.method==='room.list'?[]:{identity:agentId('critic') + '@' + 'a'.repeat(64),state:'pending'}}));
     });
   });servers.push(server);await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));
   const origin=`http://127.0.0.1:${(server.address() as {port:number}).port}`;
@@ -38,7 +39,7 @@ async function fixture({wrongInstance=false,redirect=false,badToken=false,mode='
 test('one server profile retains the daemon prefix and selects authenticated HTTP room management',async()=>{
   const f=await fixture();expect(readClientProfile(f.env)?.endpoint).toBe(f.origin+'/base/daemon');
   const adapter=createCoworkAdapter({env:f.env,home:f.root});expect(await adapter.listRooms()).toEqual([]);
-  expect(await adapter.acceptInvite('room','private-test-invite',{role:'Critic'})).toMatchObject({seat_cid:'A'.repeat(64),seat_state:'pending'});
+  expect(await adapter.acceptInvite('room','private-test-invite',{role:'Critic'})).toMatchObject({seat_cid:agentId('critic') + '@' + 'a'.repeat(64),seat_state:'pending'});
   expect(f.requests).toEqual(['/base/daemon/selection','/base/cowork/management/rpc','/base/daemon/selection','/base/cowork/management/rpc']);
 });
 test.each([{wrongInstance:true},{redirect:true},{badToken:true}])('fails closed without alternate socket or replay: %j',async options=>{

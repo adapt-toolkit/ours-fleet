@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -9,7 +10,7 @@ import {
 import { appendTaskProgress, setTaskReviewMarkdown, taskContributionSummary } from '../src/rooms-tasks/task-review.js';
 import { missionCleanupDir, pendingMissionCleanups } from '../src/rooms-tasks/notification-manifest.js';
 
-const ROOM = 'a'.repeat(64), LAYOUT = 'b'.repeat(64);
+const ROOM = agentId('cowork:one') + '@' + 'a'.repeat(64), LAYOUT = agentId('cowork:two') + '@' + 'a'.repeat(64);
 const author = { kind: 'agent', role: 'dev-1', surface: 'mcp' } as const;
 let previous: string | undefined;
 beforeEach(() => {
@@ -39,8 +40,8 @@ it('deletion acceptance drops queued transitions, produces no deleting/deleted e
   expect(events(task.task_id).length).toBeGreaterThan(0);
   beginTaskDeletionIntent(task.task_id, { kind: 'local_control', surface: 'cli' });
   expect(events(task.task_id)).toEqual([]);
-  expect(getTask(task.task_id).notification_manifest?.room_cids).toEqual([ROOM.toUpperCase()]);
-  expect(pendingMissionCleanups()).toEqual([{ schema: 1, taskId: task.task_id, contactIds: [ROOM.toUpperCase()] }]);
+  expect(getTask(task.task_id).notification_manifest?.room_cids).toEqual([ROOM]);
+  expect(pendingMissionCleanups()).toEqual([{ schema: 1, taskId: task.task_id, contactIds: [ROOM] }]);
   // A retried acceptance heals a missing intent; unlink merges and emits nothing.
   const cleanupFile = join(missionCleanupDir(), `${task.task_id}.json`);
   expect(existsSync(cleanupFile)).toBe(true);
@@ -52,7 +53,7 @@ it('deletion acceptance drops queued transitions, produces no deleting/deleted e
   expect(unlinkDeletedTask(task.task_id)).toBe(true);
   expect(events(task.task_id)).toEqual([]);
   expect(existsSync(join(tasksDir(), '.notification-retired', `${task.task_id}.json`))).toBe(false);
-  expect(pendingMissionCleanups()[0].contactIds).toEqual([ROOM.toUpperCase()]);
+  expect(pendingMissionCleanups()[0].contactIds).toEqual([ROOM]);
 });
 
 it('a legacy retired-event file becomes a cleanup intent and is never delivered', () => {
@@ -71,7 +72,7 @@ it('the manifest keeps every room it ever recorded', () => {
   const task = create();
   updateTaskRoom(task.task_id, 'room-1', ROOM);
   updateTaskRoom(task.task_id, 'room-2', LAYOUT);
-  expect(getTask(task.task_id).notification_manifest).toEqual({ revision: 2, room_cids: [ROOM.toUpperCase(), LAYOUT.toUpperCase()] });
+  expect(getTask(task.task_id).notification_manifest).toEqual({ revision: 2, room_cids: [ROOM, LAYOUT] });
 });
 
 it('pre-upgrade contributions stay read; the first later change snapshots them read and only new items are unread', () => {
@@ -99,20 +100,21 @@ it('pre-upgrade contributions stay read; the first later change snapshots them r
   expect(acknowledgeTaskReview(task.task_id, 1).review).toBe(false);   // never moves backwards
 });
 
-it('removing everything is a new review revision and unread once; a pristine task is never unread', () => {
+it('removing everything is a new review revision that asks nothing; a pristine task is never unread', () => {
   const pristine = create();
   expect(contributionUnread(getTask(pristine.task_id))).toEqual({ progress: 0, review: false });
   const task = create();
   appendTaskProgress(task.task_id, { text: 'start', author });
   setTaskReviewMarkdown(task.task_id, { markdown: 'package', expectedMarkdown: '', author });
   acknowledgeTaskReview(task.task_id, getTask(task.task_id).review!.revision!);
+  const before = events(task.task_id).length;
   setTaskReviewMarkdown(task.task_id, { markdown: '', expectedMarkdown: 'package', author });
-  expect(contributionUnread(getTask(task.task_id)).review).toBe(true);
-  acknowledgeTaskReview(task.task_id, getTask(task.task_id).review!.revision!);
+  expect(getTask(task.task_id).review!.revision).toBe(2);
+  expect(events(task.task_id)).toHaveLength(before);
   expect(contributionUnread(getTask(task.task_id)).review).toBe(false);
 });
 
-it('new Progress entries and review revisions push once each; reads and idempotent replays produce nothing', () => {
+it('each Progress entry pushes once; a waiting To review request pushes once, and again only after the Owner opened it', () => {
   const task = create();
   const before = events(task.task_id).length;
   const entry = appendTaskProgress(task.task_id, { text: 'milestone **one**', author, requestKey: 'k1' }).entry;
@@ -120,10 +122,16 @@ it('new Progress entries and review revisions push once each; reads and idempote
   setTaskReviewMarkdown(task.task_id, { markdown: 'r', expectedMarkdown: '', author });
   setTaskReviewMarkdown(task.task_id, { markdown: 'r', expectedMarkdown: '', author });
   const added = events(task.task_id).slice(before);
-  expect(added.map(e => e.eventId)).toEqual([`task:${task.task_id}:progress:${entry.id}`, `task:${task.task_id}:review:1`]);
-  expect(added.every(e => e.delivery === 'push-only' && e.target.kind === 'task')).toBe(true);
+  const progress = `task:${task.task_id}:progress:${entry.id}`;
+  expect(added.map(e => e.eventId)).toEqual([progress, `task:${task.task_id}:review:1`]);
   expect(added[0].body).toBe('milestone **one**');
-  acknowledgeTaskProgress(task.task_id, [entry.id]);
-  acknowledgeTaskReview(task.task_id, 1);
+  expect(added.every(e => e.delivery === 'push-only' && e.target.kind === 'task')).toBe(true);
+  // Edits of a request the Owner has not opened yet are the same news.
+  setTaskReviewMarkdown(task.task_id, { markdown: 'r with the verdict', expectedMarkdown: 'r', author });
   expect(events(task.task_id).slice(before)).toEqual(added);
+  acknowledgeTaskProgress(task.task_id, [entry.id]);
+  acknowledgeTaskReview(task.task_id, 2);
+  expect(events(task.task_id).slice(before)).toEqual(added);
+  setTaskReviewMarkdown(task.task_id, { markdown: 'next request', expectedMarkdown: 'r with the verdict', author });
+  expect(events(task.task_id).slice(before).map(e => e.eventId)).toEqual([progress, `task:${task.task_id}:review:1`, `task:${task.task_id}:review:3`]);
 });

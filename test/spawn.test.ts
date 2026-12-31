@@ -1,4 +1,5 @@
 import { preparePermanentAssignment } from '../src/agent-ours/service.js';
+import { recordAgentRename } from '../src/agent-renames.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, statSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -161,6 +162,12 @@ describe('spawnPermanent', () => {
     expect(doc.role.inline.persona).toBe('An operating contract.');
     expect(doc.coordinator).toBe('Coord');
     expect(calls).toContainEqual(['install', 'Worker']);
+    const { registerMember } = await import('../src/supervisor/catalog.js');
+    const pending = await registerMember({ name:'Worker', kind:'permanent', dir:agentDir('Worker') });
+    expect(pending.member.personalScope).toMatch(/^ap_/);
+    // Every permanent agent has a personal chat, also one configured before this start.
+    const existing = await registerMember({ name:'Coord', kind:'permanent', dir:agentDir('Coord') });
+    expect(existing.member.personalScope).toMatch(/^ap_/);
     expect(readFileSync(join(agentDir('Worker'), 'briefing.md'), 'utf8')).toContain('do stuff');
   });
 
@@ -205,6 +212,14 @@ describe('spawn --model', () => {
     );
     const snap = parse(readFileSync(join(dir, 'role.yaml'), 'utf8'));
     expect(snap.model).toBe('claude-fable-5');
+  });
+
+  it('briefs a member launched from a sealed definition with the renamed coordinator Agent', async () => {
+    recordAgentRename('FleetCoordinator', 'Assistant');
+    const sealed = await spawnTemp({ name: 'Member', coordinator: 'FleetCoordinator' }, '/b/ours-fleet', () => {});
+    expect(parse(readFileSync(join(sealed, 'role.yaml'), 'utf8')).coordinator).toBe('Assistant');
+    const other = await spawnTemp({ name: 'Member2', coordinator: 'Coord' }, '/b/ours-fleet', () => {});
+    expect(parse(readFileSync(join(other, 'role.yaml'), 'utf8')).coordinator).toBe('Coord');
   });
 
   it('drops an empty/whitespace model', async () => {
@@ -399,16 +414,16 @@ describe('spawnTemp', () => {
     await expect(spawnPermanent({ name: 'PermanentLoop', loopsFile: malformed }, d))
       .rejects.toThrow('require --temp');
     expect(existsSync(agentDir('PermanentLoop'))).toBe(false);
-    chmodSync(malformed, 0o400);
-    await expect(spawnTemp({ name: 'PrivateMode', temp: true, loopsFile: malformed }, '/b/ours-fleet', () => {}))
-      .rejects.toThrow('owner-only regular file');
-    chmodSync(malformed, 0o644);
-    await expect(spawnTemp({ name: 'PublicMode', temp: true, loopsFile: malformed }, '/b/ours-fleet', () => {}))
-      .rejects.toThrow('owner-only regular file');
+    // M1: permission bits are not validated; readable 0644/0664 files reach the content check.
+    for (const mode of [0o400, 0o644, 0o664]) {
+      chmodSync(malformed, mode);
+      await expect(spawnTemp({ name: 'ReadableMode', temp: true, loopsFile: malformed }, '/b/ours-fleet', () => {}))
+        .rejects.toThrow('below the minimum');
+    }
     chmodSync(malformed, 0o600);
     const link = join(dir, 'loops-link.yaml'); symlinkSync(malformed, link);
     await expect(spawnTemp({ name: 'LoopLink', temp: true, loopsFile: link }, '/b/ours-fleet', () => {}))
-      .rejects.toThrow('owner-only regular file');
+      .rejects.toThrow('owned regular file');
     const oversized = join(dir, 'oversized-loops.yaml');
     writeFileSync(oversized, `loops:\n  x:\n    interval: 1m\n    prompt: ${'x'.repeat(1024 * 1024)}\n`, { mode: 0o600 });
     await expect(spawnTemp({ name: 'OversizedLoop', temp: true, loopsFile: oversized }, '/b/ours-fleet', () => {}))
@@ -552,7 +567,10 @@ describe('supervisor-owned provisioning', () => {
  it('checks assignment before service registration and leaves creation to the supervisor',async()=>{
   const {d,calls}=fakeDeps();const create=vi.fn();
   await spawnPermanent({name:'Fresh',bio:'public',persona:'contract'},d,{identityProvisioner:{exists:async()=>false,create}});
-  expect(create).not.toHaveBeenCalled();expect(preparePermanentAssignment).toHaveBeenCalledWith(expect.objectContaining({identity:'Fresh',bio:'public',persona:'contract'}));
+  expect(create).not.toHaveBeenCalled();
+  expect(preparePermanentAssignment).toHaveBeenCalledWith(
+    expect.objectContaining({identity:'Fresh',bio:'public',persona:'contract'}), undefined, undefined,
+  );
   expect(calls).toContainEqual(['install','Fresh']);
   expect(readFileSync(join(agentDir('Fresh'),'briefing.md'),'utf8')).not.toMatch(/choose_identity|create_identity/);
  });
@@ -761,6 +779,7 @@ describe('creation provenance', () => {
 
     expect(p.version).toBe(1);
     expect(p.role).toBe('Plain');
+    expect(p.greetingId).toMatch(/^[a-f0-9-]{36}$/);
     expect(p.lifetime).toBe('permanent');
     expect(p.command).toBe('ours-fleet spawn');
     expect(p.fleetVersion).toMatch(/\d+\.\d+\.\d+/);
@@ -802,24 +821,19 @@ describe('creation provenance', () => {
     expect(provenanceOf('Scout', true).lifetime).toBe('temporary');
   });
 
-  it('persists managed caller inheritance sources while explicit overrides stay explicit', async () => {
+  it('rejects unmanaged inheritance before persisting a role and keeps manual overrides explicit', async () => {
     const inherited = [
       'brain', 'cwd', 'coordinator', 'approval', 'filesystem',
       'monitorConfig',
     ];
-    await spawnTemp({
+    await expect(spawnTemp({
       name: 'Inherited', harness: 'codex', session: 'acp', model: 'gpt-test',
       cwd: '/work/project', coordinator: 'Coord', approval: 'allow',
       filesystem: 'unrestricted',
       monitorConfig: { mode: 'fleet', interrupt: true },
       surface: 'agent', callerRole: 'Coord', inheritedFromCaller: inherited,
-    }, '/b/ours-fleet', () => {});
-    const p = provenanceOf('Inherited', true);
-    expect(p.callerRole).toBe('Coord');
-    for (const key of [
-      'brain', 'cwd', 'coordinator', 'approval', 'filesystem',
-      'monitor',
-    ]) expect(p.settings[key].source, key).toBe('caller-role');
+    }, '/b/ours-fleet', () => {})).rejects.toThrow('authenticated Fleet mission tools');
+    expect(existsSync(agentDir('Inherited', true))).toBe(false);
 
     await spawnTemp({
       name: 'Explicit', harness: 'codex', approval: 'ask',

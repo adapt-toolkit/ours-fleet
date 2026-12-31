@@ -9,18 +9,25 @@ Onboarding, Settings and agent launch flows use that one source. Hermes models
 come from the provider configured in the role home, so Hermes lists none and
 sets no effort.
 
-Setup no longer installs a Brain per model and effort. It creates three
-editable purpose Brains from the choices made during setup:
+First-use App setup creates only the personal Assistant's explicitly chosen
+`coordination` Brain and access. It leaves mission-role templates without Brain
+bindings. Choose the required models when creating the first mission, either in
+the team model dialog or with the Assistant. Saved mission choices are reused;
+they do not change the personal Assistant's model.
 
-| Brain | Used by |
+The interactive CLI init wizard also supports explicitly choosing all three
+purpose Brains:
+
+| Brain | Used by explicit full-team CLI setup |
 | --- | --- |
 | `development` | Developer, Engineer |
 | `critic` | Critic |
-| `coordination` | LocalCoordinator, FleetCoordinator |
+| `coordination` | LocalCoordinator, Assistant |
 
-Users change these or add more in Settings > Brains. An agent can also be
+Users change Brains or add more in Settings > Brains. An agent can also be
 launched with a one-off harness, model and effort; that choice is kept with the
-agent and saves no Brain.
+agent and saves no Brain. An inert template may be incomplete in settings; an
+actual agent launch requires a selected Brain.
 
 Existing installations keep every Brain file and reference. The values of the
 Brain presets earlier releases generated per model and effort are frozen in
@@ -96,3 +103,27 @@ applies the selection through the SDK's session flag settings. This supports
 that ACP applied the requested effort and fails on rejection. `ultracode` is a
 separate Claude orchestration setting and is not a model effort preset. Account
 and organization restrictions still apply at launch; no fallback model is added.
+
+## Default Assistant skills
+
+`skills/` holds the Assistant's default skills, `personal-assistant` and its
+required companion `self-reminders`, based on
+[adapt-toolkit/ours-skills](https://github.com/adapt-toolkit/ours-skills).
+Fleet omits obsolete instructions for migrating reminders. `skills/SOURCE.json`
+records the upstream commit and the hashes of the files shipped with Fleet.
+See `skills/LICENSE` for the license. Before the configured `Assistant` Agent starts, Fleet copies
+them where its harness discovers project skills in the Agent's own directory:
+`.claude/skills/` for Claude Code, `.agents/skills/` for Codex. Each installed
+folder also carries `LICENSE` and a `SOURCE.json` with that skill's repository,
+commit and per-file hashes. An Agent configured with another `cwd`, or whose
+skills directory or its parent is a link or not a directory, gets nothing
+written there. Fleet updates only a
+copy it installed and nobody changed (a `.ours-fleet-skill.json` marker records
+its content hash); a changed or someone else's copy is kept and reported in the
+Agent's log.
+
+The skills are instructions and helper scripts, not a configured assistant: no
+private data, setting, service or worker is created. `self-reminders` uses the
+Agent's built-in `fleet_reminder_*` tools (see `docs/self-reminders.md`), which
+need nothing installed or enabled. Private storage and messaging setup follow
+`skills/personal-assistant/references/reproduction.md` when the Owner asks.

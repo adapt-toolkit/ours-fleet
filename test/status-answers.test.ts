@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,12 +9,13 @@ import { answerPrompt, StatusAnswerService, type AnswerDeliveryPort } from '../s
 import {
   AlreadyAnsweredError, ANSWER_PROMPT_MAX_BYTES, answerCommandId, closeStatus, findStatus, publishStatus, recordAnswer, setAnswerDelivery, StatusError,
 } from '../src/statuses/status-store.js';
-import { deliveryPort, sessionIdentityCid } from '../src/statuses/status-routes.js';
+import { ledgerStatus } from '../src/statuses/status-ledger.js';
+import { deliveryPort, publicStatus, sessionIdentityCid } from '../src/statuses/status-routes.js';
 import { buildWebServer } from '../src/web/server.js';
 import { WebAuth } from '../src/web/auth.js';
 import { TrustedDeviceStore } from '../src/web/device-store.js';
 
-const CID = 'C'.repeat(64);
+const CID = agentId('cid') + '@' + 'c'.repeat(64);
 const agent = { identityCid: CID, role: 'dev-1' };
 const choice = () => publishStatus(agent, {
   kind: 'question', title: 'Deploy now?', body: '',
@@ -26,11 +28,13 @@ const code = (fn: () => unknown) => { try { fn(); } catch (error) { return error
 function session(options: { cid?: string | undefined; fail?: Error } = {}) {
   const admitted = new Map<string, { text: string; promptId: string }>();
   const calls: string[] = [];
+  const origins: Array<string | undefined> = [];
   const state = { cid: 'cid' in options ? options.cid : CID, fail: options.fail };
   const port: AnswerDeliveryPort = {
     identityCid: async () => state.cid,
     submit: async (_role, prompt) => {
       calls.push(prompt.commandId);
+      origins.push(prompt.feedReply?.statusId);
       if (state.fail) throw state.fail;
       const existing = admitted.get(prompt.commandId);
       if (existing) { if (existing.text !== prompt.text) throw new Error('idempotency_conflict'); return { promptId: existing.promptId }; }
@@ -39,7 +43,7 @@ function session(options: { cid?: string | undefined; fail?: Error } = {}) {
       return { promptId: receipt.promptId };
     },
   };
-  return { port, admitted, calls, state };
+  return { port, admitted, calls, origins, state };
 }
 
 let previous: string | undefined, root: string;
@@ -58,7 +62,7 @@ describe('one accepted answer', () => {
     const q = choice();
     const first = recordAnswer(q.status_id, { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }, new Date('2026-12-03T12:00:00Z'));
     expect(first.replayed).toBe(false);
-    expect(first.status.answer).toEqual({ submission_id: 'sub-0001', selection: ['yes'], answered_at: '2026-12-03T12:00:00.000Z', surface: 'feed',
+    expect(first.status.answer).toEqual({ submission_id: 'sub-0001', selection: ['yes'], answered_at: '2026-12-03T12:00:00.000Z', surface: 'feed', feed_reply: true,
       delivery: { state: 'pending', command_id: answerCommandId(q.status_id, 'sub-0001'), at: '2026-12-03T12:00:00.000Z' } });
     expect(findStatus(q.status_id)!.answer!.delivery.state).toBe('pending');
     expect(recordAnswer(q.status_id, { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] })).toEqual({ status: first.status, replayed: true });
@@ -106,11 +110,12 @@ describe('delivery to the originating agent', () => {
     // The same submission again delivers nothing new.
     await new StatusAnswerService(fake.port).answer(q.status_id, { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }, 'browser');
     expect(fake.calls).toHaveLength(1);
+    expect(fake.origins).toEqual([q.status_id]);
     expect(answerPrompt(q, { selection: ['no'], text: 'next week' })).toBe(`Owner answered your question ${q.status_id} "Deploy now?": Wait; Other: next week`);
   });
 
   it('never delivers to a different identity or a removed agent, and never retries on its own', async () => {
-    const q1 = choice(), reused = session({ cid: 'F'.repeat(64) });
+    const q1 = choice(), reused = session({ cid: agentId('other') + '@' + 'c'.repeat(64) });
     const a1 = await new StatusAnswerService(reused.port).answer(q1.status_id, { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }, 'b');
     expect(a1.answer!.delivery).toMatchObject({ state: 'not_delivered', reason: 'agent identity changed' });
     const q2 = choice(), gone = session({ cid: undefined });
@@ -126,9 +131,50 @@ describe('delivery to the originating agent', () => {
     const retried = await new StatusAnswerService(offline.port).retry(q3.status_id, 'b');
     expect(retried.answer!.delivery).toMatchObject({ state: 'delivered', command_id: a3.answer!.delivery.command_id });
     expect(offline.calls).toEqual([a3.answer!.delivery.command_id, a3.answer!.delivery.command_id]);
+    expect(offline.origins).toEqual([q3.status_id, q3.status_id]);
     // Try again on a delivered answer submits nothing.
     await new StatusAnswerService(offline.port).retry(q3.status_id, 'b');
     expect(offline.calls).toHaveLength(2);
+  });
+
+  it('keeps session-surface answers outside Feed provenance', async () => {
+    const q = choice(), fake = session();
+    const answered = await new StatusAnswerService(fake.port).answer(q.status_id,
+      { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'], surface: 'session' }, 'browser');
+    expect(answered.answer!.feed_reply).toBeUndefined();
+    expect(fake.origins).toEqual([undefined]);
+  });
+
+  it('retains the accepting actor and original generation through an incomplete acknowledgement', async () => {
+    const q = choice();
+    const actors: string[] = [];
+    const submit: AnswerDeliveryPort['submit'] = async (_role, prompt) => {
+      actors.push(prompt.actor);
+      return actors.length === 1 ? { promptId: '' } : {
+        commandId: prompt.commandId, promptId: 'original', sessionGeneration: 'old-generation',
+      };
+    };
+    const port = { identityCid: async () => CID, submit };
+    const pending = await new StatusAnswerService(port).answer(q.status_id,
+      { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }, 'actor-one');
+    expect(pending.answer!.delivery.state).toBe('not_delivered');
+    const delivered = await new StatusAnswerService(port).retry(q.status_id, 'actor-two');
+    expect(delivered.answer!.delivery).toMatchObject({
+      state: 'delivered', prompt_id: 'original', session_generation: 'old-generation',
+    });
+    expect(actors).toEqual(['actor-one', 'actor-one']);
+    expect(JSON.stringify([publicStatus(delivered), ledgerStatus(delivered)])).not.toContain('actor-one');
+  });
+
+  it('does not deliver after a browser grant expires during identity lookup', async () => {
+    const q = choice(), fake = session();
+    let live = true;
+    fake.port.identityCid = async () => { live = false; return CID; };
+    const accepted = await new StatusAnswerService(fake.port).answer(q.status_id,
+      { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }, 'actor-one',
+      () => { if (!live) throw new FleetError('unauthorized', 'Expired'); });
+    expect(accepted.answer!.delivery).toMatchObject({ state: 'not_delivered' });
+    expect(fake.calls).toEqual([]);
   });
 
   it('after a crash, Try again completes delivery without admitting the answer twice', async () => {
@@ -137,7 +183,8 @@ describe('delivery to the originating agent', () => {
     const pending = recordAnswer(q.status_id, { expectedRevision: 1, submissionId: 'sub-0001', selection: ['yes'] }).status;
     expect(pending.answer!.delivery.state).toBe('pending');
     // Crash after admission, before the receipt was recorded: the session already admitted the prompt.
-    await fake.port.submit('dev-1', { commandId: pending.answer!.delivery.command_id, text: answerPrompt(pending, pending.answer!), actor: 'b' });
+    await fake.port.submit('dev-1', { commandId: pending.answer!.delivery.command_id, text: answerPrompt(pending, pending.answer!), actor: 'b',
+      identityCid: CID, feedReply: { statusId: q.status_id } });
     const retried = await new StatusAnswerService(fake.port).retry(q.status_id, 'b');
     expect(retried.answer!.delivery).toMatchObject({ state: 'delivered', prompt_id: 'prompt-1' });
     expect(fake.admitted.size).toBe(1);
@@ -191,7 +238,7 @@ describe('races (Critic 2.3 R1/R2)', () => {
     const services = {
       repository: { get: async () => ({ id: 'dev-1' }), stateDir: () => stateDir },
       // The session lookup happens after the descriptor check; the role is rebound in that window.
-      session: async () => { bind('F'.repeat(64)); return {
+      session: async () => { bind(agentId('other') + '@' + 'c'.repeat(64)); return {
         describe: async () => ({ features: ['identity_bound_prompts'] }),
         submitPromptV2: async (prompt: { commandId: string; expectedIdentityCid?: string }) => {
           // The receiving supervisor's own fence, as RoleControlServer applies it.
@@ -245,13 +292,13 @@ describe('HTTP routes', () => {
     const stateDir = join(root, 'agent-dev-1');
     mkdirSync(join(stateDir, '.ours-bridge'), { recursive: true });
     writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
-    const admitted: Array<{ commandId: string; text: string }> = [];
+    const admitted: Array<{ commandId: string; text: string; feedReply?: { statusId: string } }> = [];
     const control = { offline: true, describe: async () => ({ features: ['identity_bound_prompts'] }),
-      submitPromptV2: async (prompt: { commandId: string; text: string; expectedIdentityCid?: string }) => {
+      submitPromptV2: async (prompt: { commandId: string; text: string; expectedIdentityCid?: string; feedReply?: { statusId: string } }) => {
       if (control.offline) throw new FleetError('offline', 'stopped');
       if (prompt.expectedIdentityCid !== undefined && prompt.expectedIdentityCid !== sessionIdentityCid(stateDir)) throw new FleetError('forbidden', 'identity_mismatch: other identity');
-      if (!admitted.some(p => p.commandId === prompt.commandId)) admitted.push({ commandId: prompt.commandId, text: prompt.text });
-      return { promptId: `prompt-${admitted.length}` };
+      if (!admitted.some(p => p.commandId === prompt.commandId)) admitted.push({ commandId: prompt.commandId, text: prompt.text, feedReply: prompt.feedReply });
+      return { promptId: `prompt-${admitted.findIndex(p => p.commandId === prompt.commandId) + 1}`, commandId: prompt.commandId, state: 'starting' };
     } };
     const services = { repository: { get: async (id: string) => id === 'dev-1' ? { id } : undefined, stateDir: () => stateDir },
       session: async () => control } as any;
@@ -282,14 +329,38 @@ describe('HTTP routes', () => {
       control.offline = false;
       const delivered = await post(`/api/v1/statuses/${q.status_id}/answer/deliver`, {});
       expect(delivered.json().status.answer.delivery).toMatchObject({ state: 'delivered', prompt_id: 'prompt-1' });
-      expect(admitted).toEqual([{ commandId: answerCommandId(q.status_id, 'sub-0001'), text: `Owner answered your question ${q.status_id} "Deploy now?": Deploy` }]);
+      expect(admitted).toEqual([{ commandId: answerCommandId(q.status_id, 'sub-0001'),
+        text: `Owner answered your question ${q.status_id} "Deploy now?": Deploy`, feedReply: { statusId: q.status_id } }]);
+      const about = publishStatus(agent, { kind: 'update', title: 'FYI', body: 'Update' }).status;
+      const commentUrl = `/api/v1/statuses/${about.status_id}/comment`;
+      const comment = { commandId: 'comment-0001', text: 'Follow-up question', authorIdentityCid: CID };
+      expect((await post(commentUrl, comment, { ...headers, 'x-csrf-token': 'wrong' })).statusCode).toBe(403);
+      expect((await post(commentUrl, { ...comment, role: 'someone-else' })).statusCode).toBe(400);
+      expect((await post(commentUrl, { ...comment, authorIdentityCid: agentId('other') + '@' + 'c'.repeat(64) })).statusCode).toBe(409);
+      const accepted = await post(commentUrl, comment);
+      expect(accepted.statusCode).toBe(202);
+      expect(accepted.json()).toMatchObject({ commandId: comment.commandId, promptId: 'prompt-2' });
+      expect((await post(commentUrl, comment)).json()).toEqual(accepted.json());
+      expect(admitted[1]).toEqual({ commandId: comment.commandId, text: comment.text, feedReply: { statusId: about.status_id } });
+      expect(findStatus(about.status_id)?.answer).toBeUndefined();
       // A role whose session now carries another identity never receives the answer.
       const q2 = choice();
-      writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: 'F'.repeat(64) }));
+      writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: agentId('other') + '@' + 'c'.repeat(64) }));
       const other = await post(`/api/v1/statuses/${q2.status_id}/answer`, { ...body, submissionId: 'sub-0009' });
       expect(other.json().status.answer.delivery).toMatchObject({ state: 'not_delivered', reason: 'agent identity changed' });
-      expect(admitted).toHaveLength(1);
+      expect(admitted).toHaveLength(2);
+      expect((await post(commentUrl, comment)).statusCode).toBe(409);
+      expect((await post('/api/v1/statuses/st_missing0000/comment', comment)).statusCode).toBe(404);
       expect((await post('/api/v1/statuses/st_missing0000/answer/deliver', {})).statusCode).toBe(404);
+      writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
+      control.describe = async () => {
+        auth.clearSessions();
+        return { features: ['identity_bound_prompts'] };
+      };
+      const rejected=await post(commentUrl,{...comment,commandId:'comment-after-logout'});
+      expect(rejected.statusCode).toBe(401);
+      expect(rejected.json().error.details).toMatchObject({submitted:false});
+      expect(admitted).toHaveLength(2);
     } finally { await server.app.close(); }
   });
 
@@ -297,7 +368,7 @@ describe('HTTP routes', () => {
     const dir = join(root, 'agent');
     mkdirSync(join(dir, '.ours-bridge'), { recursive: true });
     expect(sessionIdentityCid(dir)).toBeUndefined();
-    writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: 'ab'.repeat(32) }));
-    expect(sessionIdentityCid(dir)).toBe('AB'.repeat(32));
+    writeFileSync(join(dir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: agentId('Dev') + '@' + 'AB'.repeat(32) }));
+    expect(sessionIdentityCid(dir)).toBe(agentId('Dev') + '@' + 'ab'.repeat(32));
   });
 });

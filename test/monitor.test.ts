@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { gatewayFixture } from './gateway-fixture.js';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync, chmodSync } from 'node:fs';
@@ -113,13 +114,12 @@ describe('probeIdentityPresence', () => {
       serverUrl: 'http://127.0.0.1:43117/base', endpoint: 'http://127.0.0.1:43117/base/daemon', expectedInstanceId, credentialPath,
     }), { mode: 0o600 });
     const attached: Array<Record<string, unknown>> = [];
-    const result = await probeIdentityPresence(
-      'Temp', async () => { throw new Error('legacy/default probe must not run'); },
+    const result = await probeIdentityPresence(agentId('Temp'), async () => { throw new Error('legacy/default probe must not run'); },
       { OURS_CONFIG: profilePath },
       { attachClient: async options => {
         attached.push(options);
         return {
-          identities: async () => [{ name: 'Temp', temporary: true, stale: false }],
+          identities: async () => [{ id: agentId('Temp'), name: 'Temp', temporary: true, stale: false }],
           close: async () => undefined,
         };
       } },
@@ -133,39 +133,35 @@ describe('probeIdentityPresence', () => {
   });
 
   it('distinguishes an authoritative present identity from an authoritative absence', async () => {
-    const present = await probeIdentityPresence('Temp', async () => ({
+    const present = await probeIdentityPresence(agentId('Temp'), async () => ({
       status: 200, ok: true,
-      json: async () => ({ identities: [{ name: 'Temp', temporary: true, stale: false }] }),
+      json: async () => ({ identities: [{ id: agentId('Temp'), name: 'Temp', temporary: true, stale: false }] }),
     }), hermetic());
-    const absent = await probeIdentityPresence('Gone', async () => ({
+    const absent = await probeIdentityPresence(agentId('Gone'), async () => ({
       status: 200, ok: true,
-      json: async () => ({ identities: [{ name: 'Other' }] }),
+      json: async () => ({ identities: [{ id: agentId('Other'), name: 'Other' }] }),
     }), hermetic());
 
     expect(present).toEqual({ state: 'present', temporary: true, stale: false });
     expect(absent).toEqual({ state: 'absent' });
   });
 
-  it('accepts the daemon string-index form and treats an empty restart index as ambiguous', async () => {
-    const present = await probeIdentityPresence('Temp', async () => ({
-      status: 200, ok: true, json: async () => ({ identities: ['Temp'] }),
-    }), hermetic());
-    const empty = await probeIdentityPresence('Temp', async () => ({
+  it('treats an empty restart index as ambiguous', async () => {
+    const empty = await probeIdentityPresence(agentId('Temp'), async () => ({
       status: 200, ok: true, json: async () => ({ identities: [] }),
     }), hermetic());
 
-    expect(present).toEqual({ state: 'present', temporary: false, stale: false });
     expect(empty).toEqual({ state: 'unknown', detail: 'identity index is temporarily empty' });
   });
 
   it('fails open on transport, auth, and malformed-index errors', async () => {
-    const transport = await probeIdentityPresence('Temp', async () => {
+    const transport = await probeIdentityPresence(agentId('Temp'), async () => {
       throw new Error('daemon restart');
     }, hermetic());
-    const auth = await probeIdentityPresence('Temp', async () => ({
+    const auth = await probeIdentityPresence(agentId('Temp'), async () => ({
       status: 401, ok: false, json: async () => ({}),
     }), hermetic());
-    const malformed = await probeIdentityPresence('Temp', async () => ({
+    const malformed = await probeIdentityPresence(agentId('Temp'), async () => ({
       status: 200, ok: true, json: async () => ({ cursor: 0 }),
     }), hermetic());
 
@@ -369,7 +365,7 @@ describe('Monitor.prime', () => {
         };
       },
     });
-    mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
+    mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
 
     await mon.prime();
     await mon.run(1);
@@ -389,7 +385,7 @@ describe('Monitor.prime', () => {
     writeFileSync(credentialPath, 'first-credential\n', { mode: 0o600 });
 
     const attached: Array<Record<string, unknown>> = [];
-    const pages: Array<{ identity: string; since: number | 'tip'; credential: string }> = [];
+    const pages: Array<{ agentId: string; since: number | 'tip'; credential: string }> = [];
     const delivered: string[] = [];
     let mon: ReturnType<typeof createMonitor>;
     const deps = makeDeps(async () => {
@@ -401,10 +397,10 @@ describe('Monitor.prime', () => {
         attached.push(options);
         return {
           unread: async () => ({ identities: [] }),
-          readNotificationPage: async (identity, options = {}) => {
+          readNotificationPage: async (agentId, options = {}) => {
             const credential = readFileSync(credentialPath, 'utf8').trim();
             const since = options.since ?? 'tip';
-            pages.push({ identity, since, credential });
+            pages.push({ agentId, since, credential });
             if (since === 'tip') return { cursor: 41, events: [] };
             mon.stop();
             return {
@@ -423,7 +419,7 @@ describe('Monitor.prime', () => {
       },
     });
     mon = createMonitor({
-      name: 'Reviewer', identity: 'ProfileIdentity', agentDir: dir,
+      name: 'Reviewer', agentId: agentId('Profile'), agentDir: dir,
       cfg: CFG({ batch_ms: 0 }), deps,
     });
 
@@ -440,8 +436,8 @@ describe('Monitor.prime', () => {
       requestSignal: expect.any(AbortSignal),
     }]);
     expect(pages).toEqual([
-      { identity: 'ProfileIdentity', since: 'tip', credential: 'first-credential' },
-      { identity: 'ProfileIdentity', since: 41, credential: 'rotated-credential' },
+      { agentId: agentId('Profile'), since: 'tip', credential: 'first-credential' },
+      { agentId: agentId('Profile'), since: 41, credential: 'rotated-credential' },
     ]);
     expect(delivered).toEqual([
       '[fleet-monitor] 1 new message from Peer (#9) — run get_messages',
@@ -459,7 +455,7 @@ describe('Monitor.prime', () => {
         clear: () => undefined,
       },
     });
-    const mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG(), deps });
+    const mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG(), deps });
     const priming = mon.prime();
     await new Promise(resolve => setImmediate(resolve));
     timeout?.();
@@ -470,7 +466,7 @@ describe('Monitor.prime', () => {
 
   it('primes at tip, records the cursor, and marks armed', async () => {
     const { fetch, calls } = scriptedFetch([{ cursor: 128, events: [] }]);
-    const mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG(), deps: makeDeps(fetch) });
+    const mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG(), deps: makeDeps(fetch) });
     await mon.prime();
     expect(calls()[0]).toContain('since=tip');
     expect(readFileSync(join(dir, '.notify-cursor'), 'utf8').trim()).toBe('128');
@@ -480,14 +476,14 @@ describe('Monitor.prime', () => {
   it('resumes the last delivered cursor instead of jumping to tip after restart', async () => {
     writeFileSync(join(dir, '.monitor-state.json'), JSON.stringify({
       version: 1,
-      identity: 'A',
+      agentId: agentId('A'),
       observedCursor: 20,
       deliveredCursor: 10,
       pending: { count: 1, eventTypes: ['message_received'], attempts: 1 },
     }));
     const { fetch, calls } = scriptedFetch([]);
     const mon = createMonitor({
-      name: 'A', agentDir: dir, cfg: CFG(), deps: makeDeps(fetch),
+      name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG(), deps: makeDeps(fetch),
     });
     await mon.prime();
     expect(calls()).toEqual([]);
@@ -497,14 +493,14 @@ describe('Monitor.prime', () => {
   it('re-primes at tip when ownership returns from a native monitor', async () => {
     writeFileSync(join(dir, '.monitor-state.json'), JSON.stringify({
       version: 1,
-      identity: 'A',
+      agentId: agentId('A'),
       observedCursor: 20,
       deliveredCursor: 10,
       pending: { count: 1, eventTypes: ['message_received'], attempts: 1 },
     }));
     const { fetch, calls } = scriptedFetch([{ cursor: 128, events: [] }]);
     const mon = createMonitor({
-      name: 'A', agentDir: dir, cfg: CFG(), deps: makeDeps(fetch),
+      name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG(), deps: makeDeps(fetch),
     });
     await mon.prime({ resetCursor: true });
     expect(calls()[0]).toContain('since=tip');
@@ -515,7 +511,7 @@ describe('Monitor.prime', () => {
 
   it('marks gateway auth degraded so a repaired credential can recover', async () => {
     const { fetch } = scriptedFetch([{ status: 401 }]);
-    const mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG(), deps: makeDeps(fetch) });
+    const mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG(), deps: makeDeps(fetch) });
     await mon.prime();
     expect(readFileSync(join(dir, '.monitor-status'), 'utf8')).toMatch(/degraded: auth/);
     mon.stop();
@@ -528,7 +524,7 @@ describe('Monitor.prime', () => {
     writeFileSync(configPath, JSON.stringify({ ...gatewayFixture(dir).profile, credentialPath: join(stateDir, 'daemon-token') }), { mode: 0o600 });
     const { fetch } = scriptedFetch([{ status: 401 }]);
     const deps = makeDeps(fetch, { env: { OURS_CONFIG: configPath } });
-    const mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG(), deps });
+    const mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG(), deps });
     await mon.prime();
     const status = readFileSync(join(dir, '.monitor-status'), 'utf8');
     expect(status).toContain(configPath);
@@ -539,7 +535,7 @@ describe('Monitor.prime', () => {
 
   it('degrades (does not throw) when the daemon is down at prime', async () => {
     const { fetch } = scriptedFetch([{ throw: 'ECONNREFUSED' }]);
-    const mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG(), deps: makeDeps(fetch) });
+    const mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG(), deps: makeDeps(fetch) });
     await expect(mon.prime()).resolves.toBeUndefined();
     expect(readFileSync(join(dir, '.monitor-status'), 'utf8')).toMatch(/degraded/);
   });
@@ -570,10 +566,10 @@ describe('Monitor initial unread work', () => {
       if (fail && phase === 'attach') throw new Error('attach: HTTP 401 private-error-body');
       return { ...await attach(options), unread: async () => {
         if (fail) throw new Error('unread: HTTP 401 private-error-body');
-        return { identities: [{ name: 'A', count: 1, files: 0 }] };
+        return { identities: [{ id: agentId('A'), name: 'A', count: 1, files: 0 }] };
       } };
     };
-    mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
+    mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
     await mon.prime(); await mon.run(1);
     expect(attempts).toBe(2); expect(retries).toBe(1); expect(deliveries).toBe(1);
     expect(calls()).toHaveLength(1);
@@ -597,11 +593,11 @@ describe('Monitor initial unread work', () => {
     deps.attachClient = async options => ({ ...await attach(options), unread: async () => {
       probes++;
       return { identities: [
-        { name: 'OtherIdentity', count: 99, files: 99 },
-        { name: 'A', count: 201, files: 2, recent: [{ from: 'private-name', text: 'private-body' }] },
+        { id: agentId('OtherIdentity'), name: 'OtherIdentity', count: 99, files: 99 },
+        { id: agentId('A'), name: 'A', count: 201, files: 2, recent: [{ from: 'private-name', text: 'private-body' }] },
       ] };
     } });
-    mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
+    mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
     await mon.prime();
     expect(probes).toBe(0); // No pre-read on the protected readiness path.
     await mon.run(1);
@@ -625,9 +621,9 @@ describe('Monitor initial unread work', () => {
     const attach = deps.attachClient!;
     deps.attachClient = async options => ({ ...await attach(options), unread: async () => {
       if (++probes === 1) throw new Error('private-error');
-      return { identities: [{ name: 'A', count: 1, files: 0 }] };
+      return { identities: [{ id: agentId('A'), name: 'A', count: 1, files: 0 }] };
     } });
-    mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
+    mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
     await mon.prime(); await mon.run(1);
     expect(probes).toBe(3); expect(deliveries).toBe(2);
     expect(calls()).toHaveLength(1);
@@ -648,9 +644,9 @@ describe('Monitor initial unread work', () => {
     const attach = deps.attachClient!;
     deps.attachClient = async options => {
       if (options.requestSignal) signal = options.requestSignal;
-      return { ...await attach(options), unread: async () => ({ identities: [{ name: 'Other', count: 1, files: 0 }] }) };
+      return { ...await attach(options), unread: async () => ({ identities: [{ id: agentId('Other'), name: 'Other', count: 1, files: 0 }] }) };
     };
-    mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
+    mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
     await mon.prime(); await mon.run(1);
     expect(delivered).toEqual([]);
     expect(signal).toBeInstanceOf(AbortSignal);
@@ -659,19 +655,19 @@ describe('Monitor initial unread work', () => {
 });
 
 describe('Monitor.run — delivery', () => {
-  it('routes notifications by configured identity, not role name', async () => {
+  it('routes notifications by agent ID, not role name', async () => {
     const { fetch, calls } = scriptedFetch([
       { cursor: 1, events: [] },
       { cursor: 2, events: [] },
     ], (_url, i) => { if (i === 1) mon.stop(); });
     let mon: ReturnType<typeof createMonitor>;
     mon = createMonitor({
-      name: 'Reviewer', identity: 'Alice', agentDir: dir, cfg: CFG({ batch_ms: 0 }),
+      name: 'Reviewer', agentId: agentId('Alice'), agentDir: dir, cfg: CFG({ batch_ms: 0 }),
       deps: makeDeps(fetch),
     });
     await mon.prime();
     await mon.run(1);
-    expect(calls().every(url => url.includes('/identities/Alice/notifications'))).toBe(true);
+    expect(calls().every(url => url.includes(`/identities/${agentId('Alice')}/notifications`))).toBe(true);
     expect(calls().some(url => url.includes('/identities/Reviewer/'))).toBe(false);
   });
 
@@ -691,7 +687,7 @@ describe('Monitor.run — delivery', () => {
       },
     });
     let mon: ReturnType<typeof createMonitor>;
-    mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
+    mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
     await mon.prime();
     await mon.run(1);
     expect(delivered).toEqual(['[fleet-monitor] 1 new message from C (#9) — run get_messages']);
@@ -718,7 +714,7 @@ describe('Monitor.run — delivery', () => {
       },
     });
     let mon: ReturnType<typeof createMonitor>;
-    mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
+    mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
     await mon.prime();
     await mon.run(1);
 
@@ -743,7 +739,7 @@ describe('Monitor.run — delivery', () => {
       },
     });
     let mon: ReturnType<typeof createMonitor>;
-    mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
+    mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
     await mon.prime();
     await mon.run(1);
 
@@ -770,7 +766,7 @@ describe('Monitor.run — delivery', () => {
       },
     });
     let mon: ReturnType<typeof createMonitor>;
-    mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
+    mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps });
     await mon.prime();
     await mon.run(1);
     expect(readFileSync(join(dir, '.notify-cursor'), 'utf8').trim()).toBe('1');
@@ -794,7 +790,7 @@ describe('Monitor.run — delivery', () => {
     });
     let mon: ReturnType<typeof createMonitor>;
     mon = createMonitor({
-      name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0, interrupt: true }), deps,
+      name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0, interrupt: true }), deps,
     });
     await mon.prime();
     await mon.run(1);
@@ -826,7 +822,7 @@ describe('Monitor.run — delivery', () => {
     });
     let mon: ReturnType<typeof createMonitor>;
     mon = createMonitor({
-      name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0, interrupt: 'after_tool' }), deps,
+      name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0, interrupt: 'after_tool' }), deps,
     });
     await mon.prime();
     await mon.run(1);
@@ -854,7 +850,7 @@ describe('Monitor.run — delivery', () => {
     });
     let mon: ReturnType<typeof createMonitor>;
     mon = createMonitor({
-      name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0, interrupt: 'after_tool' }), deps,
+      name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0, interrupt: 'after_tool' }), deps,
     });
     await mon.prime();
     await mon.run(1);
@@ -883,7 +879,7 @@ describe('Monitor.run — delivery', () => {
     });
     let mon: ReturnType<typeof createMonitor>;
     mon = createMonitor({
-      name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0, interrupt: true }), deps,
+      name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0, interrupt: true }), deps,
     });
 
     await mon.prime();
@@ -923,7 +919,7 @@ describe('Monitor.run — delivery', () => {
       },
     });
     let mon: ReturnType<typeof createMonitor>;
-    mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 1 }), deps });
+    mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 1 }), deps });
 
     await mon.prime();
     await mon.run(1);
@@ -949,7 +945,7 @@ describe('Monitor status is typed, timestamped, and self-heals per cause', () =>
 
   it('every status line carries a parseable ISO timestamp', async () => {
     const { fetch } = scriptedFetch([{ cursor: 5, events: [] }]);
-    const mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG(), deps: makeDeps(fetch) });
+    const mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG(), deps: makeDeps(fetch) });
     await mon.prime();
     for (const line of statusLines()) {
       const stamp = /\bat (\S+)/.exec(line)?.[1];
@@ -965,7 +961,7 @@ describe('Monitor status is typed, timestamped, and self-heals per cause', () =>
       { cursor: 1, events: [] },              // recovery: a quiet poll
     ], (_url, i) => { if (i === 3) mon.stop(); });
     let mon: ReturnType<typeof createMonitor>;
-    mon = createMonitor({ name: 'A', agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps: makeDeps(fetch) });
+    mon = createMonitor({ name: 'A', agentId: agentId('A'), agentDir: dir, cfg: CFG({ batch_ms: 0 }), deps: makeDeps(fetch) });
     await mon.prime();
     await mon.run(1);
     expect(status()).toMatch(/^armed at /);

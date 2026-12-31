@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
 import { FleetError } from '../application/errors.js';
+import { byProvider } from '../harness/subscription-profiles.js';
 import { homedir } from 'node:os';
 import { stateRoot } from '../paths.js';
 
@@ -17,8 +18,8 @@ import { stateRoot } from '../paths.js';
  * Exactly one profile per provider is active; switching only affects agents
  * launched afterwards (running sessions stay pinned until restarted).
  */
-export type SubscriptionProvider = 'claude' | 'codex';
-export const SUBSCRIPTION_PROVIDERS: SubscriptionProvider[] = ['claude', 'codex'];
+export const SUBSCRIPTION_PROVIDERS = ['claude', 'codex'] as const;
+export type SubscriptionProvider = typeof SUBSCRIPTION_PROVIDERS[number];
 export const DEFAULT_PROFILE_ID = 'default';
 
 export interface SubscriptionProfile {
@@ -29,6 +30,8 @@ export interface SubscriptionProfile {
 
 export interface ProviderState {
   activeProfileId: string;
+  /** Rotates only on account changes, including a switch back to an earlier profile. */
+  selectionId?: string;
   profiles: SubscriptionProfile[];
 }
 
@@ -54,12 +57,6 @@ export interface SubscriptionPin {
 export const PIN_FILE = '.subscription-pin.json';
 export const OBSERVED_USAGE_FILE = '.subscription-usage.json';
 
-/** Non-history configuration shared from the base home into each new profile. */
-const SHARED_CONFIG: Record<SubscriptionProvider, string[]> = {
-  claude: ['settings.json', 'CLAUDE.md', 'plugins', 'skills', 'agents', 'commands'],
-  codex: ['config.toml', 'AGENTS.md', 'plugins', 'skills', 'rules'],
-};
-
 export const PROFILE_ID_RE = /^[a-z0-9][a-z0-9-]{0,40}$/;
 
 export const subscriptionsRoot = () => join(stateRoot(), 'subscriptions');
@@ -71,10 +68,10 @@ const lockPath = () => join(subscriptionsRoot(), '.lock');
  * `$HOME` like the CLIs do, not OURS_FLEET_HOME (which may relocate Fleet state).
  */
 export const baseHome = (provider: SubscriptionProvider) =>
-  join(homedir(), provider === 'claude' ? '.claude' : '.codex');
+  join(homedir(), byProvider[provider].home);
 
 export function isProvider(value: unknown): value is SubscriptionProvider {
-  return value === 'claude' || value === 'codex';
+  return typeof value === 'string' && Object.hasOwn(byProvider, value);
 }
 
 export function profileHome(provider: SubscriptionProvider, profileId: string): string {
@@ -88,7 +85,7 @@ function initialState(): SubscriptionState {
     activeProfileId: DEFAULT_PROFILE_ID,
     profiles: [{ id: DEFAULT_PROFILE_ID, label: 'Default (existing login)', createdAt: new Date(0).toISOString() }],
   });
-  return { version: 1, providers: { claude: provider(), codex: provider() } };
+  return { version: 1, providers: Object.fromEntries(SUBSCRIPTION_PROVIDERS.map(id => [id, provider()])) as SubscriptionState['providers'] };
 }
 
 /**
@@ -116,9 +113,12 @@ export function readSubscriptionState(): SubscriptionState {
       throw unreadable();
     if (!profiles.some(x => x.id === DEFAULT_PROFILE_ID)) profiles.unshift(state.providers[provider].profiles[0]);
     if (!profiles.some(x => x.id === p.activeProfileId)) throw unreadable();
+    if (p.selectionId !== undefined && (typeof p.selectionId!=='string' || !/^[0-9a-f]{32}$/.test(p.selectionId)))
+      throw unreadable();
     const active = p.activeProfileId;
     state.providers[provider] = {
       activeProfileId: active,
+      ...(p.selectionId ? {selectionId:p.selectionId} : {}),
       profiles: profiles.map(x => ({ id: x.id, label: String(x.label ?? x.id).slice(0, 80), createdAt: String(x.createdAt ?? '') })),
     };
   }
@@ -135,7 +135,12 @@ export async function updateSubscriptionState<T>(
   mkdirSync(subscriptionsRoot(), { recursive: true, mode: 0o700 });
   return withFileLock(lockPath(), () => {
     const state = readSubscriptionState();
+    const previous = SUBSCRIPTION_PROVIDERS.map(provider => state.providers[provider].activeProfileId);
     const result = fn(state);
+    for (const [index, provider] of SUBSCRIPTION_PROVIDERS.entries()) {
+      if (state.providers[provider].activeProfileId !== previous[index])
+        state.providers[provider].selectionId = randomBytes(16).toString('hex');
+    }
     replaceFileAtomically(stateFile(), `${JSON.stringify(state, null, 2)}\n`, 0o600);
     publishFleetResourceCommit(stateFile());
     return result;
@@ -152,7 +157,7 @@ export function createProfileHome(provider: SubscriptionProvider): { id: string;
   const dir = profileHome(provider, id);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const base = baseHome(provider);
-  for (const name of SHARED_CONFIG[provider]) {
+  for (const name of byProvider[provider].sharedConfig) {
     const src = join(base, name);
     if (existsSync(src)) {
       try { symlinkSync(src, join(dir, name)); } catch { /* optional convenience */ }

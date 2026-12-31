@@ -6,7 +6,7 @@ export * from './room-state.js';
 export * from './cowork-adapter.js';
 export { provisionMembers, cleanupMembers } from './provision.js';
 export {
-  acceptManagedRoomClose, closeManagedRoom, deleteLegacyClosedRooms, deleteManagedRoom,
+  acceptManagedRoomClose, closeManagedRoom, deleteManagedRoom,
   recordManagedRoomCloseError,
 } from './close.js';
 export {

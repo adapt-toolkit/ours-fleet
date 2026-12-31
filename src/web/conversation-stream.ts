@@ -1,3 +1,4 @@
+import { transcriptAccess } from '../assistant-chat/binding.js';
 import type { Writable } from 'node:stream';
 import { encodeConversationRecord, MAX_PENDING_BYTES, type ConversationRecordType } from './conversation-stream-codec.js';
 
@@ -11,7 +12,7 @@ export class ConversationStreamWriter {
   private lastQualifyingOutputAt = Date.now();
   pendingBytes = 0;
   get busy() { return Boolean(this.active); }
-  constructor(private readonly output: Writable, private readonly failed: (reason:string) => void) {
+  constructor(private readonly output: Writable, private readonly failed: (reason:string) => void, private readonly allowed:()=>boolean=()=>true) {
     output.on('drain', this.drain); output.once('error', this.error);
   }
   private error = () => this.fail('transport-error');
@@ -39,6 +40,7 @@ export class ConversationStreamWriter {
       while (this.active) {
         const next=this.active.next();
         if (!next.done) {
+          if (!this.allowed()) { this.close(); this.failed('access-revoked'); return; }
           if (!this.output.write(next.value)) {this.waiting=true;return;}
         } else {
           const queued=this.queue.shift();
@@ -93,9 +95,12 @@ export function registerConversationStream(app: FastifyInstance, services: WebSe
       if(timer)clearInterval(timer);binding?.();writer.close();follow?.close();follow=undefined;owner?.dispose();
       connections.delete(close);reply.raw.end();
     };
-    const writer=new ConversationStreamWriter(reply.raw,close);
+    const allowed=transcriptAccess(request.params.id);
+    const writer=new ConversationStreamWriter(reply.raw,close,allowed);
     const resync=(reason:string,retry=true)=>writer.send('resync',{reason,retry,capability:'degraded'});
-    const valid=()=>{if(auth.sessionValid(browser))return true;writer.send('resync',{reason:'auth-expired',retry:browser.rotating?'authenticate':'reauthenticate',capability:'auth-expired'});close();return false;};
+    const valid=()=>{
+      if(!allowed()){close();return false;}
+      if(auth.sessionValid(browser))return true;writer.send('resync',{reason:'auth-expired',retry:'reauthenticate',capability:'auth-expired'});close();return false;};
     const stopFollow=()=>{epoch++;abort.abort();abort=new AbortController();follow?.close();follow=undefined;};
     const open=async()=>{
       const current=++epoch, signal=abort.signal;
@@ -140,7 +145,7 @@ export function registerConversationStream(app: FastifyInstance, services: WebSe
     for(const [name,value] of Object.entries(reply.getHeaders()))if(value!==undefined)reply.raw.setHeader(name,Array.isArray(value)?value:String(value));
     reply.raw.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Accel-Buffering':'no'});
     reply.raw.flushHeaders();reply.raw.once('close',close);connections.add(close);
-    binding=auth.bindTransport(browser,()=>{writer.send('resync',{reason:'auth-expired',capability:'auth-expired',retry:browser.rotating?'authenticate':'reauthenticate'});close();});
+    binding=auth.bindTransport(browser,()=>{writer.send('resync',{reason:'auth-expired',capability:'auth-expired',retry:'reauthenticate'});close();});
     try {
       // Factory callbacks can be synchronous; defer handling until the owner can be borrowed.
       owner=services.observeRole(request.params.id,state=>queueMicrotask(()=>changed(state)));

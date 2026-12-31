@@ -281,7 +281,7 @@ describe('CodexAppServerSession', () => {
         .map(event => (event.payload as { content: { text?: string; redacted?: boolean } }).content);
       expect(chunks.map(content => content.text)).toEqual(['Reading the file first.', 'native final']);
       expect(chunks.some(content => content.redacted)).toBe(false);
-      await session.submitPrompt('wake with commentary', { origin: { kind: 'scheduled-loop', loop: 'l1', runId: 'r1' } });
+      await session.submitPrompt('wake with commentary', { origin: { kind: 'self-reminder', revision: 1, reminderId: 'l1', eventId: 'r1' } });
       expect(JSON.stringify(session.conversationPage({ limit: 100 }).events).match(/Reading the file first/g)).toHaveLength(1);
       await session.close();
     } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -719,7 +719,7 @@ describe('native Codex passive observation', () => {
       const states: import('../src/session/conversation-types.js').ConversationObservationState[] = [];
       const observer = session.observeConversation(state => states.push(state));
       const queued = await session.queuePrompt('permission', {
-        origin: { kind: 'scheduled-loop', loop: 'observe', runId: 'scheduled-observe' },
+        origin: { kind: 'self-reminder', revision: 1, reminderId: 'observe', eventId: 'scheduled-observe' },
       });
       await waitFor(() => session.conversationSnapshot().pendingPermissionIds.length > 0);
       expect(states.at(-1)!.pendingPermissions[0]).toMatchObject({
@@ -884,4 +884,117 @@ describe('native Codex passive observation', () => {
       expect(states.at(-1)).toMatchObject({ queueDepth: 0, pendingPermissions: [], activePromptIds: [] });
     } finally { stop(); existing.unsubscribe(); follows.forEach(follow => follow.unsubscribe()); await session.close(); rmSync(dir, { recursive: true, force: true }); }
   });
+});
+
+it('restores saved model and applies the explicit effort only on the next turn', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codex-resume-'));
+  writeFileSync(join(dir, '.session-id'), 'saved');
+  let server!: FakeAppServer;
+  const session = await start(dir, 'resume', 'allow', async options => server = new FakeAppServer(options),
+    { model: undefined, effort: 'high', config: { model_reasoning_effort: 'high', mcp_servers: {} } });
+  try {
+    expect(server.requests.find(r => r.method === 'thread/resume')!.params.config).toEqual({ mcp_servers: {} });
+    await session.queuePrompt('hello');
+    await waitFor(() => server.requests.some(r => r.method === 'turn/start'));
+    expect(server.requests.find(r => r.method === 'turn/start')!.params).toMatchObject({ model: null, effort: 'high' });
+  } finally { await session.close(); rmSync(dir, {recursive:true,force:true}); }
+});
+
+describe('native resume provider selection', () => {
+  it.each([
+    ['different startup provider', 'B', undefined, 'A', /different provider/i],
+    ['different nested provider', 'A', 'B', 'A', /different provider/i],
+    ['unknown saved provider', 'A', undefined, undefined, /retry/i],
+    ['metadata read error', 'A', undefined, 'error', /thread not loaded/],
+    ['same provider', 'A', undefined, 'A', null],
+    ['redundant nested provider', 'A', 'A', 'A', null],
+    ['no provider supplied', undefined, undefined, undefined, null],
+  ] as const)('%s', async (_title, provider, nested, saved, error) => {
+    const dir = mkdtempSync(join(tmpdir(), 'native-provider-'));
+    const id = join(dir, '.session-id');
+    writeFileSync(id, 'original');
+    const seen: string[] = [];
+    let server!: FakeAppServer;
+    const transport: CodexAppServerTransportFactory = async options => {
+      server = new FakeAppServer(options);
+      const request = server.request.bind(server);
+      server.request = async <T>(method: string, params: Record<string, unknown> = {}) => {
+        seen.push(method);
+        if (method === 'config/read') return { config: { model_provider: provider } } as T;
+        if (method === 'thread/read') {
+          if (saved === 'error') throw Error('thread not loaded');
+          return { thread: { id: params.threadId, modelProvider: saved } } as T;
+        }
+        return request<T>(method, params);
+      };
+      return server;
+    };
+    try {
+      const session = start(dir, 'resume', 'allow', transport, {
+        requireResume: true, config: { ...(nested ? { model_provider: nested } : {}), mcp_servers: {} },
+      });
+      if (error) {
+        await expect(session).rejects.toThrow(error);
+        expect(seen).not.toContain('thread/resume');
+        expect(seen).not.toContain('turn/start');
+        expect(readFileSync(id,'utf8')).toBe('original');
+      } else {
+        const ready = await session;
+        try {
+          expect(server.requests.find(r => r.method === 'thread/resume')!.params.config).toEqual({mcp_servers:{}});
+          expect(ready.snapshot().sessionId).toBe('original');
+        } finally { await ready.close(); }
+      }
+    } finally { rmSync(dir, {recursive:true,force:true}); }
+  });
+});
+
+it('retains model selection across native app-server resume on the same thread',async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'native-choices-'));
+  let unavailable=false;
+  class SettingsServer extends FakeAppServer {
+    override async request<T=unknown>(method:string,params:Record<string,unknown>={}):Promise<T>{
+      if(method==='model/list'&&unavailable)throw Error('offline');
+      if(method==='model/list')return {data:['gpt-fixture','other'].map(id=>({id,supportedReasoningEfforts:[{reasoningEffort:'medium'}]}))} as T;
+      return super.request<T>(method,params);
+    }
+  }
+  const transport:CodexAppServerTransportFactory=async options=>new SettingsServer(options);
+  try{
+    const first=await start(dir,'fresh','allow',transport);
+    try{
+      const current=await first.configureModel();
+      const next=await first.configureModel({generation:current.generation,revision:current.revision,kind:'model',value:'other'});
+      expect(next.fields[0].value).toBe('other');
+    }finally{await first.close();}
+    const second=await start(dir,'resume','allow',transport);
+    try{expect(second.snapshot().runtimeModel?.value).toBe('other');}
+    finally{await second.close();}
+    unavailable=true;
+    const fallback=await start(dir,'resume','allow',transport);
+    try{
+      expect(fallback.snapshot().runtimeModel?.value).toBe('gpt-fixture');
+      expect(await fallback.configureModel()).toMatchObject({warning:'saved_unconfirmed',error:'offline'});
+    }finally{await fallback.close();}
+  }finally{rmSync(dir,{recursive:true,force:true});}
+});
+
+it('records a confirmed thread before publishing its ID and marks the first dispatch before transport', async()=>{
+  const dir=mkdtempSync(join(tmpdir(),'thread-evidence-'));
+  const path=join(dir,'.session-id');
+  writeFileSync(path,'runner');
+  const calls:string[]=[];
+  try {
+    const session=await start(dir,'fresh','ask',fakeTransport,{evidence:{
+      created(id){expect(readFileSync(path,'utf8')).toBe('runner');calls.push('created '+id)},
+      beforePrompt(id){calls.push('prompt '+id)},
+      missing(){throw Error('unexpected missing')},
+    }});
+    try{
+      const id=readFileSync(path,'utf8').trim();
+      expect(calls).toEqual(['created '+id]);
+      await session.submitPrompt('hello');
+      expect(calls[1]).toBe('prompt '+id);
+    }finally{await session.close()}
+  }finally{rmSync(dir,{recursive:true,force:true})}
 });

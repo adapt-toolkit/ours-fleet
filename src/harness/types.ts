@@ -3,8 +3,16 @@ import type { McpServer } from '@agentclientprotocol/sdk';
 import type { CommonPermissions, FleetPermissionMode, ResolvedRole } from '../config.js';
 import type { AgentSessionAdapter } from './agent-session.js';
 
-export interface PrereqCheck { name: string; ok: boolean; detail: string }
-export interface PrereqReport { ok: boolean; checks: PrereqCheck[] }
+export interface PrereqCheck {
+  name: string; ok: boolean; detail: string;
+  reason?: 'plugin_check_unknown' | 'plugin_unavailable';
+}
+export interface PrereqReport {
+  /** Whether the harness executable itself was found; defaults to `ok`. A missing add-on is not a missing harness. */
+  installed?: boolean; ok: boolean; checks: PrereqCheck[];
+  /** A diagnostic deadline can be inconclusive for an already provisioned profile. */
+  allowExistingLaunch?:boolean;
+}
 
 export interface RoleDirs { stateDir: string; runCwd: string }
 /** Extra command/argv/env contributed by prepareSession (overlays, trust, limits). */
@@ -35,7 +43,12 @@ export interface SessionPrep {
  * broke (every field of the result degraded to `unknown`).
  */
 export type AcpMcpServer = McpServer;
-export interface Launch { argv: string[]; env: Record<string, string> }
+export interface Launch {
+  argv: string[];
+  env: Record<string, string>;
+  /** Only builtins guaranteed by the exact process selected for launch. */
+  localCommands?: readonly ('clear' | 'compact')[];
+}
 export interface AcpLaunch extends Launch {
   /** Metadata vocabulary authenticated by the exact ACP artifact in argv. */
   permissionMetadataSource?: 'codex-acp';
@@ -119,18 +132,48 @@ export interface HarnessModelCapabilities {
   models: HarnessKnownModel[];
   /** A Brain must name a model; otherwise `model: null` selects the harness default. */
   modelRequired: boolean;
+  /** Neutral effort values supported when the adapter selects its own default. */
+  defaultEfforts?: readonly string[];
   /** Models outside `models` may be named; their efforts are unknown. */
   customModels: boolean;
+}
+
+export interface HarnessModelPolicy {
+  /** After validating the effort syntax, forward it unchanged even for an unlisted model. */
+  forwardsExplicitEffort?: true;
+  /** Packaged ACP presets supported by the first-time setup wizard. */
+  onboarding?: { order: number; discoveryField?: string };
+  /** A profile edit configures the next ACP launch. It never writes to the active turn. */
+  profile: {
+    provider: import('../subscriptions/store.js').SubscriptionProvider;
+    effect: 'restart';
+    /** Some live transports expose family aliases. Only the account catalogue resolves exact launch IDs. */
+    choices?(live: import('../session/model-settings.js').Choice[],
+      available: import('../application/harness-capabilities.js').CapabilityModel[]): import('../session/model-settings.js').Choice[];
+  };
+  discover(deps: import('../application/harness-capabilities.js').HarnessCapabilityDeps,
+    models: import('../application/harness-capabilities.js').CapabilityModel[],
+    probe: <T>(read: () => Promise<T>, ms: number, label: string) => Promise<T | string>
+  ): Promise<Pick<import('../application/harness-capabilities.js').HarnessCapability, 'models' | 'discovery' | 'discoveryHint'>>;
 }
 
 export interface HarnessAdapter {
   id: string;
   /** Harness-specific construction behind Fleet's shared live-session contract. */
   agentSession: AgentSessionAdapter;
+  /** Transports that implement file delivery to the active chat. Absent means
+   * disabled, independently of profile support and sending to named contacts. */
+  currentChatFiles?: readonly ResolvedRole['session'][];
   supportsResume: boolean;
+  creationWarnings?(role:ResolvedRole): {elevated?:string;readOnly?:string};
+  /** A persistent role retains its workspace, but each launch creates a distinct conversation. */
+  conversationStart?: 'always-new';
   checkPrereqs(): Promise<PrereqReport>;
+  /** Ask the runtime that sessions use which models the active account has. For an explicit doctor check. */
+  checkModels?(): Promise<PrereqCheck>;
   /** Models and efforts this adapter supports. Optional for test adapters. */
   modelCapabilities?(): HarnessModelCapabilities;
+  modelSettings?: HarnessModelPolicy;
   /**
    * `role` is the SESSION-AWARE half: some harness options can only be honoured
    * on some session types, and an option that is silently dropped is worse than
@@ -145,12 +188,19 @@ export interface HarnessAdapter {
     nativeMode: string;
   };
   /** Configured portable intent to inherit when a live runtime preset is narrower. */
-  inheritedPermissionMode?(role: ResolvedRole): FleetPermissionMode;
+  inheritedPermissionMode?(role: ResolvedRole): import('../config.js').ApprovalMode;
+  /** Exact mode wording when the portable approximation would be misleading. */
+  describePermissionMode?(nativeMode:string):string|undefined;
   /**
    * REQUIRED. Every adapter must either translate neutral permissions or
    * explicitly declare that it cannot. Enforced at registration.
    */
   translatePermissions(permissions: CommonPermissions): PermissionTranslation;
+  /** Opt in only when the child preserves the legacy planning restriction. */
+  supportsInheritedDeny?: boolean;
+  /** Configuration-only compatibility advice. No account or native process probes. */
+  permissionConflict?(role: ResolvedRole): string | undefined;
+  permissionCompatibility?(role: ResolvedRole): string | undefined;
   /** Permission result after native harness_options precedence is applied. */
   effectivePermissions?(role: ResolvedRole): PermissionTranslation;
   /**

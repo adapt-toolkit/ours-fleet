@@ -1,7 +1,20 @@
-import type { AddMemberRequest } from '../rooms-tasks/add-member.js';
+import { createHash } from 'node:crypto';
+import { ownAgentName } from './agent-display-name.js';
+import { SessionCatalog } from './session-catalog.js';
+import { reviewPrimaryRoom, taskReviewTarget, type RoomReviewRequest, type PrimaryRoomReview } from '../rooms-tasks/primary-room-review.js';
+import { requireManualLaunch } from './team-authority.js';
+import { admitRoomOwner } from '../rooms-tasks/owner-admission.js';
+import { canonicalAddress } from '../ours-address.js';
+import { FleetConfigService } from '../web/fleet-config-service.js';
+import type { AddMemberRequest, MemberPreview } from '../rooms-tasks/add-member.js';
+import { removalProblems, type MemberRemovalView, type RemoveMemberRequest } from '../rooms-tasks/remove-member.js';
 import { TaskLayouts, assertLayoutOpenable, writeTaskBrief } from './task-layouts.js';
-import { EMPTY_TASK_LAYOUT } from '../rooms-tasks/empty-layout.js';
+import { templateLayout, supportsMissionAdditions, templateMission, templateSource } from '../rooms-tasks/template-layout.js';
+import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
+import { EMPTY_TASK_LAYOUT, EMPTY_TASK_ROOM } from '../rooms-tasks/empty-layout.js';
+import { associationReceipt, readAssociation, REQUEST_ID, SessionMissionService, type AssociationReceiptView, type SessionMissionDeps } from './session-missions.js';
 import { FleetError } from './errors.js';
+import { memberProblem } from './member-choice.js';
 import { readFileSync } from 'node:fs';
 import { taskLiveReadiness, type LiveReadinessDeps, type TaskReadinessIssue } from '../rooms-tasks/live-readiness.js';
 
@@ -32,7 +45,7 @@ import {
   recordFleetAuditPresentation, recordFleetAuditResource,
 } from '../fleet-command-audit.js';
 import {
-  acceptManagedRoomClose, deleteLegacyClosedRooms, deleteManagedRoom, recordManagedRoomCloseError,
+  acceptManagedRoomClose, deleteManagedRoom, recordManagedRoomCloseError,
 } from '../rooms-tasks/close.js';
 import {
   acceptTaskTerminalIntent, recordTaskTerminalIntentError, settleTaskTerminalIntent,
@@ -44,7 +57,7 @@ import {
 } from '../rooms-tasks/deletion.js';
 import { withFileLock } from '../atomic-file.js';
 import { removeTaskWorkspace, type WorkspaceRemovalDeps, type WorkspaceRemovalOutcome } from '../rooms-tasks/workspace-removal.js';
-import { launchFleetWorker } from '../rooms-tasks/external-worker.js';
+import { continueAccepted, taskRoomWorkers, type TaskRoomWorkers } from './task-room-workers.js';
 import type {
   RoomLaunchPolicy, RoomOrchestrationRecord, TaskDeletionActor, TaskListRecord,
   TaskOrigin, TaskOutcome, TaskRecord, TaskState, TemplateSnapshot,
@@ -54,12 +67,8 @@ import { storedRoomLaunchPolicy, TASK_CANCELLABLE_STATES, TASK_TERMINAL_STATES }
 import { deriveTaskRoomName } from '../rooms-tasks/task-room-name.js';
 import { associateRoomNotifications } from '../notifications/mission-ownership.js';
 
-// Cowork 1.3.0+ stores this selector verbatim and matches future room commands.
-const OWNER_ROOM_COMMANDS = ['*'] as const;
-
 export type TaskRoomActor =
-  | { kind: 'local_control'; surface: 'cli' | 'web' }
-  | { kind: 'authenticated_owner'; surface: 'messenger'; cid: string }
+  | TaskDeletionActor
   | { kind: 'internal_worker'; surface: 'cli' };
 
 export interface TaskSettlementPlan {
@@ -124,6 +133,7 @@ export class TaskRoomApplicationError extends Error {
 }
 
 export interface CreateTaskRequest {
+  memberReview?: RoomReviewRequest;
   actor: TaskRoomActor;
   title: string;
   brief?: string;
@@ -142,6 +152,7 @@ export interface CreateTaskRequest {
   deferLayoutStart?: boolean;
 }
 export interface CreateRoomRequest {
+  memberReview?: RoomReviewRequest;
   actor: TaskRoomActor;
   name: string;
   template?: string;
@@ -162,18 +173,25 @@ export function resolveRoomLaunchPolicy(
 export interface TaskRoomServiceDeps {
   taskLayouts?: TaskLayouts;
   liveReadiness?: LiveReadinessDeps;
+  memberRecovery?: import('../rooms-tasks/recovery.js').TaskMemberRecoveryDeps;
   loadConfiguration?(path?: string): FleetConfig;
   cowork?(config: FleetConfig, options?: { timeoutMs: number }): CoworkAdapter;
   binPath?(): string;
   provisionMembers?: typeof provisionMembers;
   moveTaskToList?: typeof moveTaskToList;
-  launchDeletionWorker?(taskId: string): Promise<void>;
+  workers?: Partial<TaskRoomWorkers>;
   sleep?(ms: number): Promise<void>;
   now?(): number;
   /** Test seam: register a task room with the notification service before the Owner joins. */
   associateRoomNotifications?(taskId: string, roomCid: string): Promise<void>;
   /** Test seam: the process-use check of working-files removal. */
   processesUsing?: WorkspaceRemovalDeps['processesUsing'];
+}
+
+function detachedView({ requestId, taskId, roleId, state }: AssociationReceiptView): MemberRemovalView {
+  const reason = 'not_detached';
+  return { operation: 'remove', requestId, taskId, roleId, state,
+    ...(state === 'succeeded' ? { outcome: 'detached' } : state === 'failed' ? { reason, error: removalProblems[reason] } : {}) };
 }
 
 /** Exact extraction of the previously CLI-owned task create/start behavior. */
@@ -183,13 +201,202 @@ export class TaskRoomApplicationService {
     private readonly deps: TaskRoomServiceDeps = {},
   ) {}
 
-  async addMember(taskId: string, request: AddMemberRequest, checkNewRequest?: (request: AddMemberRequest) => Promise<void>) {
-    const {requestMemberAddition}=await import('../rooms-tasks/add-member.js');
-    const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
-    return requestMemberAddition({taskId,request,cfg,configPath:this.configurationPath,
-      cowork:readTask(taskId).layout ? undefined : (this.deps.cowork ?? createCoworkAdapter)(cfg),binPath:(this.deps.binPath ?? getBinPath)(),provision:this.deps.provisionMembers,layouts:this.layouts(),checkNewRequest});
+  async recoverTaskMembers(input: { actor: TaskRoomActor; taskId: string }) {
+    if (input.actor.kind !== 'local_control' || input.actor.surface !== 'cli')
+      throw new FleetError('forbidden', 'Member recovery requires the local CLI.');
+    requireManualLaunch();
+    // Resolve the task before touching Cowork. The domain re-reads it under
+    // the operation lock and checks ownership and liveness for every seat.
+    const task = readTask(input.taskId);
+    const { recoverTaskMembers } = await import('../rooms-tasks/recovery.js');
+    let cowork: CoworkAdapter | undefined;
+    if (!task.layout) {
+      const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
+      cowork = this.deps.cowork ? this.deps.cowork(cfg)
+        : createCoworkAdapter({ configPath: cfg.rooms?.cowork?.config });
+    }
+    return recoverTaskMembers({
+      taskId: task.task_id, binPath: (this.deps.binPath ?? getBinPath)(),
+      cowork, deps: this.deps.memberRecovery,
+    });
   }
-  async memberAddition(taskId:string,requestId:string) { const {memberAddition}=await import('../rooms-tasks/add-member.js');return memberAddition(taskId,requestId); }
+
+  async previewMember(
+    taskId: string,
+    request: Omit<AddMemberRequest, 'requestId' | 'previewHash'>,
+    guard?: () => void,
+  ): Promise<MemberPreview> {
+    requireManualLaunch();
+    guard?.();
+    const { planMember, MemberAdditionRejected } = await import('../rooms-tasks/add-member.js');
+    guard?.();
+    const configuration = new FleetConfigService({ configPath: this.configurationPath });
+    const revision = configuration.read().revision;
+    if (request?.configurationRevision !== undefined && request.configurationRevision !== revision)
+      throw new MemberAdditionRejected(
+        'Review the current Agent Template, Role and Brain before adding this member.',
+        'stale_state',
+      );
+    const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
+    const { preview, assertSelected } = planMember(
+      taskId,
+      request,
+      cfg,
+      this.layouts(),
+    );
+    guard?.();
+    assertSelected();
+    if (configuration.read().revision !== revision)
+      throw new MemberAdditionRejected('Member selection changed.', 'stale_state');
+    return preview;
+  }
+
+  async addMember(
+    taskId: string,
+    request: AddMemberRequest,
+    catalog: Pick<SessionCatalog, 'inline'> = new SessionCatalog({}),
+    guard?: () => void,
+    authorize?: (preview: MemberPreview, templateRole?: string) => void,
+  ) {
+    requireManualLaunch();
+    guard?.();
+    const { requestMemberAddition, MemberAdditionRejected } =
+      await import('../rooms-tasks/add-member.js');
+    const { removableMember, requestMemberRemoval } = await import('../rooms-tasks/remove-member.js');
+    return requestMemberAddition({
+      replace: (member) => {
+        const { roleId } = removableMember(taskId, member, this.layouts());
+        // Derived, so the removal keeps one receipt however often the addition is read.
+        const requestId = createHash('sha256').update('replaces:' + request.requestId).digest('hex');
+        return { roleId, remove: async () => (await requestMemberRemoval({
+          taskId, request: { requestId, member }, layouts: this.layouts(), waitMs: 120_000,
+        })).state === 'succeeded' };
+      },
+      taskId,
+      request: structuredClone(request),
+      configPath: this.configurationPath,
+      binPath: (this.deps.binPath ?? getBinPath)(),
+      provision: this.deps.provisionMembers,
+      layouts: this.layouts(),
+      guard,
+      prepare: async (member) => {
+        const configuration = new FleetConfigService({ configPath: this.configurationPath });
+        const revision = member.configurationRevision ?? configuration.read().revision;
+        const assertReviewed = () => {
+          if (configuration.read().revision !== revision)
+            throw new MemberAdditionRejected(
+              'Review the current Agent Template, Role and Brain before adding this member.',
+              'stale_state',
+            );
+        };
+        assertReviewed();
+        // The shared receipt lookup runs before this admission. Never probe a
+        // new account to replay an old command, or override a saved Brain.
+        if (member.brain && typeof member.brain === 'object' && 'inline' in member.brain) {
+          try { await catalog.inline(member.brain.inline); }
+          catch (error) {
+            // Nothing is recorded or launched yet, so an unsupported choice can be corrected.
+            if (error instanceof FleetError && error.code === 'invalid_request')
+              throw new MemberAdditionRejected(error.message, 'invalid_request', 'brain_unsupported', 'brain.inline');
+            throw error;
+          }
+        }
+        guard?.();
+        const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
+        assertReviewed();
+        return {
+          cfg,
+          cowork: readTask(taskId).layout
+            ? undefined
+            : (this.deps.cowork ?? createCoworkAdapter)(cfg),
+          approve: (preview) => {
+            guard?.();
+            assertReviewed();
+            if (member.previewHash !== undefined && member.previewHash !== preview.previewHash)
+              throw new MemberAdditionRejected(
+                'Review the current model and effort before adding this member.',
+                'stale_state',
+              );
+            // Derive the template default from the configuration used to build this plan.
+            authorize?.(preview, cfg.agentTemplateRoleRefs?.[member.agentTemplate]);
+            // Only a live, authenticated manual request may authorize an
+            // additional seat. Recovery and stored snapshots carry no grant.
+            if (!guard) return undefined;
+            return () => {
+              guard();
+              assertReviewed();
+            };
+          },
+        };
+      },
+    });
+  }
+  /**
+   * One removal for every participant. An agent the mission created is stopped and retired;
+   * an attached session or permanent agent only leaves the mission and keeps running.
+   */
+  async removeMember(
+    taskId: string,
+    request: RemoveMemberRequest,
+    lookup: SessionMissionDeps['lookup'],
+    guard?: () => void,
+  ): Promise<MemberRemovalView> {
+    guard?.();
+    const { memberRemoval, requestMemberRemoval } = await import('../rooms-tasks/remove-member.js');
+    const { member, requestId } = request ?? {};
+    // A repeated removal is answered from its own receipt, whatever is attached by now.
+    const repeated = typeof requestId === 'string' && REQUEST_ID.test(requestId) && !!memberRemoval(taskId, requestId);
+    const attached = !repeated && typeof member === 'string' && readAssociation(member)?.taskId === taskId;
+    // A finished detach has no link any more, but repeating its request returns the same answer.
+    const prior = typeof requestId === 'string' ? associationReceipt(requestId) : undefined;
+    if (attached || (prior?.operation === 'detach' && prior.taskId === taskId && prior.roleId === member)) {
+      if (!prior && this.layouts().view(readTask(taskId))?.participants.some(p => p.key === member || p.agent === member))
+        throw memberProblem('member_ambiguous');
+      return detachedView(await this.sessionMissions(lookup, guard).detach({ requestId, roleId: member, taskId }));
+    }
+    return requestMemberRemoval({ taskId, request, layouts: this.layouts(), guard });
+  }
+
+  /** The addition or removal recorded under this request ID, or undefined when there is none. */
+  async memberRequest(taskId: string, requestId: string) {
+    if (!REQUEST_ID.test(requestId)) return;
+    const { memberAddition, hasMemberAddition } = await import('../rooms-tasks/add-member.js');
+    if (hasMemberAddition(taskId, requestId))
+      return { operation: 'add' as const, ...memberAddition(taskId, requestId, this.layouts()) };
+    const { memberRemoval } = await import('../rooms-tasks/remove-member.js');
+    const removal = memberRemoval(taskId, requestId);
+    if (removal) return removal;
+    const link = associationReceipt(requestId);
+    return link?.taskId === taskId && link.operation === 'detach' ? detachedView(link) : undefined;
+  }
+  async memberAddition(taskId:string,requestId:string) { const {memberAddition}=await import('../rooms-tasks/add-member.js');return memberAddition(taskId,requestId,this.layouts()); }
+
+  /**
+   * Attach/detach of an existing session or agent: the mission room is the task's room, or its layout's mission room.
+   * The same Cowork connection the task's rooms use seats or removes that same identity.
+   */
+  sessionMissions(lookup: SessionMissionDeps['lookup'], guard?: () => void): SessionMissionService {
+    return new SessionMissionService({
+      guard,
+      recordedRoomCid: id => getRoomRecord(id)?.room_identity_cid,
+      cowork: () => {
+        const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
+        if (!cfg.rooms) throw new FleetError('capability_unavailable', 'Rooms are not configured on this host.');
+        return this.deps.cowork ? this.deps.cowork(cfg) : createCoworkAdapter({ configPath: cfg.rooms.cowork?.config });
+      },
+      lookup,
+      task: taskId => readTask(taskId),
+      room: task => {
+        if (task.layout) {
+          const rooms = this.withLayoutRooms(task).layout_rooms ?? [];
+          const room = rooms.find(item => item.key === EMPTY_TASK_ROOM && item.room_id)
+            ?? rooms.find(item => item.room_id && item.state === 'active');
+          return room?.room_id ? { roomId: room.room_id, ...(room.identity_cid ? { identityCid: room.identity_cid } : {}) } : undefined;
+        }
+        return task.room_id ? { roomId: task.room_id, ...(task.room_identity_cid ? { identityCid: task.room_identity_cid } : {}) } : undefined;
+      },
+    });
+  }
 
   private layouts(): TaskLayouts {
     return this.deps.taskLayouts ?? new TaskLayouts(this.configurationPath, { binPath: this.deps.binPath });
@@ -199,7 +406,7 @@ export class TaskRoomApplicationService {
     if (request.template || request.noRoom || request.members || request.anonymous !== undefined)
       throw new FleetError('invalid_request', 'a layout task cannot be combined with a room template, no-room mode, member overrides or anonymity');
     let layout: { name: string; definition_hash: string };
-    try { layout = this.layouts().resolve(request.layout!); }
+    try { layout = this.layouts().resolve(request.layout!, !request.backlog); }
     catch (error) { throw new FleetError('invalid_request', (error as Error).message, { details: { layout: request.layout! } }); }
     const brief = request.briefFile ? readFileSync(request.briefFile, 'utf8') : request.brief;
     const task = await withTaskListsLock(() => persistTask({
@@ -214,35 +421,49 @@ export class TaskRoomApplicationService {
   }
 
   /** Layout tasks never provision the legacy single room; their run is a local snapshot. */
-  private async ensureLayoutWork(task: TaskRecord, defer = false): Promise<{ task: TaskRecord; status: 'ready' | 'already_active' | 'in_progress' }> {
+  private async ensureLayoutWork(task: TaskRecord, defer = false, primary?: PrimaryRoomReview): Promise<{ task: TaskRecord; status: 'ready' | 'already_active' | 'in_progress' }> {
     if (TASK_TERMINAL_STATES.includes(task.state)) throw new TaskRoomApplicationError(
       'task_terminal', 'task terminal', { task: task.task_id, state: task.state });
     if (task.state === 'active' || task.state === 'review') return { task, status: 'already_active' };
     if (task.state === 'backlog') {
       // Verify the pinned source before leaving Backlog, so a stale choice stays editable on the task page.
-      if (!this.layouts().runExists(task.layout!) && this.layouts().resolve(task.layout!.name).definition_hash !== task.layout!.definition_hash)
+      if (task.assistant_intent) (await import('./team-launch.js')).assistantLayout(task, this.configurationPath);
+      else if (templateMission(task)) {
+        if (layoutDefinitionHash(templateSource(task.execution_plan!)) !== task.layout!.definition_hash)
+          throw new FleetError('conflict', 'The saved mission plan changed.');
+      } else if (!this.layouts().runExists(task.layout!) && this.layouts().resolve(task.layout!.name, true).definition_hash !== task.layout!.definition_hash)
         throw new FleetError('conflict', `room layout ${task.layout!.name} changed after it was chosen for this task; choose it again on the task page to use the edited version`);
       task = transitionTask(task.task_id);
+      if (task.state === 'active' || task.state === 'review') return { task, status: 'already_active' };
     }
     try {
       await this.layouts().ensureRun(task);
       if (defer) {
-        await this.layouts().launch(task, 'start');
+        primary?.guard();
+        await this.layouts().launch(task, 'start', undefined, primary?.launchSelection);
         return { task: readTask(task.task_id), status: 'in_progress' };
       }
-      await this.layouts().initializeRooms(task);
+      await this.layouts().initializeRooms(task, primary);
     }
     catch (error) {
       const reason = `layout run could not be created: ${(error as Error).message}`;
-      persistBlockTask(task.task_id, reason);
+      const current = readTask(task.task_id);
+      if (current.state === 'provisioning' && !current.terminal_intent && current.deletion?.status !== 'pending')
+        persistBlockTask(task.task_id, reason);
       throw new FleetError('conflict', reason, { details: { task: task.task_id } });
     }
     return { task: activateTask(task.task_id), status: 'ready' };
   }
 
   /** Compact room list for task listings; never fails the listing on an unreadable run. */
-  withLayoutRooms<T extends TaskRecord>(task: T): T & { layout_rooms?: Array<{ key: string; state: string; room_id?: string; identity_cid?: string }> } {
-    if (!task.layout) return task;
+  withLayoutRooms<T extends TaskRecord>(task: T): T & { room_state?: RoomOrchestrationRecord['state']; layout_rooms?: Array<{ key: string; state: string; room_id?: string; identity_cid?: string }> } {
+    if (!task.layout) {
+      if (!task.room_id) return task;
+      try {
+        const room = getRoomRecord(task.room_id);
+        return room?.task_id === task.task_id ? { ...task, room_state: room.state } : task;
+      } catch { return task; }
+    }
     try {
       const view = this.layouts().view(task);
       return { ...task, layout_rooms: (view?.rooms ?? []).map(({ key, state, room_id, identity_cid }) =>
@@ -261,7 +482,9 @@ export class TaskRoomApplicationService {
     if (current.layout && this.layouts().runExists(current.layout))
       throw new FleetError('conflict', 'this task already has a layout run; its room layout is fixed');
     let result: ReturnType<typeof updateTaskLayout>;
-    try { result = updateTaskLayout(input.taskId, input.expectedLayout, next); }
+    const manual = !!current.assistant_intent && input.actor.kind !== 'internal_worker';
+    if (manual) requireManualLaunch();
+    try { result = updateTaskLayout(input.taskId, input.expectedLayout, next, manual); }
     catch (error) {
       if (error instanceof TaskStateError && !/task not found/.test(error.message)) throw new FleetError('conflict', error.message);
       throw error;
@@ -296,6 +519,7 @@ export class TaskRoomApplicationService {
   }
 
   async createTask(request: CreateTaskRequest): Promise<TaskRecord> {
+    if (!request.backlog && !request.noRoom) requireManualLaunch();
     await this.ensureMissionKeys();
     if (request.layout !== undefined) return this.createLayoutTask(request);
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
@@ -312,6 +536,13 @@ export class TaskRoomApplicationService {
       launchDefinitions = preparedPlan.launchDefinitions;
     }
     const brief = request.briefFile ? readFileSync(request.briefFile, 'utf8') : request.brief;
+    const layout = preparedPlan && templateLayout({ snapshot: preparedPlan.snapshot, room_policy: roomPolicy });
+    const primary = request.backlog || request.noRoom ? undefined : await reviewPrimaryRoom({
+      mission: !!layout,
+      review: request.memberReview, actor: request.actor, cfg,
+      template: preparedPlan?.snapshot, definitions: launchDefinitions,
+      target: { operation: 'task.create', title: request.title, list: request.list ?? 'default' },
+    });
     const unlock = preparedPlan ? acquireLaunchSnapshotLock() : undefined;
     let sealedHash: string | undefined;
     let task: TaskRecord;
@@ -328,6 +559,7 @@ export class TaskRoomApplicationService {
       task = await withTaskListsLock(() => persistTask({
         title: request.title, brief, brief_file: request.briefFile, template: ref,
         execution_plan: executionPlan,
+        templateLayout: layout,
         origin: request.origin, idempotency_key: request.idempotencyKey,
         start: !request.backlog, no_room: request.noRoom, list: request.list ?? 'default',
       }));
@@ -338,6 +570,13 @@ export class TaskRoomApplicationService {
     }
     unlock?.();
     const ref = template && { name: template.name, version: template.version, content_hash: template.content_hash };
+    if (task.layout) {
+      if (request.backlog || request.noRoom) return task;
+      const result = await this.ensureLayoutWork(task, request.deferLayoutStart, primary);
+      if (result.status === 'ready') recordTaskProvisioningOutcome(this.taskProvisioningOutcome(task.task_id));
+      return result.task;
+    }
+    // A replay of an old receipt retains its original room protocol.
     // A successful create-and-start launch is recorded once by
     // recordTaskProvisioningOutcome after the linked Room and seats are ready.
     // Backlog and no-room tasks retain their direct Task lifecycle notice.
@@ -350,7 +589,7 @@ export class TaskRoomApplicationService {
       try {
         const room = await this.provisionRoom(cfg, task, template!, created => {
           task = updateTaskRoom(task.task_id, created.room_id, created.room_identity_cid!);
-        }, launchDefinitions, roomPolicy);
+        }, launchDefinitions, roomPolicy, primary);
         task = readTask(task.task_id);
         void room;
       } catch (error) {
@@ -370,9 +609,11 @@ export class TaskRoomApplicationService {
   }
 
   async createRoom(request: CreateRoomRequest): Promise<RoomOrchestrationRecord> {
+    if (request.template) requireManualLaunch();
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     const brief = request.briefFile ? readFileSync(request.briefFile, 'utf8') : request.brief;
     let template: TemplateSnapshot | undefined;
+    let definitions: Record<string, import('../config.js').AgentTemplateDefinition> | undefined;
     if (request.template) {
       const definition = resolveTemplate(request.template, cfg.roomTemplates ?? {});
       if (!definition) throw new TaskRoomApplicationError(
@@ -380,22 +621,26 @@ export class TaskRoomApplicationService {
       if (request.members && Object.keys(request.members).length) {
         const prepared = prepareExecutionPlan(definition, cfg, request.members);
         template = prepared.snapshot;
-        const roomPolicy = resolveRoomLaunchPolicy(template, request.anonymous);
-        return this.provisionRoom(cfg, { title: request.name, brief, goal: request.goal },
-          template, () => {}, prepared.launchDefinitions, roomPolicy);
-      }
-      template = snapshotTemplate(definition, cfg.agentTemplates);
+        definitions = prepared.launchDefinitions;
+      } else template = snapshotTemplate(definition, cfg.agentTemplates);
     }
     const roomPolicy = resolveRoomLaunchPolicy(template, request.anonymous);
+    const primary = await reviewPrimaryRoom({
+      review: request.memberReview, actor: request.actor, cfg, template, definitions,
+      target: { operation: 'room.create', name: request.name },
+    });
     return this.provisionRoom(cfg, {
       title: request.name, brief, goal: request.goal,
-    }, template, () => {}, undefined, roomPolicy);
+    }, template, () => {}, definitions, roomPolicy, primary);
   }
 
   async startTask(input: {
+    memberReview?: RoomReviewRequest;
     actor: TaskRoomActor; taskId: string; template?: string; members?: MemberOverrides; anonymous?: boolean; deferLayoutStart?: boolean;
   }): Promise<TaskRecord> {
     const result = await this.ensureTaskWork(input);
+    if (result.status === 'already_active' && supportsMissionAdditions(result.task))
+      await this.layouts().recoverAddition(result.task);
     if (result.status !== 'already_active')
       recordTaskProvisioningOutcome(this.taskProvisioningOutcome(result.task.task_id));
     return result.task;
@@ -492,11 +737,15 @@ export class TaskRoomApplicationService {
     return task;
   }
 
-  getTask(taskId: string): {
+  getTask(taskId: string, options?: { includeRoomState: boolean }): {
     task: TaskRecord; orchestration: RoomOrchestrationRecord | undefined;
   } {
-    const task = this.withLayoutRooms(readTask(taskId));
-    return { task, orchestration: task.room_id ? getRoomRecord(task.room_id) : undefined };
+    const stored = readTask(taskId);
+    const orchestration = stored.room_id ? getRoomRecord(stored.room_id) : undefined;
+    const task = stored.layout ? this.withLayoutRooms(stored)
+      : options?.includeRoomState && orchestration?.task_id === stored.task_id
+        ? { ...stored, room_state: orchestration.state } : stored;
+    return { task, orchestration };
   }
 
   /** Durable provisioning progress only; use active task start/work for a live readiness check. */
@@ -506,11 +755,18 @@ export class TaskRoomApplicationService {
       const failed = task.state === 'failed';
       const ready = ['active', 'review', 'done'].includes(task.state);
       const blocker = task.outcome?.summary ?? task.blocked?.reason;
+      const view = this.layouts().view(task);
+      const members = view?.participants.filter(m => !m.removed) ?? [];
+      const planned = task.execution_plan?.snapshot.members.reduce((n, m) => n + m.count, 0) ?? 0;
       return {
         kind: failed ? 'failed' : ready ? 'ready' : 'in_progress', task, room: undefined,
-        launch: { template: `layout:${task.layout.name}`, anonymous: false,
-          owner_attached: task.layout.name === EMPTY_TASK_LAYOUT && this.layouts().view(task)?.rooms.some(room => room.state === 'active') === true },
-        members: { expected: 0, active: 0, launched: 0 },
+        launch: { template: task.template ? `${task.template.name}@${task.template.version}` : `layout:${task.layout.name}`,
+          anonymous: task.execution_plan?.room_policy?.anonymous ?? view?.anonymous ?? false,
+          owner_attached: view?.owner_attached ?? false },
+        members: { expected: members.length || planned,
+          active: members.filter(m => !m.retired && view?.rooms.some(r => r.state === 'active' &&
+            (!m.room || r.key === m.room) && r.ready.includes(m.participant ?? m.key))).length,
+          launched: members.filter(m => !m.retired && m.cid).length },
         ...(blocker ? { blocker } : {}),
         ...(!ready && !failed && blocker ? { next_action: `Correct the blocker, then run ours-fleet task start ${task.task_id}.` } : {}),
       };
@@ -592,6 +848,7 @@ export class TaskRoomApplicationService {
   }
 
   private deletionActor(actor: TaskRoomActor): TaskDeletionActor {
+    if (actor.kind === 'agent') return actor;
     if (actor.kind === 'local_control') return { kind: 'local_control', surface: actor.surface };
     if (actor.kind === 'authenticated_owner')
       return { kind: 'authenticated_owner', surface: 'messenger', cid: actor.cid };
@@ -654,43 +911,49 @@ export class TaskRoomApplicationService {
     return result;
   }
 
-  /**
-   * Launch the external deletion worker outside the caller's lifecycle and
-   * wait boundedly for physical absence. Timeouts and launch failures report
-   * a pending, recoverable state — never success. A concurrent worker that
-   * already removed the record reads as settled.
-   */
+  private workers() {
+    return { ...taskRoomWorkers(this.configurationPath, this.deps.binPath?.()), ...this.deps.workers };
+  }
+
   async launchTaskDeletionWorker(input: {
-    taskId: string; waitMs?: number;
+    taskId: string; waitMs?: number; recoveryHint?: string;
   }): Promise<{ deleted: boolean; pending: boolean; error?: string }> {
-    const launch = this.deps.launchDeletionWorker
-      ?? ((taskId: string) => launchFleetWorker(
-        ['task', '_settle_delete', taskId], `task-delete-${taskId}`, this.configurationPath, this.deps.binPath?.()));
-    const errorAtBefore = (() => {
-      try { return getDeletingTask(input.taskId).deletion?.error_at; } catch { return undefined; }
-    })();
-    try { await launch(input.taskId); }
-    catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      await recordTaskDeletionError(input.taskId, message,
-        `External delete worker failed to start. Repeat the delete request for ${input.taskId}.`,
-      ).catch(() => {});
-      return { deleted: false, pending: true, error: message };
-    }
-    const now = this.deps.now ?? Date.now;
-    const sleep = this.deps.sleep
-      ?? ((ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); }));
-    const deadline = now() + (input.waitMs ?? 10_000);
-    while (now() < deadline) {
-      if (taskDeletionState(input.taskId) === 'absent') return { deleted: true, pending: false };
-      try {
-        const current = getDeletingTask(input.taskId).deletion;
-        if (current?.error_at !== errorAtBefore && current?.error)
-          return { deleted: false, pending: true, error: current.error };
-      } catch { /* re-checked as absence on the next iteration */ }
-      await sleep(100);
-    }
-    return { deleted: false, pending: true };
+    const { taskId } = input;
+    const {pending,error} = await continueAccepted({
+      waitMs: input.waitMs ?? 10_000, now: this.deps.now, sleep: this.deps.sleep,
+      launch: () => this.workers().settleTaskDeletion(taskId),
+      observe: () => {
+        try {
+          const deletion = getDeletingTask(taskId).deletion;
+          if (!deletion || deletion.status !== 'pending') throw new TaskStateError('No accepted deletion.');
+          return { settled: false, error: deletion.error, error_at: deletion.error_at };
+        } catch (error) {
+          if (taskDeletionState(taskId) === 'absent') return { settled: true };
+          throw error;
+        }
+      },
+      recordFailure: message => recordTaskDeletionError(taskId, message,
+        input.recoveryHint ?? `External delete worker failed to start. Repeat the delete request for ${taskId}.`),
+    });
+    return { deleted: !pending, pending, ...(error ? {error} : {}) };
+  }
+
+  async launchRoomDeletionWorker(roomId: string, recorded: boolean, waitMs = 0, recoveryHint?: string) {
+    // Cowork can know a room that has never had a local record. Only a
+    // previously observed local record can prove completion by disappearing.
+    const {pending,error} = await continueAccepted({
+      waitMs: recorded ? waitMs : 0, now: this.deps.now, sleep: this.deps.sleep,
+      launch: () => this.workers().closeRoom(roomId),
+      observe: () => {
+        if (!recorded) return { settled: false };
+        const room = getRoomRecord(roomId);
+        if (room && !room.close) throw new TaskStateError('No accepted room deletion.');
+        return {settled: !room, error: room?.close?.error, error_at: room?.close?.error_at};
+      },
+      recordFailure: message => !recorded ? Promise.resolve() : recordManagedRoomCloseError(roomId, message,
+        recoveryHint ?? `External delete worker failed to start. Retry room delete ${roomId}.`),
+    });
+    return { deleted: !pending, pending, error };
   }
 
   recordDeletionError(input: {
@@ -699,22 +962,34 @@ export class TaskRoomApplicationService {
     return recordTaskDeletionError(input.taskId, input.error, input.recoveryHint);
   }
 
-  async completeTask(input: {
+  completeTask(input: {actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome}) {
+    return this.finishTask(input);
+  }
+
+  async finishTask(input: {
     actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome;
   }): Promise<TaskSettlementPlan> {
-    const task = readTask(input.taskId);
+    let task = readTask(input.taskId);
+    if (task.state === 'done' && (task.room_id || task.layout))
+      return this.retryArchive(task, input.outcome);
     if (TASK_TERMINAL_STATES.includes(task.state))
-      throw new TaskStateError(`task ${input.taskId} is already in terminal state '${task.state}'`);
-    if (task.state !== 'review')
-      throw new TaskStateError(`cannot transition from '${task.state}' to 'done'`);
-    let roomId: string | undefined;
-    if (task.room_id) {
-      const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
-      const shouldClose = cfg.tasks?.close_room_on_done
-        ?? cfg.rooms?.defaults?.close_when_task_done ?? false;
-      if (shouldClose) roomId = task.room_id;
+      throw new TaskRoomApplicationError(
+        'task_terminal_already', 'task already terminal', { task: input.taskId, state: task.state });
+    if (task.room_id) (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
+    if (task.state === 'active') task = persistReviewTask(task.task_id);
+    return this.acceptTerminal(task.task_id, 'done', task.room_id, input.outcome);
+  }
+
+  private async retryArchive(task: TaskRecord, outcome?: TaskOutcome): Promise<TaskSettlementPlan> {
+    if (outcome && outcome.summary !== task.outcome?.summary)
+      throw new TaskStateError('The completed mission report cannot be changed.');
+    if (task.layout) {
+      const layouts = this.layouts();
+      if (layouts.runExists(task.layout) && !layouts.view(task)?.closed)
+        await layouts.launch(task, 'close');
+      return { task, settlementRequired: false };
     }
-    return this.acceptTerminal(input.taskId, 'done', roomId, input.outcome);
+    return this.acceptTerminal(task.task_id, task.state === 'done' ? 'done' : 'cancelled', task.room_id, task.outcome);
   }
 
   /** Terminal layout tasks archive their rooms and retire only agents their run created. */
@@ -737,6 +1012,7 @@ export class TaskRoomApplicationService {
     actor: TaskRoomActor; taskId: string;
   }): Promise<TaskSettlementPlan> {
     const task = readTask(input.taskId);
+    if (task.state === 'cancelled' && (task.room_id || task.layout)) return this.retryArchive(task);
     if (!TASK_CANCELLABLE_STATES.includes(task.state))
       throw new TaskStateError(`cannot cancel a '${task.state}' task`);
     if (task.room_id)
@@ -746,23 +1022,30 @@ export class TaskRoomApplicationService {
 
   /** Continue accepted operations outside the HTTP connection's lifetime. */
   async launchTaskSettlement(taskId: string): Promise<TaskRecord> {
-    try {
-      await launchFleetWorker(['task', '_settle', taskId], `task-settle-${taskId}`,
-        this.configurationPath, this.deps.binPath?.());
-    } catch (error) {
-      await recordTaskTerminalIntentError(taskId,
-        error instanceof Error ? error.message : String(error),
-        'The settlement worker could not start. Inspect the task before retrying.');
-    }
-    return readTask(taskId);
+    return (await this.continueTaskSettlement(taskId)).task;
+  }
+
+  async continueTaskSettlement(taskId: string, waitMs = 0, recoveryHint?: string) {
+    const {snapshot, pending, error} = await continueAccepted({
+      waitMs, now: this.deps.now, sleep: this.deps.sleep,
+      launch: () => this.workers().settleTask(taskId),
+      observe: () => {
+        const task = readTask(taskId);
+        const intent = task.terminal_intent;
+        if (!intent) throw new TaskStateError('No accepted terminal request.');
+        return {task, settled: intent.status === 'settled', error: intent.error, error_at: intent.error_at};
+      },
+      recordFailure: message => recordTaskTerminalIntentError(taskId, message,
+        recoveryHint ?? 'The settlement worker could not start. Inspect the task before retrying.'),
+    });
+    return {task: snapshot.task, pending, error};
   }
 
   async launchTaskProvisioning(taskId: string): Promise<TaskProvisioningOutcome> {
     const outcome = this.taskProvisioningOutcome(taskId);
     if (outcome.task.layout) return outcome; // layout startup already has its own durable operation/worker
     if (outcome.kind === 'in_progress' && !outcome.next_action) {
-      await launchFleetWorker(['task', '_provision', taskId], `task-provision-${taskId}`,
-        this.configurationPath, this.deps.binPath?.());
+      await this.workers().provisionTask(taskId);
     }
     return outcome;
   }
@@ -867,27 +1150,23 @@ export class TaskRoomApplicationService {
     }
   }
 
-  /**
-   * Attempt registration before the Owner joins. A notification failure must not become a room saga error:
-   * admission continues and unassociated room messages may arrive as ordinary notifications.
-   */
-  private async associateRoomNotifications(room: RoomOrchestrationRecord): Promise<void> {
-    if (!room.task_id || !room.room_identity_cid) return;
-    try { await (this.deps.associateRoomNotifications ?? associateRoomNotifications)(room.task_id, room.room_identity_cid); }
-    catch {
-      console.warn('Mission room notification registration failed; continuing room admission with ordinary notifications');
-    }
-  }
-
-  private async setOwnerRoomCommands(cowork: CoworkAdapter, roomId: string, role: string): Promise<void> {
-    try {
-      await cowork.setRoleCommands(roomId, { role, commands: [...OWNER_ROOM_COMMANDS] });
-    } catch (error) {
-      setSagaError(roomId, error instanceof Error ? error.message : String(error),
-        'Ensure ours-cowork 1.3.0 or newer is running and available, then retry the originating task or room create command.',
-        'waiting_owner_authorization');
-      throw error;
-    }
+  private ensureRoomOwner(
+    cowork: CoworkAdapter, cfg: FleetConfig, room: RoomOrchestrationRecord, roomCid: string,
+    existing?: { role: string; identity_cid: string }, onAuthorizationFailure?: () => void,
+  ) {
+    const { owner } = cfg.rooms!;
+    const taskId = room.task_id;
+    return admitRoomOwner(cowork, {
+      roomId: room.room_id, roomCid, admitted: !!existing,
+      owner: { cid: existing?.identity_cid ?? owner.expected_cid, role: existing?.role ?? owner.role, invite: cfg.ownerInvite },
+      register: taskId ? cid => (this.deps.associateRoomNotifications ?? associateRoomNotifications)(taskId, cid) : undefined,
+      authorizationFailed: error => {
+        onAuthorizationFailure?.();
+        setSagaError(room.room_id, error instanceof Error ? error.message : String(error),
+          'Ensure ours-cowork 1.3.0 or newer is running and available, then retry the originating task or room create command.',
+          'waiting_owner_authorization');
+      },
+    });
   }
 
   private async reconcileProvisioningOwner(cfg: FleetConfig, roomId: string): Promise<void> {
@@ -909,25 +1188,19 @@ export class TaskRoomApplicationService {
       throw new Error(error);
     }
     if (room.owner_seat_cid) {
-      const ownerCid = room.owner_seat_cid.toLowerCase();
+      const ownerCid = canonicalAddress(room.owner_seat_cid);
       const ownerSeat = remote.seats.find(seat =>
-        seat.identity_cid.toLowerCase() === ownerCid && seat.seat_state !== 'removed');
-      if (ownerSeat) await this.setOwnerRoomCommands(cowork, roomId, ownerSeat.role);
+        canonicalAddress(seat.identity_cid) === ownerCid && seat.seat_state !== 'removed');
+      if (ownerSeat) await this.ensureRoomOwner(cowork, cfg, room, remote.identity_cid, ownerSeat);
       if (room.saga.phase === 'attach_owner') advanceSaga(roomId, 'create_members', 3);
       return;
     }
-    const expected = cfg.rooms.owner.expected_cid?.toLowerCase();
+    const expected = cfg.rooms.owner.expected_cid;
     if (!expected)
       throw new ConfigError('rooms.owner.expected_cid is required before continuing Owner-seat provisioning');
     const existing = (await cowork.getSeats(roomId))
-      .find(seat => seat.identity_cid.toLowerCase() === expected && seat.seat_state !== 'removed');
-    if (!existing && !cfg.ownerInvite)
-      throw new ConfigError('rooms.owner: configure public_invite or public_invite_file before continuing task provisioning');
-    await this.setOwnerRoomCommands(cowork, roomId, existing?.role ?? cfg.rooms.owner.role);
-    if (!existing) await this.associateRoomNotifications(room);
-    const acceptedCid = existing?.identity_cid ?? (await cowork.acceptInvite(roomId, cfg.ownerInvite!, {
-      role: cfg.rooms.owner.role, expected_cid: cfg.rooms.owner.expected_cid,
-    })).seat_cid;
+      .find(seat => canonicalAddress(seat.identity_cid) === expected && seat.seat_state !== 'removed');
+    const acceptedCid = await this.ensureRoomOwner(cowork, cfg, room, remote.identity_cid, existing);
     setOwnerSeat(roomId, acceptedCid, cfg.ownerInviteFingerprint ?? '');
     advanceSaga(roomId, 'create_members', 3);
   }
@@ -968,7 +1241,6 @@ export class TaskRoomApplicationService {
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     if (!cfg.rooms) throw new ConfigError('rooms: configuration is required before creating or querying rooms');
     const cowork = this.deps.cowork ? this.deps.cowork(cfg) : createCoworkAdapter({ configPath: cfg.rooms.cowork?.config });
-    await deleteLegacyClosedRooms({ cowork });
     const local = new Map(listRoomRecords().map(room => [room.room_id, room]));
     return (await cowork.listRooms()).filter(room => room.state === 'active' || room.state === 'provisioning')
       .filter(room => { const tracked = local.get(room.room_id);
@@ -977,29 +1249,27 @@ export class TaskRoomApplicationService {
       .map(room => ({ ...room, orchestration: local.get(room.room_id) ?? null }));
   }
 
-  async getRoomDetail(id: string) {
+  private async readRoom(id: string) {
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     const orchestration = getRoomRecord(id);
-    if (orchestration?.state === 'closing' || orchestration?.state === 'closed')
-      throw new TaskRoomApplicationError('room_not_found', 'room not found', { room: id });
+    const archived = orchestration?.state === 'closed' && !!orchestration.task_id;
+    const missing = () => new TaskRoomApplicationError('room_not_found', 'room not found', { room: id });
+    if (orchestration?.state === 'closing' || (orchestration?.state === 'closed' && !archived))
+      throw missing();
     if (!cfg.rooms) throw new ConfigError('rooms: configuration is required before creating or querying rooms');
     const adapter = this.deps.cowork ? this.deps.cowork(cfg) : createCoworkAdapter({ configPath: cfg.rooms.cowork?.config });
     const room = await adapter.getRoom(id);
-    if (!room || room.state === 'closing' || room.state === 'closed')
-      throw new TaskRoomApplicationError('room_not_found', 'room not found', { room: id });
+    if (!room || room.state === 'closing' || (room.state === 'closed') !== archived) throw missing();
+    return { room, orchestration, adapter };
+  }
+
+  async getRoomDetail(id: string) {
+    const { room, orchestration } = await this.readRoom(id);
     return { room, orchestration };
   }
 
   async getRoomMembers(id: string) {
-    const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
-    const orchestration = getRoomRecord(id);
-    if (orchestration?.state === 'closing' || orchestration?.state === 'closed')
-      throw new TaskRoomApplicationError('room_not_found', 'room not found', { room: id });
-    if (!cfg.rooms) throw new ConfigError('rooms: configuration is required before creating or querying rooms');
-    const adapter = this.deps.cowork ? this.deps.cowork(cfg) : createCoworkAdapter({ configPath: cfg.rooms.cowork?.config });
-    const room = await adapter.getRoom(id);
-    if (!room || room.state === 'closing' || room.state === 'closed')
-      throw new TaskRoomApplicationError('room_not_found', 'room not found', { room: id });
+    const { room, orchestration, adapter } = await this.readRoom(id);
     return { room, orchestration, members: await adapter.getSeats(id) };
   }
 
@@ -1031,17 +1301,6 @@ export class TaskRoomApplicationService {
     return recordManagedRoomCloseError(input.roomId, input.error, input.recoveryHint);
   }
 
-  async finishTask(input: {
-    actor: TaskRoomActor; taskId: string; outcome?: TaskOutcome;
-  }): Promise<TaskSettlementPlan> {
-    let task = readTask(input.taskId);
-    if (TASK_TERMINAL_STATES.includes(task.state)) throw new TaskRoomApplicationError(
-      'task_terminal_already', 'task already terminal', { task: input.taskId, state: task.state });
-    if (task.state === 'active') task = persistReviewTask(task.task_id);
-    if (task.room_id) (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
-    return this.acceptTerminal(task.task_id, 'done', task.room_id, input.outcome);
-  }
-
   /** Point-in-time health, separate from durable provisioning and lifecycle. */
   async observeTaskReadiness(taskId: string): Promise<{ state: 'ready' } | TaskReadinessIssue> {
     const task = readTask(taskId);
@@ -1055,6 +1314,12 @@ export class TaskRoomApplicationService {
   private async observeLiveReadiness(
     task: TaskRecord, room: RoomOrchestrationRecord | undefined, cfg: FleetConfig,
   ): Promise<TaskReadinessIssue | undefined> {
+    if (task.layout) {
+      const issue = await this.layouts().readiness(task);
+      if (JSON.stringify(readTask(task.task_id)) !== JSON.stringify(task))
+        return { state: 'unknown', reason: 'records_changed' };
+      return issue;
+    }
     const cowork = this.deps.cowork ? this.deps.cowork(cfg, { timeoutMs: 2_000 })
       : createCoworkAdapter({ configPath: cfg.rooms?.cowork?.config, timeoutMs: 2_000 });
     const issue = await taskLiveReadiness(task, room, cowork, this.deps.liveReadiness);
@@ -1069,16 +1334,35 @@ export class TaskRoomApplicationService {
   ): Promise<void> {
     const issue = await this.observeLiveReadiness(task, room, cfg);
     if (issue) throw new TaskRoomApplicationError('task_not_ready',
-      `Task readiness is ${issue.state}: ${issue.reason}. Ask Fleet Coordinator to inspect the room and member status and choose supported recovery; do not blindly relaunch or reuse invites.`,
+      `Task readiness is ${issue.state}: ${issue.reason}. Ask ${ownAgentName()} to inspect the room and member status and choose supported recovery; do not blindly relaunch or reuse invites.`,
       { task: task.task_id, room: task.room_id ?? 'missing', readiness: issue.state,
         reason: issue.reason, ...(issue.member ? { member: issue.member } : {}) });
   }
 
   async ensureTaskWork(input: {
+    memberReview?: RoomReviewRequest;
     actor: TaskRoomActor; taskId: string; template?: string; members?: MemberOverrides; anonymous?: boolean; deferLayoutStart?: boolean;
   }): Promise<{ task: TaskRecord; status: 'ready' | 'already_active' | 'in_progress' }> {
+    requireManualLaunch();
     const cfg = (this.deps.loadConfiguration ?? loadConfig)(this.configurationPath);
     let task = readTask(input.taskId);
+    const manual = !!task.assistant_intent && input.actor.kind !== 'internal_worker' && task.state === 'backlog' && !task.layout;
+    if (task.assistant_intent && !task.layout && !manual) throw new FleetError('conflict', 'This mission requires an approved team.');
+    if (templateMission(task)) {
+      const plan = task.execution_plan!;
+      const { snapshot } = plan;
+      const roomPolicy = storedRoomLaunchPolicy(plan.room_policy);
+      if ((input.template && ![snapshot.name, snapshot.name + '@' + snapshot.version].includes(input.template)) ||
+          (input.members && hashMemberOverrides(input.members) !== plan.overrides_hash) ||
+          (input.anonymous !== undefined && input.anonymous !== roomPolicy.anonymous))
+        throw new TaskRoomApplicationError('template_mismatch', 'The requested plan differs from this mission.', { task: task.task_id });
+      if (['active', 'review'].includes(task.state)) return { task, status: 'already_active' };
+      const primary = await reviewPrimaryRoom({
+        mission: true, review: input.memberReview, actor: input.actor, cfg, template: snapshot,
+        target: taskReviewTarget(task),
+      });
+      return this.ensureLayoutWork(task, input.deferLayoutStart, primary);
+    }
     if (task.layout) {
       if (input.template || input.members || input.anonymous !== undefined)
         throw new FleetError('invalid_request', 'a layout task cannot take a room template or member overrides');
@@ -1180,6 +1464,18 @@ export class TaskRoomApplicationService {
       throw new TaskRoomApplicationError('template_mismatch', 'template mismatch', {
         requested: `${snapshot.name}@${snapshot.version}`, room: task.room_id,
         provisioned: `${room.template_snapshot.name}@${room.template_snapshot.version}` });
+    // Already supervised members have their own launch proof. Let retention
+    // verify it; that path is never a grant to launch a replacement.
+    const retainOnly = Boolean(room && room.member_seats.length > 0 &&
+      room.member_seats.length === snapshot.members.reduce((n, m) => n + m.count, 0) &&
+      room.member_seats.every(s => s.seat_state === 'active' || s.launch?.state === 'launched'));
+    const layout = preparedPlan && !task.room_id && !task.execution_plan && task.state === 'backlog'
+      ? templateLayout({ snapshot, room_policy: roomPolicy }) : undefined;
+    const primary = retainOnly ? undefined : await reviewPrimaryRoom({
+      mission: !!layout,
+      review: input.memberReview, actor: input.actor, cfg, template:snapshot, definitions:launchDefinitions,
+      target: taskReviewTarget(task,room),
+    });
     if (preparedPlan && !task.room_id) {
       const unlock = acquireLaunchSnapshotLock();
       let sealed: TemplateSnapshot | undefined;
@@ -1188,7 +1484,7 @@ export class TaskRoomApplicationService {
         task = updateTaskExecutionPlan(task.task_id, { schema_version: 1, snapshot: sealed,
           room_policy: roomPolicy,
           overrides: preparedPlan.overrides, overrides_hash: preparedPlan.overridesHash,
-          plan_hash: preparedPlan.planHash });
+          plan_hash: preparedPlan.planHash }, manual, layout);
         snapshot = sealed;
       } catch (error) {
         unlock();
@@ -1196,6 +1492,7 @@ export class TaskRoomApplicationService {
         throw error;
       }
       unlock();
+      if (task.layout) return this.ensureLayoutWork(task, input.deferLayoutStart, primary);
     } else if (!task.room_id && task.execution_plan && input.anonymous !== undefined) {
       task = updateTaskExecutionPlan(task.task_id, { ...task.execution_plan, room_policy: roomPolicy });
     } else if (!task.template || task.template.name !== snapshot.name || task.template.content_hash !== snapshot.content_hash)
@@ -1207,7 +1504,7 @@ export class TaskRoomApplicationService {
       try {
         await this.provisionRoom(cfg, task, snapshot, created => {
           task = updateTaskRoom(task.task_id, created.room_id, created.room_identity_cid!);
-        }, launchDefinitions, roomPolicy);
+        }, launchDefinitions, roomPolicy, primary);
         task = readTask(task.task_id);
       } catch (error) {
         if (error instanceof CoworkUnavailableError)
@@ -1238,6 +1535,7 @@ export class TaskRoomApplicationService {
           throw new ConfigError('rooms: configuration is required before creating or querying rooms');
         const cowork = this.deps.cowork ? this.deps.cowork(cfg) : createCoworkAdapter({ configPath: cfg.rooms.cowork?.config });
         await (this.deps.provisionMembers ?? provisionMembers)({ configPath: this.configurationPath, cfg, cowork, roomId: room.room_id,
+          primaryLaunch: primary?.bind(room), retainOnly,
           taskId: task.task_id, template: snapshot, binPath: (this.deps.binPath ?? getBinPath)(),
           brief: task.brief, goal: task.title });
         task = readTask(task.task_id);
@@ -1288,12 +1586,11 @@ export class TaskRoomApplicationService {
     onCreated: (room: RoomOrchestrationRecord) => void,
     launchDefinitions?: Record<string, import('../config.js').AgentTemplateDefinition>,
     policy: RoomLaunchPolicy = resolveRoomLaunchPolicy(template, undefined),
+    primary?: PrimaryRoomReview,
   ): Promise<RoomOrchestrationRecord> {
     const rooms = cfg.rooms;
     if (!rooms) throw new ConfigError('rooms: configuration is required');
     const attachOwner = rooms.defaults?.attach_owner !== false;
-    if (attachOwner && !cfg.ownerInvite)
-      throw new ConfigError('rooms.owner: public_invite or public_invite_file is required when attach_owner is enabled');
     const cowork = this.deps.cowork ? this.deps.cowork(cfg) : (() => {
       if (!cfg.rooms)
         throw new ConfigError('rooms: configuration is required before creating or querying rooms');
@@ -1343,6 +1640,7 @@ export class TaskRoomApplicationService {
         if (attachOwner) requiredRoles.set(rooms.owner.role, 1);
         for (const member of launchTemplate?.members ?? [])
           requiredRoles.set(member.role, (requiredRoles.get(member.role) ?? 0) + member.count);
+        primary?.guard();
         const created = await cowork.createRoom({
           room_name: roomName, goal: task.goal?.trim() || task.title,
           briefing: task.brief?.trim() || launchTemplate?.contract?.trim() || task.goal?.trim() || task.title,
@@ -1369,16 +1667,16 @@ export class TaskRoomApplicationService {
     }
     unlockSnapshot?.();
     if (reusedRoom) return room;
+    if (task.task_id) primary?.checkTask(room);
     if (attachOwner) {
       room = advanceSaga(room.room_id, 'attach_owner', 2);
-      await this.setOwnerRoomCommands(cowork, room.room_id, rooms.owner.role);
-      await this.associateRoomNotifications(room);
+      let authorizationFailed = false;
       try {
-        const accepted = await cowork.acceptInvite(room.room_id, cfg.ownerInvite!, {
-          role: rooms.owner.role, expected_cid: rooms.owner.expected_cid,
-        });
-        room = setOwnerSeat(room.room_id, accepted.seat_cid, cfg.ownerInviteFingerprint ?? '');
+        const acceptedCid = await this.ensureRoomOwner(cowork, cfg, room, room.room_identity_cid!, undefined,
+          () => { authorizationFailed = true; });
+        room = setOwnerSeat(room.room_id, acceptedCid, cfg.ownerInviteFingerprint ?? '');
       } catch (error) {
+        if (authorizationFailed) throw error;
         const mismatch = error instanceof CoworkProtocolError && /CID|expected/i.test(error.message);
         setSagaError(room.room_id, error instanceof Error ? error.message : String(error),
           mismatch ? 'Verify rooms.owner.expected_cid and rotate the configured invite if necessary.'
@@ -1395,6 +1693,7 @@ export class TaskRoomApplicationService {
       room = await (this.deps.provisionMembers ?? provisionMembers)({
         configPath: this.configurationPath, cfg, cowork, roomId: room.room_id, taskId: task.task_id, template: launchTemplate,
         binPath: (this.deps.binPath ?? getBinPath)(), brief: task.brief,
+        primaryLaunch: primary?.bind(room),
         goal: task.task_id ? task.title : task.goal,
       });
     } catch (error) {
@@ -1410,7 +1709,7 @@ export class TaskRoomApplicationService {
       for (;;) {
         const seats = await cowork.getSeats(room.room_id);
         if (room.owner_seat_cid && seats.some(seat =>
-          seat.identity_cid.toLowerCase() === room.owner_seat_cid!.toLowerCase()
+          canonicalAddress(seat.identity_cid) === canonicalAddress(room.owner_seat_cid!)
             && seat.seat_state === 'active')) {
           room = activateRoom(room.room_id);
           break;

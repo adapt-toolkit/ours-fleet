@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -9,7 +10,7 @@ import { listFeed, markFeedItemSeen } from '../src/statuses/status-feed.js';
 import { publishStatus, recordAnswer, statusesDir, StatusError } from '../src/statuses/status-store.js';
 const recordAnswerFor = (id: string) => recordAnswer(id, { expectedRevision: 1, submissionId: 'sub-0001', text: 'yes' });
 
-const DEV = 'D'.repeat(64), HELPER = 'E'.repeat(64);
+const DEV = agentId('dev') + '@' + 'd'.repeat(64), HELPER = agentId('helper') + '@' + 'e'.repeat(64);
 let previous: string | undefined;
 beforeEach(() => {
   previous = process.env.OURS_FLEET_HOME;
@@ -70,7 +71,7 @@ it('a new review revision raises the status revision and makes it unseen again; 
   const revised = listFeed({ kind: 'mission', taskId: task.task_id }).items.find(item => item.kind === 'review')!;
   expect(revised).toMatchObject({ status_id: `review:${task.task_id}`, revision: 2, seen: false, title: 'Revised', author: { role: 'dev-1' } });
   clearTaskReview(task.task_id, { expectedRevision: 2, author: operator });
-  expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.find(item => item.kind === 'review')).toMatchObject({ state: 'cleared', revision: 3 });
+  expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.find(item => item.kind === 'review')).toMatchObject({ state: 'cleared', revision: 3, seen: true });
 });
 
 it('refuses unknown or malformed projected identities and impossible revisions', () => {

@@ -36,6 +36,7 @@ export interface ProducerConfig {
   token: string;
   /** Daemon API credential that authenticates this client to the server gateway. */
   gatewayCredential?: string;
+  expectedInstanceId?: string;
 }
 type ProfileLocation = { serverUrl: string; expectedInstanceId: string; credentialPath: string };
 function defaultProfile(): ProfileLocation | undefined {
@@ -73,7 +74,7 @@ export function producerConfig(env: NodeJS.ProcessEnv = process.env, profile: ()
     if (server.protocol !== 'https:' && !(server.protocol === 'http:' && loopback(server))) throw new Error();
     reason = 'the client credential is unreadable';
     const gatewayCredential = readPrivateFile(selected.credentialPath, 4096).toString('utf8').trim();
-    return { origin: selected.serverUrl.replace(/\/$/, '') + '/notifications', token: bound.token, gatewayCredential };
+    return { origin: selected.serverUrl.replace(/\/$/, '') + '/notifications', token: bound.token, gatewayCredential, expectedInstanceId: selected.expectedInstanceId };
   } catch {
     warn(`Notifications are not produced: ${file} is unusable (${reason}). Re-run the installer to repair it.`);
     return;
@@ -93,7 +94,8 @@ export class NotificationOutbox {
   private timer: ReturnType<typeof setInterval>;
   constructor(private readonly file: string, private readonly config: ProducerConfig,
     private readonly project: (value: unknown, id: string) => Promise<NotificationInput>,
-    private readonly warn: (message: string) => void = () => {}) {
+    private readonly warn: (message: string) => void = () => {},
+    private readonly canDeliver: () => boolean = () => true) {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { entries: [] };
     // Only the current state shape is read; anything else is refused and left unchanged on disk.
@@ -148,6 +150,11 @@ export class NotificationOutbox {
       try {
         const value = entry.payload ?? await this.project(entry.value, entry.id);
         if (!isNotificationInput(value)) continue;
+        // Repeat the privacy check even for frozen, already-attempted payloads.
+        if (!this.canDeliver()) {
+          this.persist(this.entries.filter(e => !same(entry.id)(e)));
+          continue;
+        }
         attempts++;
         // Freeze the canonical projection before any network attempt. A crash
         // after service acceptance must replay the identical dedupe payload.

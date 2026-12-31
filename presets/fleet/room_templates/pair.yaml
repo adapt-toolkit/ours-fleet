@@ -5,9 +5,12 @@ contract: |
   Developer owns implementation and verification evidence.
   Critic independently challenges assumptions and withholds sign-off on material failures.
   Both keep routine state, findings, verdicts, completion, handoffs, and ordinary errors in this room.
-  Direct Fleet Coordinator contact is reserved for a confirmed blocker or infrastructure or orchestration
-  problem that prevents safe progress or room communication and requires Fleet-level action.
+  Direct contact with the Owner's personal agent is reserved for a confirmed blocker or infrastructure or orchestration
+  problem that prevents safe progress or room communication and requires Fleet-level action, or for a
+  question, decision or secret that only the Owner can answer.
   Completion requires Developer evidence and Critic sign-off.
+  Mission Progress is only for milestones from the agents' side, never the Owner's commands, corrections or
+  clarifications. Each entry is shown to the Owner as a status, so no separate status or message may repeat it.
 members:
   - { slot: developer, role: Developer, count: 1, agent_template: Developer }
   - { slot: critic, role: Critic, count: 1, agent_template: Critic }

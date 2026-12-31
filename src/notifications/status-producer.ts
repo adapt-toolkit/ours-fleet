@@ -1,7 +1,9 @@
+import { matchesCard, notificationBinding } from '../assistant-chat/notification-binding.js';
+import { recipient } from './personal-recipient.js';
 import { observeFleetResources } from '../application/resource-observer.js';
 import { statusKind } from '../statuses/status-kinds.js';
 import {
-  acknowledgeStatusNotification, pendingStatusNotifications, resolveSeenNotifications, statusesDir,
+  bindPersonalEvent, acknowledgeResolves, acknowledgeStatusNotification, pendingStatusNotifications, resolveSeenNotifications, statusesDir,
   type StatusNotificationEvent, type StatusRecord,
 } from '../statuses/status-store.js';
 import type { ProducerConfig } from './outbox.js';
@@ -19,6 +21,8 @@ const clip = (text: string, max: number) => {
 /** Push text from the kind's template: the agent's name and the status title; the body's first line as a preview. */
 export function statusPush(status: StatusRecord): { title: string; body: string } {
   const agent = status.author.display_name ?? status.author.role;
+  if(status.kind==='permission' && notificationBinding(status.author.role,true)?.cid===status.author.identity_cid)
+    return {title:agent,body:'Permission requested'};
   const template = statusKind(status.kind)?.push ?? '<Agent>: <title>';
   const title = clip(template.replace('<Agent>', agent).replace('<title>', status.title).replace('<Mission>', status.task_id ?? ''), PUSH_TITLE_MAX);
   const line = status.body.split('\n').map(text => text.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, '').trim()).find(Boolean);
@@ -29,8 +33,8 @@ export function statusPush(status: StatusRecord): { title: string; body: string 
 export function statusRequest(status: StatusRecord, event: StatusNotificationEvent): { path: string; body: Record<string, unknown> } {
   if (event.op === 'resolve') return { path: '/api/v1/resolve', body: { eventId: event.eventId } };
   return { path: '/api/v1/send', body: {
-    eventId: event.eventId, ...statusPush(status),
-    target: { kind: 'status', authorCid: status.author.identity_cid, statusId: status.status_id },
+    eventId: event.eventId, ...(status.personal?.push ?? statusPush(status)),
+    target: { kind: 'status', author: status.author.identity_cid, statusId: status.status_id },
     ...(status.task_id ? { taskId: status.task_id } : {}), delivery: event.delivery,
   } };
 }
@@ -46,6 +50,7 @@ export class StatusNotificationProducer {
   private dirty = false;
   private running?: Promise<void>;
   private stopped = false;
+  private firstPass = true;
   /** The last status a pass attempted; the next pass starts after it, so rejected events never starve later statuses. */
   private cursor?: { created_at: string; status_id: string };
   private readonly shutdown = new AbortController();
@@ -78,32 +83,75 @@ export class StatusNotificationProducer {
     this.timer = setTimeout(() => { this.timer = undefined; void this.drain(); }, delay);
     this.timer.unref();
   }
+  private async post(path: string, body: Record<string, unknown>) {
+    const response = await this.request(this.config.origin + path, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(10_000)]),
+      headers: { ...(this.config.gatewayCredential
+        ? { 'X-Ours-Api-Token': this.config.gatewayCredential, 'X-Ours-Notifications-Producer': this.config.token }
+        : { Authorization: `Bearer ${this.config.token}` }), 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const text = await response.text().catch(() => '');
+    return { response, text };
+  }
+
   private async drainOnce(): Promise<void> {
-    const all = pendingStatusNotifications();
+    const key=recipient(this.config);
+    const all = pendingStatusNotifications().filter(row=>{
+      const p=row.personal;
+      if(!p)return true;
+      if(!matchesCard(row))return false;
+      if(p.blocked)return this.firstPass && bindPersonalEvent(row,key,null);
+      return p.recipient?p.recipient===key:bindPersonalEvent(row,key);
+    });
+    this.firstPass=false;
     // Pending statuses come oldest first; continue after the last attempted one, wrapping around.
     const cursor = this.cursor, after = (status: StatusRecord) => !!cursor
       && (status.created_at.localeCompare(cursor.created_at) || status.status_id.localeCompare(cursor.status_id)) > 0;
     const start = cursor ? Math.max(0, all.findIndex(after)) : 0;
     const pending = [...all.slice(start), ...all.slice(0, start)].slice(0, 64);
     let retained = false;
+    // Only independent resolves for previously admitted sends. Preserve the
+    // original ordered path for any row with a send or multiple events.
+    const batch = pending.filter(row => row.notification_events?.length === 1
+      && row.notification_events[0]!.op === 'resolve');
+    const eventIds = batch.map(row => row.notification_events![0]!.eventId);
+    const handled = new Set<StatusRecord>();
+    if (batch.length > 1 && Buffer.byteLength(JSON.stringify({ eventIds })) <= 16384) {
+      try {
+        const { response, text } = await this.post('/api/v1/resolve', { eventIds });
+        if (response.ok && JSON.parse(text).processed === batch.length) {
+          acknowledgeResolves(batch);
+          for (const row of batch) handled.add(row);
+        } else if (response.status !== 400 && response.status !== 404) {
+          throw new Error('unconfirmed resolve batch');
+        }
+        // Older services reject the batch field. Fall through to the single-event API.
+      } catch {
+        this.warn('Status notification batch pending; committed events retained');
+        retained = true;
+        for (const row of batch) handled.add(row);
+      }
+    }
     for (const status of pending) {
       if (this.stopped) return;
       this.cursor = { created_at: status.created_at, status_id: status.status_id };
+      if (handled.has(status)) continue;
+
       for (const event of status.notification_events!) {
         if (this.stopped) return;
+        if(status.personal && !matchesCard(status))break;
         const { path, body } = statusRequest(status, event);
         try {
-          const response = await this.request(this.config.origin + path, {
-            method: 'POST', redirect: 'error', signal: AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(10_000)]),
-            headers: { ...(this.config.gatewayCredential
-              ? { 'X-Ours-Api-Token': this.config.gatewayCredential, 'X-Ours-Notifications-Producer': this.config.token }
-              : { Authorization: `Bearer ${this.config.token}` }), 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-          });
-          const text = await response.text().catch(() => '');
+          const { response, text } = await this.post(path, body);
           // A resolve for an event the service never admitted (dropped or deleted) has nothing left to end.
           const nothingToResolve = event.op === 'resolve' && response.status === 404 && /event not found/.test(text);
           if (!response.ok && !nothingToResolve) {
+            if(status.personal && (response.status===409 || response.status===400)){
+              bindPersonalEvent(status,key,response.status);
+              this.warn('Personal status rejected by notification service. Event held for repair.');
+              break;
+            }
             this.warn(response.status === 400 || (response.status === 404 && event.op === 'resolve')
               ? 'Notification service does not support status events yet; committed status events retained'
               : `Status notification delivery pending (HTTP ${response.status}); committed event retained`);

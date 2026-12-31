@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import {
   closeStatus, findStatus, markStatusSeen, pendingStatusNotifications, publishStatus, recordAnswer,
 } from '../src/statuses/status-store.js';
 
-const CID = 'A'.repeat(64);
+const CID = agentId('cid') + '@' + 'a'.repeat(64);
 const agent = { identityCid: CID, role: 'dev-1', displayName: 'Researcher', taskId: 'task_T' };
 const question = (title = 'Deploy now?') => ({ kind: 'question', title, body: '## Context\n\nStaging is green.', interaction: { mode: 'text' } });
 const events = (id: string) => findStatus(id)!.notification_events ?? [];
@@ -54,7 +55,7 @@ describe('committed status notification events', () => {
     expect(statusPush(q)).toEqual({ title: 'Researcher asks: Deploy now?', body: 'Context' });
     expect(statusRequest(q, q.notification_events![0]!)).toEqual({ path: '/api/v1/send', body: {
       eventId: `status:${q.status_id}:1`, title: 'Researcher asks: Deploy now?', body: 'Context',
-      target: { kind: 'status', authorCid: CID, statusId: q.status_id }, taskId: 'task_T', delivery: 'until-resolved' } });
+      target: { kind: 'status', author: CID, statusId: q.status_id }, taskId: 'task_T', delivery: 'until-resolved' } });
     const alert = publishStatus({ identityCid: CID, role: 'helper' }, { kind: 'alert', title: 'Blocked', body: '' }).status;
     expect(statusPush(alert)).toEqual({ title: 'helper needs attention: Blocked', body: 'Open the feed' });
     expect(statusRequest(alert, alert.notification_events![0]!).body).not.toHaveProperty('taskId');
@@ -133,7 +134,10 @@ describe('StatusNotificationProducer', () => {
   });
 
   it('events the service keeps rejecting never starve later statuses: each bounded pass continues after the last one', async () => {
-    const rejected = Array.from({ length: 64 }, (_, i) => publishStatus(agent, { kind: 'update', title: `Old ${i}`, body: '' }).status);
+    // Equal timestamps are ordered by random status ID. Give the burst a fixed order
+    // so the healthy event actually falls beyond the first 64-event pass.
+    const start = Date.now() - 1000;
+    const rejected = Array.from({ length: 64 }, (_, i) => publishStatus(agent, { kind: 'update', title: `Old ${i}`, body: '' }, new Date(start + i)).status);
     const healthy = publishStatus(agent, { kind: 'update', title: 'New', body: '' }).status;
     const blocked = new Set(rejected.map(s => `status:${s.status_id}:1`));
     const fake = service({ rejectEvent: id => blocked.has(id) });
@@ -163,4 +167,31 @@ describe('StatusNotificationProducer', () => {
       expect(pendingStatusNotifications()).toEqual([]);
     } finally { await producer.close(); }
   });
+});
+
+it.each(['accepted', 'legacy', 'unconfirmed'])('batches only resolves after successful sends (%s)', async mode => {
+  const fake = service();
+  const updates = Array.from({ length: 8 }, (_, i) =>
+    publishStatus(agent, { kind: 'update', title: 'Update ' + i, body: '' }).status);
+  const batches: string[][] = [];
+  const producer = new StatusNotificationProducer(config, () => {}, async (url, init) => {
+    const { eventIds } = JSON.parse(String(init?.body));
+    if (!eventIds) return fake.request(url, init);
+    batches.push(eventIds);
+    if (mode === 'legacy') return new Response('unexpected field', { status: 400 });
+    return new Response(JSON.stringify({ processed: mode === 'accepted' ? eventIds.length : 0 }));
+  }, false);
+  try {
+    await settle(producer);
+    for (const update of updates) markStatusSeen(update.status_id, 1);
+    const fresh = publishStatus(agent, { kind: 'update', title: 'Just published', body: '' }).status;
+    markStatusSeen(fresh.status_id, 1);
+    await producer.drain();
+    expect(batches).toHaveLength(1);
+    expect(batches[0]!.sort()).toEqual(updates.map(s => 'status:' + s.status_id + ':1').sort());
+    expect(fake.requests.filter(r => r.body.eventId === 'status:' + fresh.status_id + ':1').map(r => r.path))
+      .toEqual(['/api/v1/send', '/api/v1/resolve']);
+    expect(pendingStatusNotifications()).toHaveLength(mode === 'unconfirmed' ? updates.length : 0);
+    expect(fake.requests.filter(r => r.path.endsWith('/resolve'))).toHaveLength(mode === 'legacy' ? 9 : 1);
+  } finally { await producer.close(); }
 });

@@ -1,4 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+vi.mock('../src/application/team-account.js',async importOriginal=>({
+  ...await importOriginal<typeof import('../src/application/team-account.js')>(),
+  activeTeamAccount:async()=>({email:'test@example.invalid'}),
+}));
+import { PassThrough, Writable } from 'node:stream';
+import { agentName } from '../src/application/agent-name.js';
+import * as caller from '../src/fleet-command-audit.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync,
   rmSync, symlinkSync, writeFileSync,
@@ -11,7 +18,7 @@ import {
   askInitQuestions, decodeKey, executeInitAnswers, executeInitWizard, formatSetupSummary, generateSetup,
   isInteractiveTerminal, preflightInitPaths, publishSetup, purposeBrainYaml,
   readInitSettings, TerminalPrompter, updateMultiSelect,
-  type Choice, type InitAnswers, type InitPrompter, type PurposeChoice,
+  NAME_SUGGESTIONS, type Choice, type InitAnswers, type InitPrompter, type PurposeChoice,
   type Subscription, type WorkKind,
 } from '../src/init-wizard.js';
 import { validatePackagedModelCatalog } from '../src/application/model-catalog.js';
@@ -28,7 +35,13 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 class ScriptedPrompter implements InitPrompter {
   calls: Array<{ kind: string; message: string; labels?: string[]; detail?: string }> = [];
-  constructor(private readonly script: unknown[]) {}
+  /** The name question is answered apart from the script: `naming` is a suggestion, or a typed name after 'Another name…'. */
+  constructor(private readonly script: unknown[], private readonly naming: { pick?: string; type?: string } = { pick: 'Max' }) {}
+  names: { labels?: string[]; typed?: boolean }[] = [];
+  async text(_message: string, check: (value: string) => string): Promise<string | undefined> {
+    this.names.push({ typed: true });
+    return this.naming.type === undefined ? undefined : check(this.naming.type);
+  }
   note(message: string): void { this.calls.push({ kind: 'note', message }); }
   async confirm(message: string, detail: string): Promise<boolean | undefined> {
     this.calls.push({ kind: 'confirm', message, detail });
@@ -40,6 +53,10 @@ class ScriptedPrompter implements InitPrompter {
     return indexes?.map(index => choices[index].value);
   }
   async select<T>(message: string, choices: Choice<T>[]): Promise<T | undefined> {
+    if (message === 'What would you like to call your personal agent?') {
+      this.names.push({ labels: choices.map(choice => choice.label) });
+      return choices.find(choice => choice.label === this.naming.pick)?.value;
+    }
     this.calls.push({ kind: 'select', message, labels: choices.map(choice => choice.label) });
     const index = this.script.shift() as number | undefined;
     return index === undefined ? undefined : choices[index].value;
@@ -54,7 +71,7 @@ function model(harness: PurposeChoice['harness'], name: string, effort: string |
 
 /** The Brain a prepared agent of each kind of work references, and that Brain's file. */
 const BRAIN_HOLDER: Record<WorkKind, string> = {
-  development: 'agent_templates/Developer.yaml', review: 'agent_templates/Critic.yaml', coordination: 'agents/FleetCoordinator.yaml',
+  development: 'agent_templates/Developer.yaml', review: 'agent_templates/Critic.yaml', coordination: 'agents/Assistant.yaml',
 };
 const brainRef = (generated: ReturnType<typeof generateSetup>, work: WorkKind): string =>
   generated.files.get(BRAIN_HOLDER[work])!.match(/^brain: \{ ref: (\S+) \}$/m)![1];
@@ -68,6 +85,7 @@ function answers(
   const selected = (): PurposeChoice => subscriptions[0] === 'codex'
     ? model('codex', 'gpt-5.6-sol', effort) : model('claude-code', 'claude-opus-5', effort);
   return {
+    assistantName: 'Max',
     subscriptions,
     assignmentStrategy: 'one-model',
     models: { development: selected(), review: selected(), coordination: selected() },
@@ -120,7 +138,7 @@ describe('interactive questionnaire', () => {
     const path = join(root, 'legacy.json');
     const entry = (harness: string, name: string, efforts: string[]) => ({ harness, session: 'acp', model: name, efforts });
     writeFileSync(path, JSON.stringify({
-      subscriptions: ['codex', 'claude'], assignmentStrategy: 'per-job', reasoning,
+      assistantName: 'Max', subscriptions: ['codex', 'claude'], assignmentStrategy: 'per-job', reasoning,
       models: {
         development: entry('codex', 'gpt-5.6-sol', ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']),
         review: entry('claude-code', 'claude-opus-5', ['low', 'medium', 'high', 'xhigh', 'max']),
@@ -129,7 +147,7 @@ describe('interactive questionnaire', () => {
     }));
     const converted = readInitSettings(path);
     expect(converted).toEqual({
-      subscriptions: ['codex', 'claude'], assignmentStrategy: 'per-job',
+      assistantName: 'Max', subscriptions: ['codex', 'claude'], assignmentStrategy: 'per-job',
       models: {
         development: model('codex', 'gpt-5.6-sol', effort),
         review: model('claude-code', 'claude-opus-5', effort),
@@ -145,7 +163,7 @@ describe('interactive questionnaire', () => {
     const path = join(root, 'legacy.json');
     const legacyModel = { harness: 'codex', session: 'acp', model: 'gpt-5.6-sol', efforts: ['low', 'medium', 'high'] };
     const legacy = {
-      subscriptions: ['codex'], assignmentStrategy: 'one-model', reasoning: 'balanced',
+      assistantName: 'Max', subscriptions: ['codex'], assignmentStrategy: 'one-model', reasoning: 'balanced',
       models: { development: legacyModel, review: legacyModel, coordination: legacyModel },
     };
     writeFileSync(path, JSON.stringify({ ...legacy, reasoning: 'invented' }));
@@ -188,9 +206,9 @@ describe('interactive questionnaire', () => {
   });
 
   it.each([
-    { selected: [0], labels: ['Codex'], models: /\(Codex\)/, poolSize: 13, first: 'GPT-6 Astra', id: 'gpt-6-astra' },
-    { selected: [1], labels: ['Claude'], models: /\(Claude\)/, poolSize: 7, first: 'Claude Fable 5', id: 'claude-fable-5' },
-    { selected: [0, 1], labels: ['Codex', 'Claude'], models: /\((Codex|Claude)\)/, poolSize: 20, first: 'GPT-6 Astra', id: 'gpt-6-astra' },
+    { selected: [0], labels: ['Codex'], models: /\(Codex\)/, poolSize: 15, first: 'GPT-6 Astra', id: 'gpt-6-astra' },
+    { selected: [1], labels: ['Claude'], models: /\(Claude\)/, poolSize: 11, first: 'Claude Fable 5', id: 'claude-fable-5' },
+    { selected: [0, 1], labels: ['Codex', 'Claude'], models: /\((Codex|Claude)\)/, poolSize: 26, first: 'GPT-6 Astra', id: 'gpt-6-astra' },
   ])('supports one-model subscription combination $labels', async ({ selected, models, poolSize, first, id }) => {
     // One model, then a distinct effort for each purpose: medium, high, xhigh.
     const prompt = new ScriptedPrompter([true, selected, 0, 0, 1, 2, 3, true]);
@@ -263,7 +281,7 @@ describe('interactive questionnaire', () => {
     const prompt = new ScriptedPrompter([true, [0, 1], 1, 1, 0, 9, 4, 2, 5, true]);
     const result = await askInitQuestions(prompt, join(root, 'fleet.yaml'));
     expect(result).toEqual({
-      subscriptions: ['claude', 'codex'], assignmentStrategy: 'per-job',
+      assistantName: 'Max', subscriptions: ['claude', 'codex'], assignmentStrategy: 'per-job',
       models: {
         development: model('codex', 'gpt-5.6-sol', 'low'),
         review: model('claude-code', 'claude-opus-5', 'max'),
@@ -295,6 +313,31 @@ describe('interactive questionnaire', () => {
       expect(notes).toContain(`Claude Haiku 4.5 has no effort setting; the ${purpose} Brain sets none.`);
     const final = prompt.calls.filter(call => call.kind === 'confirm').at(-1);
     expect(final?.detail).toContain('effort none (model has no effort setting)');
+  });
+
+  it('asks for the name of the personal agent: a suggestion or a typed name, never a default', async () => {
+    const script = () => [true, [0], 0, 0, 1, 1, 1, true];
+    const ask = async (naming: { pick?: string; type?: string }) => {
+      const prompt = new ScriptedPrompter(script(), naming);
+      return { prompt, result: await askInitQuestions(prompt, join(root, 'fleet.yaml')) };
+    };
+    const picked = await ask({ pick: 'Brian' });
+    expect(picked.result?.assistantName).toBe('Brian');
+    expect(picked.prompt.names).toEqual([{ labels: [...NAME_SUGGESTIONS, 'Another name…'] }]);
+    expect(NAME_SUGGESTIONS).not.toContain('Ours');
+    const typed = await ask({ pick: 'Another name…', type: '  Мила ' });
+    expect(typed.result?.assistantName).toBe('Мила');
+    expect(parseYaml(generateSetup(typed.result!).files.get('agents/Assistant.yaml')!).identity).toBe('Мила');
+    // Leaving either question cancels the setup; nothing is named instead of the person.
+    expect((await ask({})).result).toBeUndefined();
+    expect((await ask({ pick: 'Another name…' })).result).toBeUndefined();
+  });
+
+  it.each([undefined, '', '   ', 'a/b'])('refuses a setup whose agent has no usable name: %j', name => {
+    expect(() => generateSetup({ ...answers(), assistantName: name as string })).toThrow(/name/i);
+    const path = join(root, 'settings.json');
+    writeFileSync(path, JSON.stringify({ ...answers(), assistantName: name }));
+    expect(() => readInitSettings(path)).toThrow(/name/i);
   });
 
   it('cancels at every stage without asking later questions', async () => {
@@ -478,6 +521,19 @@ describe('interactive questionnaire', () => {
     expect(input.listenerCount('data') + input.listenerCount('end') + input.listenerCount('error')).toBe(0);
   });
 
+  it('asks again for a typed name that cannot be used, and treats the end of input as cancellation', async () => {
+    const run = async (lines: string[], end = false) => {
+      const input = new PassThrough(), written: string[] = [];
+      const output = new Writable({ write(chunk, _encoding, done) { written.push(String(chunk)); done(); } });
+      const pending = new TerminalPrompter(input as never, output as never).text('Name:', agentName);
+      for (const line of lines) { input.write(line + '\n'); await new Promise(resolve => setTimeout(resolve, 5)); }
+      if (end) input.end();
+      return { value: await pending, written: written.join('') };
+    };
+    expect(await run(['   ', ' Nova '])).toMatchObject({ value: 'Nova', written: expect.stringContaining('Enter a name') });
+    expect((await run([], true)).value).toBeUndefined();
+  });
+
   it('rejects terminal errors and restores raw mode/listeners', async () => {
     class Input extends EventEmitter {
       isTTY = true; isRaw = false;
@@ -534,7 +590,7 @@ describe('deterministic default mapping', () => {
 
   it('persists a distinct exact effort per purpose, including efforts beyond high', () => {
     const generated = generateSetup({
-      subscriptions: ['codex'], assignmentStrategy: 'one-model',
+      assistantName: 'Max', subscriptions: ['codex'], assignmentStrategy: 'one-model',
       models: {
         development: model('codex', 'gpt-6-astra', 'ultra'),
         review: model('codex', 'gpt-6-astra', 'xhigh'),
@@ -551,7 +607,7 @@ describe('deterministic default mapping', () => {
       '# Coordination Brain created by Fleet setup. Edit it in Settings > Brains.\n'
       + 'harness: codex\nsession: acp\nmodel: gpt-6-astra\neffort: low\n');
     const claude = generateSetup({
-      subscriptions: ['claude'], assignmentStrategy: 'per-job',
+      assistantName: 'Max', subscriptions: ['claude'], assignmentStrategy: 'per-job',
       models: {
         development: model('claude-code', 'claude-opus-5-5', 'max'),
         review: model('claude-code', 'claude-fable-5-1', 'high'),
@@ -566,7 +622,7 @@ describe('deterministic default mapping', () => {
   it('writes no effort line for a model without effort settings and rejects a non-null effort for it', () => {
     const haiku = (effort: string | null) => model('claude-code', 'claude-haiku-4-5-20251001', effort);
     const generated = generateSetup({
-      subscriptions: ['claude'], assignmentStrategy: 'one-model',
+      assistantName: 'Max', subscriptions: ['claude'], assignmentStrategy: 'one-model',
       models: { development: haiku(null), review: haiku(null), coordination: haiku(null) },
     });
     for (const work of WORK) {
@@ -575,7 +631,7 @@ describe('deterministic default mapping', () => {
     }
     expect(purposeBrainYaml('review', haiku(null))).not.toContain('effort');
     expect(() => generateSetup({
-      subscriptions: ['claude'], assignmentStrategy: 'one-model',
+      assistantName: 'Max', subscriptions: ['claude'], assignmentStrategy: 'one-model',
       models: { development: haiku(null), review: haiku('low'), coordination: haiku(null) },
     })).toThrow(/Claude Haiku 4.5 has no effort setting; review effort must be null/);
     // A null effort is equally rejected for a model that has efforts; nothing is substituted.
@@ -592,6 +648,18 @@ describe('deterministic default mapping', () => {
     expect(() => generateSetup(answers(['claude'], 'ultra')))
       .toThrow(/Claude Opus 5 does not support effort 'ultra'/);
     expect(() => generateSetup(answers(['codex'], 'invented'))).toThrow(/does not support effort 'invented'/);
+  });
+
+  it('keeps mission templates unconfigured when only the personal Assistant model is chosen', () => {
+    const generated = generateSetup({ ...answers(['codex'], 'high'), models: {
+      coordination: model('codex', 'gpt-5.6-sol'),
+    } });
+    expect([...generated.files.keys()].filter(name => name.startsWith('brains/'))).toEqual(['brains/coordination.yaml']);
+    expect(generated.files.get('agents/Assistant.yaml')).toContain('brain: { ref: coordination }');
+    for (const id of ['Developer', 'Engineer', 'Critic', 'LocalCoordinator']) {
+      expect(generated.files.get(`agent_templates/${id}.yaml`)).toBeDefined();
+      expect(generated.files.get(`agent_templates/${id}.yaml`)).not.toContain('brain:');
+    }
   });
 
   it('generates exactly the three purpose Brains and no other Brain (no combinatorial catalog)', () => {
@@ -612,7 +680,7 @@ describe('deterministic default mapping', () => {
 
   it('maps default single/pair/team and coordinator roles to the purpose Brains', () => {
     const generated = generateSetup({
-      subscriptions: ['codex', 'claude'], assignmentStrategy: 'per-job',
+      assistantName: 'Max', subscriptions: ['codex', 'claude'], assignmentStrategy: 'per-job',
       models: {
         development: model('codex', 'gpt-5.6-sol'),
         review: model('claude-code', 'claude-opus-5'),
@@ -626,8 +694,8 @@ describe('deterministic default mapping', () => {
     for (const role of ['LocalCoordinator', 'Developer', 'Critic'])
       expect(generated.files.get(`agent_templates/${role}.yaml`))
         .toContain('monitor: { mode: fleet, interrupt: after_tool }');
-    expect(generated.files.get('agents/FleetCoordinator.yaml')).toContain('brain: { ref: coordination }');
-    expect(generated.files.get('agents/FleetCoordinator.yaml')).not.toContain('claude-default');
+    expect(generated.files.get('agents/Assistant.yaml')).toContain('brain: { ref: coordination }');
+    expect(generated.files.get('agents/Assistant.yaml')).not.toContain('claude-default');
     expect(brainOf(generated, 'review')).toContain('harness: claude-code\nsession: acp\nmodel: claude-opus-5\n');
     expect(brainOf(generated, 'coordination')).toContain('model: gpt-5.6-terra\n');
     expect(generated.files.get('room_templates/single.yaml')).toContain('agent_template: Developer');
@@ -689,7 +757,7 @@ describe('deterministic default mapping', () => {
 
   it('blocks an inconsistent one-model answer and allows the same explicit per-job mix', () => {
     const mixed: InitAnswers = {
-      subscriptions: ['codex', 'claude'], assignmentStrategy: 'one-model',
+      assistantName: 'Max', subscriptions: ['codex', 'claude'], assignmentStrategy: 'one-model',
       models: {
         development: model('codex', 'gpt-5.6-sol'),
         review: model('claude-code', 'claude-opus-5'),
@@ -721,7 +789,7 @@ describe('review and preflight safety', () => {
     expect(summary).toContain('Development Brain (development): GPT-5.6 Sol (Codex, gpt-5.6-sol), effort medium');
     expect(summary).toContain('Critic Brain (critic): GPT-5.6 Sol (Codex, gpt-5.6-sol), effort medium');
     expect(summary).toContain('Coordination Brain (coordination): GPT-5.6 Sol (Codex, gpt-5.6-sol), effort medium');
-    expect(summary).toContain('FleetCoordinator: Coordination Brain');
+    expect(summary).toContain('Personal agent: Max, Coordination Brain');
     expect(summary).toContain('three editable purpose Brains (development, critic, coordination)');
     expect(summary).toContain('catalog support is not a recommendation or entitlement claim');
     expect(summary).toContain('no model_chain is generated');
@@ -729,7 +797,7 @@ describe('review and preflight safety', () => {
 
   it('summarizes per-purpose models and efforts, including a model without effort', () => {
     const summary = formatSetupSummary({
-      subscriptions: ['codex', 'claude'], assignmentStrategy: 'per-job',
+      assistantName: 'Max', subscriptions: ['codex', 'claude'], assignmentStrategy: 'per-job',
       models: {
         development: model('codex', 'gpt-6-astra', 'ultra'),
         review: model('claude-code', 'claude-haiku-4-5-20251001', null),
@@ -820,6 +888,40 @@ describe('review and preflight safety', () => {
 });
 
 describe('locked replacement transaction', () => {
+  it('resumes first setup at every publication boundary without a second Assistant after a lost reply', async () => {
+    const config = join(root, 'fleet.yaml');
+    const chosen = answers();
+    const run = (cut?: string) => {
+      const checkpoint = (step: string) => {
+        if (cut === step) throw Error('interrupted at ' + step);
+      };
+      return executeInitAnswers(chosen, config, {
+        async hostSetup() { checkpoint('host'); },
+        async publish(path, setup) {
+          const result = await publishSetup(path, setup, {
+            beforeStage: () => checkpoint('preflight'),
+            beforeArtifact: checkpoint,
+            beforePublish: checkpoint,
+          });
+          checkpoint('reply');
+          return result;
+        },
+      });
+    };
+    for (const cut of ['host', 'preflight', 'stage', 'recovery', 'root', 'manifest']) {
+      await expect(run(cut)).rejects.toThrow('interrupted at ' + cut);
+      expect(existsSync(config)).toBe(false);
+      expect(existsSync(splitRootFor(config))).toBe(false);
+    }
+    await expect(run('reply')).rejects.toThrow('interrupted at reply');
+    const visible = treeSnapshot(splitRootFor(config));
+    await run();
+    expect(treeSnapshot(splitRootFor(config))).toEqual(visible);
+    const roles = loadConfig(config, { yamlMode: 'strict' }).roles;
+    expect(roles.map(role => role.name)).toEqual(['Assistant']);
+    expect(roles[0]).toMatchObject({ harness: chosen.models.coordination.harness, model: chosen.models.coordination.model });
+  }, 30000);
+
   it('serializes on the per-setup init lock', async () => {
     const config = join(root, 'fleet.yaml');
     const lock = join(root, '.fleet.init.lock');
@@ -879,7 +981,7 @@ describe('locked replacement transaction', () => {
   it('publishes a complete valid private setup and retains absent markers', async () => {
     const config = join(root, 'fleet.yaml');
     const result = await publishSetup(config, generateSetup(answers()));
-    expect(loadConfig(config, { yamlMode: 'strict' }).roles.map(role => role.name)).toEqual(['FleetCoordinator']);
+    expect(loadConfig(config, { yamlMode: 'strict' }).roles.map(role => role.name)).toEqual(['Assistant']);
     expect(lstatSync(config).mode & 0o777).toBe(0o600);
     expect(lstatSync(splitRootFor(config)).mode & 0o777).toBe(0o700);
     expect(JSON.parse(readFileSync(join(result.recoveryPath, 'state.json'), 'utf8')))
@@ -1010,7 +1112,7 @@ describe('locked replacement transaction', () => {
       `import ${JSON.stringify(codexHarnessUrl)};`,
       `import { generateSetup, publishSetup } from ${JSON.stringify(moduleUrl)};`,
       `const model = { harness: 'claude-code', session: 'acp', model: 'claude-opus-5', effort: 'high' };`,
-      `const answers = { subscriptions: ['claude'], assignmentStrategy: 'one-model', models: { development: model, review: model, coordination: model } };`,
+      `const answers = { assistantName: 'Max', subscriptions: ['claude'], assignmentStrategy: 'one-model', models: { development: model, review: model, coordination: model } };`,
       `await publishSetup(${JSON.stringify(config)}, generateSetup(answers), { beforePublish(entry) { if (entry === 'manifest') process.kill(process.pid, 'SIGKILL'); } });`,
     ].join('\n'), { mode: 0o600 });
     const result = spawnSync(process.execPath, [child], { encoding: 'utf8' });

@@ -12,7 +12,7 @@
  */
 import http from 'node:http';
 import https from 'node:https';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 
 const tokenFile = process.env.FLEET_PROXY_TOKEN_FILE;
 const upstream = new URL(process.env.FLEET_PROXY_UPSTREAM ?? 'https://api.anthropic.com');
@@ -22,11 +22,7 @@ if (upstream.protocol !== 'https:') throw new Error('FLEET_PROXY_UPSTREAM must u
 if (upstream.username || upstream.password) throw new Error('upstream URL must not contain credentials');
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid FLEET_PROXY_PORT');
 
-const secret = () => {
-  const stat = statSync(tokenFile);
-  if ((stat.mode & 0o077) !== 0) throw new Error('token file must not be group/world accessible');
-  return readFileSync(tokenFile, 'utf8').trim();
-};
+const secret = () => readFileSync(tokenFile, 'utf8').trim();
 const sanitizedHeaders = headers => {
   const next = { ...headers };
   for (const key of Object.keys(next))

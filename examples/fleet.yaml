@@ -63,7 +63,7 @@ defaults:
 # loop is present. A wildcard targets permanent roles only; temp roles do not inherit.
 # loops:
 #   coordinator_pass:
-#     roles: [FleetCoordinator]
+#     roles: [Assistant]
 #     interval: 10m
 #     initial_delay: 10m       # omitted = one full interval; use 0s explicitly for immediate
 #     jitter: 30s

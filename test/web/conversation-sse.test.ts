@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { encodeConversationRecord, ConversationStreamDecoder } from '../../src/web/conversation-stream-codec.js';
@@ -128,7 +129,21 @@ it('keeps one observer across missing roles and closes all owners on auth revoca
   } finally {abort.abort();f.web.app.server.closeAllConnections();await f.web.close();}
 });
 
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+it('never streams the session of an Assistant, with or without a personal history', async()=>{
+  const home=mkdtempSync(join(tmpdir(),'sse-personal-'));
+  vi.stubEnv('OURS_FLEET_HOME',home);
+  const f=await streamFixture();
+  try {
+    const response=await fetch(f.origin+'/api/v1/roles/Assistant/conversation/events?expectedGeneration=g',{headers:{cookie:`ofs_session=${f.session.id}`}});
+    expect(response.status).toBe(403);
+    expect(f.follow).toBeUndefined();
+  } finally {
+    f.web.app.server.closeAllConnections(); await f.web.close();
+    vi.unstubAllEnvs(); rmSync(home,{recursive:true,force:true});
+  }
+});
+
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer as netServer, type Socket } from 'node:net';

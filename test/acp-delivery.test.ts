@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { OwnerSteers } from '../src/session/conversation-input.js';
 import { AcpSession } from '../src/session/acp.js';
 import { ConversationObservation } from '../src/session/conversation-observation.js';
 import type { ConversationObservationState } from '../src/session/conversation-types.js';
@@ -21,6 +22,7 @@ function fakeSession(agent: FakeAgent, overrides: Record<string, unknown> = {}):
     promptTail: Promise.resolve(),
     pendingPrompts: [],
     sharedTurns: new Map(),
+    ownerSteers: new OwnerSteers(),
     advertisedCommands: new Set(),
     presentedCommands: [],
     queueDepth: 0,
@@ -44,6 +46,7 @@ function fakeSession(agent: FakeAgent, overrides: Record<string, unknown> = {}):
   });
   const owner = session as unknown as { captureObservation(): Omit<ConversationObservationState, 'stateRevision'> };
   Object.assign(session, { observation: new ConversationObservation(() => owner.captureObservation()) });
+  Object.assign(session, { human: (session as unknown as { humanDelivery(): unknown }).humanDelivery() });
   return session;
 }
 

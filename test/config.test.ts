@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,9 +29,9 @@ const dropin = (name: string, s: string) => {
 
 describe('loadConfig', () => {
   it('resolves a trusted owner channel only for ACP', () => {
-    const agent = 'A'.repeat(64);
-    const ownerOne = 'B'.repeat(64);
-    const ownerTwo = 'C'.repeat(64);
+    const agent = agentId('agent') + '@' + 'A'.repeat(64);
+    const ownerOne = agentId('alice') + '@' + 'B'.repeat(64);
+    const ownerTwo = agentId('bob') + '@' + 'C'.repeat(64);
     base([
       'roles:',
       '  Coordinator:',
@@ -43,9 +44,9 @@ describe('loadConfig', () => {
       '',
     ].join('\n'));
     expect(findRole(loadConfig(), 'Coordinator').owner_channel).toEqual({
-      // CIDs resolve to their canonical (lowercase) hex form.
-      identity: 'Coordinator-owner', owners: [ownerOne.toLowerCase(), ownerTwo.toLowerCase()],
-      agent: agent.toLowerCase(),
+      // Addresses resolve with their principal CID in canonical (lowercase) hex form.
+      identity: 'Coordinator-owner', owners: [agentId('alice') + '@' + 'b'.repeat(64), agentId('bob') + '@' + 'c'.repeat(64)],
+      agent: agentId('agent') + '@' + 'a'.repeat(64),
       interrupt: false, comments: true,
       attachments: {
         enabled: true, max_files_per_request: 4, max_file_bytes: 10 * 1024 * 1024,
@@ -57,23 +58,25 @@ describe('loadConfig', () => {
   });
 
   it('rejects the removed periodic chat progress setting', () => {
-    base('roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [cid], progress_interval_ms: 30000 }\n');
+    base('roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], progress_interval_ms: 30000 }\n');
     expect(() => loadConfig()).toThrow(/owner_channel\.progress_interval_ms has been removed; delete it/);
-    base('defaults:\n  owner_channel: { progress_interval_ms: 0 }\nroles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [cid] }\n');
+    base('defaults:\n  owner_channel: { progress_interval_ms: 0 }\nroles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] }\n');
     expect(() => loadConfig()).toThrow(/progress_interval_ms has been removed/);
   });
 
-  it('requires an exact managed-agent CID distinct from owner authority', () => {
-    const cid = 'A'.repeat(64);
-    base(`roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [owner], agent: short }\n`);
-    expect(() => loadConfig()).toThrow(/owner_channel\.agent must be exactly 64 hexadecimal/);
-    base(`roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [${cid}], agent: ${cid} }\n`);
-    expect(() => loadConfig()).toThrow(/agent must not also be an owner CID/);
+  it('requires owner and managed-agent addresses, distinct from each other', () => {
+    const address = agentId('peer') + '@' + 'A'.repeat(64);
+    base(`roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: ['${'A'.repeat(64)}'] }\n`);
+    expect(() => loadConfig()).toThrow(/owners must contain addresses of the form <agent ID>@<principal CID>/);
+    base(`roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: ['${address}'], agent: short }\n`);
+    expect(() => loadConfig()).toThrow(/owner_channel\.agent must be an address/);
+    base(`roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: ['${address}'], agent: '${address}' }\n`);
+    expect(() => loadConfig()).toThrow(/agent must not also be an owner address/);
   });
 
-  it('canonicalizes mixed-case owner and agent CIDs to lowercase at resolution', () => {
-    const agent = 'AbCdEf12'.repeat(8);
-    const owner = 'F0e1D2c3'.repeat(8);
+  it('canonicalizes mixed-case principal CIDs of owner and agent addresses at resolution', () => {
+    const agent = agentId('agent') + '@' + 'AbCdEf12'.repeat(8);
+    const owner = agentId('Owner') + '@' + 'F0e1D2c3'.repeat(8);
     base([
       'roles:',
       '  A:',
@@ -85,31 +88,31 @@ describe('loadConfig', () => {
       '',
     ].join('\n'));
     const channel = findRole(loadConfig(), 'A').owner_channel!;
-    expect(channel.owners).toEqual([owner.toLowerCase()]);
-    expect(channel.agent).toBe(agent.toLowerCase());
+    expect(channel.owners).toEqual([agentId('Owner') + '@' + 'f0e1d2c3'.repeat(8)]);
+    expect(channel.agent).toBe(agentId('agent') + '@' + 'abcdef12'.repeat(8));
   });
 
   it('rejects owner duplicates and agent overlap that differ only by hex case', () => {
-    const lower = 'b'.repeat(64);
-    const upper = 'B'.repeat(64);
+    const lower = agentId('peer') + '@' + 'b'.repeat(64);
+    const upper = agentId('peer') + '@' + 'B'.repeat(64);
     base(`roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [${lower}, ${upper}] }\n`);
     expect(() => loadConfig()).toThrow(/owners must not contain duplicates/);
     base(`roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [${lower}], agent: ${upper} }\n`);
-    expect(() => loadConfig()).toThrow(/agent must not also be an owner CID/);
+    expect(() => loadConfig()).toThrow(/agent must not also be an owner address/);
   });
 
   it('keeps owner channel identities exclusive from role and channel identities', () => {
     base([
       'roles:',
-      '  A: { session: acp, identity: shared, owner_channel: { identity: B, owners: [cid] } }',
+      '  A: { session: acp, identity: shared, owner_channel: { identity: B, owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] } }',
       '  B: { session: acp, identity: B }',
       '',
     ].join('\n'));
     expect(() => loadConfig()).toThrow(/owner_channel.identity 'B'.*conflicts with role 'B'/);
     base([
       'roles:',
-      '  A: { session: acp, owner_channel: { identity: shared, owners: [cid] } }',
-      '  B: { session: acp, owner_channel: { identity: shared, owners: [cid] } }',
+      '  A: { session: acp, owner_channel: { identity: shared, owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] } }',
+      '  B: { session: acp, owner_channel: { identity: shared, owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] } }',
       '',
     ].join('\n'));
     expect(() => loadConfig()).toThrow(/shared by roles 'A' and 'B'/);
@@ -118,10 +121,10 @@ describe('loadConfig', () => {
   it('defaults live ACP comments on, merges a defaults-level value, and validates the type', () => {
     // Backward compatibility: an existing owner_channel with no `comments` key
     // must keep relaying live commentary exactly as it did before the setting.
-    base('roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [cid] }\n');
+    base('roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] }\n');
     expect(findRole(loadConfig(), 'A').owner_channel?.comments).toBe(true);
 
-    base('roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [cid], comments: false }\n');
+    base('roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], comments: false }\n');
     expect(findRole(loadConfig(), 'A').owner_channel?.comments).toBe(false);
 
     // defaults.owner_channel supplies the baseline; the role overrides it.
@@ -130,18 +133,18 @@ describe('loadConfig', () => {
       '  owner_channel:',
       '    comments: false',
       'roles:',
-      '  A: { session: acp, owner_channel: { identity: A-owner, owners: [cid] } }',
-      '  B: { session: acp, owner_channel: { identity: B-owner, owners: [cid], comments: true } }',
+      '  A: { session: acp, owner_channel: { identity: A-owner, owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa] } }',
+      '  B: { session: acp, owner_channel: { identity: B-owner, owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], comments: true } }',
       '',
     ].join('\n'));
     expect(findRole(loadConfig(), 'A').owner_channel?.comments).toBe(false);
     expect(findRole(loadConfig(), 'B').owner_channel?.comments).toBe(true);
 
     for (const bad of ['comments: yes', 'comments: 1', 'comments: "true"', 'comments: null']) {
-      base(`roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [cid], ${bad} }\n`);
+      base(`roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], ${bad} }\n`);
       expect(() => loadConfig()).toThrow(/owner_channel\.comments must be true or false/);
     }
-    base('roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [cid], comment: false }\n');
+    base('roles:\n  A:\n    session: acp\n    owner_channel: { identity: A-owner, owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa], comment: false }\n');
     expect(() => loadConfig()).toThrow(/unknown key\(s\) comment/);
   });
 
@@ -155,7 +158,7 @@ describe('loadConfig', () => {
       '    session: acp',
       '    owner_channel:',
       '      identity: A-owner',
-      '      owners: [cid]',
+      '      owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]',
       '      attachments:',
       '        max_files_per_request: 2',
       '        allowed_mime: [text/plain, image/png]',
@@ -167,7 +170,7 @@ describe('loadConfig', () => {
     });
     expect(findRole(loadConfig(), 'A').owner_channel?.attachments).not.toHaveProperty('allowed_mime');
     for (const legacyValue of ['[Text/Plain]', '[]', 'anything', 'null']) {
-      base(`roles:\n  A:\n    session: acp\n    owner_channel:\n      identity: A-owner\n      owners: [cid]\n      attachments: { allowed_mime: ${legacyValue} }\n`);
+      base(`roles:\n  A:\n    session: acp\n    owner_channel:\n      identity: A-owner\n      owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n      attachments: { allowed_mime: ${legacyValue} }\n`);
       expect(findRole(loadConfig(), 'A').owner_channel?.attachments).not.toHaveProperty('allowed_mime');
     }
     for (const policy of [
@@ -176,7 +179,7 @@ describe('loadConfig', () => {
       'retention_ms: 100',
       'unknown: true',
     ]) {
-      base(`roles:\n  A:\n    session: acp\n    owner_channel:\n      identity: A-owner\n      owners: [cid]\n      attachments: { ${policy} }\n`);
+      base(`roles:\n  A:\n    session: acp\n    owner_channel:\n      identity: A-owner\n      owners: [4c1029697ee358715d3a14a2add817c4@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa]\n      attachments: { ${policy} }\n`);
       expect(() => loadConfig()).toThrow(/owner_channel\.attachments/);
     }
   });
@@ -754,7 +757,7 @@ describe('rooms-tasks split-config backward compat', () => {
   });
 
   it('loads rooms config from fleet.yaml', () => {
-    const cid = 'a'.repeat(64);
+    const cid = agentId('messenger') + '@' + 'a'.repeat(64);
     base([
       'roles:\n  A: {}',
       'rooms:',
@@ -776,7 +779,7 @@ describe('rooms-tasks split-config backward compat', () => {
   });
 
   it('accepts and drops legacy rooms.provider while loading split config', () => {
-    const cid = 'a'.repeat(64);
+    const cid = agentId('messenger') + '@' + 'a'.repeat(64);
     base([
       'roles: {}',
       'rooms:',
@@ -816,7 +819,7 @@ describe('rooms-tasks split-config backward compat', () => {
   });
 
   it('rejects legacy rooms fleet.d before cross-file merging', () => {
-    const cid = 'a'.repeat(64);
+    const cid = agentId('messenger') + '@' + 'a'.repeat(64);
     const roomsBlock = `rooms:\n  owner:\n    expected_cid: ${cid}\n    public_invite: inv\n  cowork:\n    config: /tmp/c.toml\n`;
     base(`roles:\n  A: {}\n${roomsBlock}`);
     dropin('rooms.yaml', roomsBlock);

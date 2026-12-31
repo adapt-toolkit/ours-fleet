@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { beforeEach, afterEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,11 +7,16 @@ import type { ResolvedRole } from '../src/config.js';
 import { binderKey } from '../src/agent-ours/state.js';
 import {
   prepareManagedAgent,
+  preparePermanentAssignment,
   releaseManagedAgent,
   storeTemporaryLaunch,
   storeRoomSecret,
   privateRuntimeRoot,
+  readRoomReadiness,
+  readDefaultPrincipalCid,
 } from '../src/agent-ours/service.js';
+const principalCid = 'a'.repeat(64);
+const roomAddress = agentId('cowork:room') + '@' + 'b'.repeat(64);
 const daemon = vi.hoisted(() => ({
   rows: new Map<string, any>(),
   owners: new Map<string, string>(),
@@ -22,8 +28,11 @@ const daemon = vi.hoisted(() => ({
   redeems: 0,
   invites: [] as string[],
   member: false,
+  roomAddress: '',
+  localAdmissions: 0,
   profileWrites: [] as string[],
   failPersona: false,
+  principals: [] as unknown[],
 }));
 vi.mock('@ours.network/sdk/client', async (importOriginal) => ({
   ...await importOriginal<typeof import('@ours.network/sdk/client')>(),
@@ -31,16 +40,14 @@ vi.mock('@ours.network/sdk/client', async (importOriginal) => ({
     let local: string | undefined;
     const current = () => daemon.rows.get(daemon.owners.get(opts.leaseToken) ?? local);
     return {
+      listPrincipals: async () => daemon.principals,
       listIdentities: async () =>
-        [...daemon.rows.values()].map((x) => ({
-          name: x.name,
-          cid: x.cid,
-          kind: 'role',
-          temp: x.temporary,
-        })),
+        [...daemon.rows.values()].map(row => ({ ...row, principalCid: row.principalCid.toUpperCase() })),
       createIdentity: async (args: any) => create(args, false),
       createTemporaryIdentity: async (args: any) => create(args, true),
-      chooseIdentity: async ({ name }: any) => {
+      chooseIdentity: async ({ id }: any) => {
+        const name = [...daemon.rows].find(([, row]) => row.id === id)?.[0];
+        if (!name) throw Error('NO_SUCH_IDENTITY');
         local = name;
         if (opts.leaseToken) daemon.owners.set(opts.leaseToken, name);
       },
@@ -55,12 +62,12 @@ vi.mock('@ours.network/sdk/client', async (importOriginal) => ({
         if (daemon.failPersona) throw Error('persona failed');
         current().persona = persona;
       },
-      listContacts: async () => ({ contacts: daemon.member ? [{ container_id: 'ROOM' }] : [] }),
+      listContacts: async () => ({ contacts: daemon.member ? [{ address: roomAddress }] : [] }),
       addContact: async ({ invite }: { invite: string }) => {
         daemon.redeems++;
         daemon.invites.push(invite);
         daemon.member = true;
-        return { cid: 'ROOM' };
+        return { address: roomAddress };
       },
       releaseLease: async () => {
         daemon.releases++;
@@ -83,22 +90,24 @@ vi.mock('@ours.network/sdk/client', async (importOriginal) => ({
     function create(args: any, temporary: boolean) {
       daemon.created++;
       if (daemon.failCreate) throw Error('create response lost');
-      const row = { name: args.name, cid: 'CID-' + daemon.created, temporary, isRoot: false, bio: args.bio, persona: '' };
+      const row = { id: agentId(args.name), name: args.name, address: `${agentId(args.name)}@${principalCid}`, principal: 'default', principalCid,
+        type: args.type, temporary, bio: args.bio, persona: '' };
       daemon.rows.set(args.name, row);
       daemon.owners.set(opts.leaseToken, args.name);
-      return { hierarchy: 'role', info: { cid: row.cid } };
+      return { info: row };
     }
   },
 }));
 vi.mock('../src/rooms-tasks/cowork-adapter.js', () => ({
   createCoworkAdapter: () => ({
+    admitLocal: async () => { daemon.localAdmissions++; daemon.member = true; },
     getRoom: async () => ({
-      identity_cid: 'ROOM',
+      identity_cid: daemon.roomAddress,
       seats: daemon.member
         ? [
             {
               invite_id: 'seat',
-              identity_cid: daemon.rows.get('Agent')?.cid,
+              identity_cid: daemon.rows.get('Agent')?.address,
               role: 'Developer',
               seat_state: 'active',
             },
@@ -134,6 +143,8 @@ beforeEach(() => {
   daemon.owners.clear();
   daemon.created = daemon.releases = daemon.closed = daemon.redeems = 0;
   daemon.invites = [];
+  daemon.roomAddress = roomAddress;
+  daemon.localAdmissions = 0;
   daemon.profileWrites = [];
   daemon.failPersona = false;
   daemon.failCreate = daemon.failRelease = daemon.member = false;
@@ -142,6 +153,58 @@ afterEach(() => {
   delete process.env.OURS_FLEET_HOME;
   rmSync(root, { recursive: true, force: true });
 });
+it('reads the default principal by its mark, not by its name', async () => {
+  const other = { handle: 'other', name: 'default', cid: 'E'.repeat(64), default: false, routable: true, identities: 0 };
+  const env = { OURS_CONFIG: role.env!.OURS_CONFIG };
+  daemon.principals = [other, { handle: 'default', name: 'alice@host', cid: 'AB'.repeat(32), default: true, routable: true, identities: 1 }];
+  expect(await readDefaultPrincipalCid(env)).toBe('ab'.repeat(32));
+  daemon.principals = [other];
+  await expect(readDefaultPrincipalCid(env)).rejects.toThrow('DEFAULT_PRINCIPAL_UNAVAILABLE');
+});
+it.each(['ordinary','template','custom path','corrupt proof'])('starts a registered permanent member with %s and isolates chat failures', async variant => {
+  await import('../src/harness/codex.js');
+  const { writeV2Fixture } = await import('./v2-fixture.js');
+  const { registerMember, writeMember } = await import('../src/supervisor/catalog.js');
+  const { defaultConfigPath,agentDir } = await import('../src/paths.js');
+  const { managedChatMember,resolveAgentChat } = await import('../src/assistant-chat/agent-scope.js');
+  const { findRole,loadConfig } = await import('../src/config.js');
+  const { randomUUID } = await import('node:crypto');
+  const config=variant==='custom path'?join(root,'custom.yaml'):defaultConfigPath();
+  writeV2Fixture(config,{roles:{Agent:{harness:'codex',session:'acp'}}});
+  if(variant==='template'){
+    const file=join(root,'fleet','agents','Agent.yaml');
+    writeFileSync(join(root,'fleet','agent_templates','Base.yaml'),readFileSync(file));
+    writeFileSync(file,'template: Base\n');
+  }
+  role=findRole(loadConfig(config),'Agent');
+  stateDir=agentDir('Agent');
+  mkdirSync(stateDir,{recursive:true});
+  if (variant==='custom path') writeFileSync(join(stateDir,'.config-path'),config+'\n');
+  const registered=await registerMember({name:'Agent',kind:'permanent',dir:stateDir,
+    environment:{OURS_CONFIG:join(root,'profile.json')}});
+  const launch = async () => {
+    const member={...registered.member,generation:randomUUID()};
+    writeMember(member);
+    return managedChatMember.run(member,()=>prepareManagedAgent({...role,env:{...role.env,...member.environment}},stateDir,false));
+  };
+  expect(resolveAgentChat('Agent').mode).toBe('pending');
+  const first=await launch();
+  const original=resolveAgentChat('Agent').binding;
+  try {
+    expect(original).toMatchObject({instance:first.runtime.snapshot.instance, cid:first.runtime.snapshot.cid});
+    await first.runtime.startHarness(async()=>{});
+    expect(resolveAgentChat('Agent').binding).toEqual(original);
+  } finally { await first.close(false); }
+  expect(resolveAgentChat('Agent').binding).toEqual(original);
+  if(variant==='corrupt proof')writeFileSync(join(root,'.ours-fleet','assistant-chat','agents',registered.member.incarnation+'.json'),'{');
+  const resumed=await launch();
+  try {
+    if(variant==='corrupt proof')expect(resolveAgentChat('Agent').mode).toBe('unavailable');
+    else expect(resolveAgentChat('Agent').binding).toEqual({...original,generation:resumed.runtime.snapshot.generation});
+  } finally { await resumed.close(true); }
+  expect(resolveAgentChat('Agent').binding).toBeUndefined();
+});
+
 it('temporary harness reconnect retains identity; logical termination releases it once', async () => {
   storeTemporaryLaunch(role, 'launch-1');
   const first = await prepareManagedAgent(role, stateDir, true);
@@ -162,7 +225,9 @@ it('temporary harness reconnect retains identity; logical termination releases i
   );
   storeTemporaryLaunch(role, 'launch-2');
   const next = await prepareManagedAgent(role, stateDir, true);
-  expect(next.runtime.snapshot.cid).not.toBe(cid);
+  expect(next.runtime.snapshot.cid).toBe(cid);
+  expect(next.runtime.snapshot.instance).not.toBe(first.runtime.snapshot.instance);
+  expect(daemon.created).toBe(2);
   await next.close(true);
 });
 it('permanent room member clean stop/start preserves CID and established seat without redeem', async () => {
@@ -170,7 +235,7 @@ it('permanent room member clean stop/start preserves CID and established seat wi
     ...role,
     roomMemberStartup: {
       room_id: 'room',
-      room_identity_cid: 'ROOM',
+      room_identity_cid: roomAddress,
       identity_name: 'Agent',
       invite_id: 'seat',
       invite: 'test-only-invite',
@@ -189,6 +254,39 @@ it('permanent room member clean stop/start preserves CID and established seat wi
   expect(daemon.created).toBe(1);
   await second.close(true);
 });
+it('publishes readiness for a local room admission without writing an invite secret', async () => {
+  const localRoom = `${agentId('cowork:local')}@${principalCid}`;
+  daemon.roomAddress = localRoom;
+  role.roomMemberStartup = {
+    room_id: 'local-room', room_identity_cid: localRoom, identity_name: 'Agent',
+    invite_id: 'local:seat', invite: '', role: 'Developer', task: 'test',
+  };
+  storeTemporaryLaunch(role, 'local-launch');
+  const managed = await prepareManagedAgent(role, stateDir, true);
+  expect(daemon.localAdmissions).toBe(1);
+  expect(daemon.redeems).toBe(0);
+  expect(readRoomReadiness(localRoom, role.name)).toMatchObject({
+    room: 'local-room', invite: 'local:seat', cid: `${agentId('Agent')}@${principalCid}`,
+  });
+  expect(readdirSync(join(privateRuntimeRoot(), 'room-inputs'))).toEqual([
+    `${binderKey(localRoom, role.name)}.ready.json`,
+  ]);
+  await managed.close(true);
+});
+
+it('verifies a permanent assignment when the daemon emits uppercase Principal CIDs', async () => {
+  const first = await prepareManagedAgent(role, stateDir, false);
+  const address = first.runtime.snapshot.cid;
+  await first.close(true);
+  await expect(preparePermanentAssignment(role, undefined, () => {
+    throw Error('reuse not authorized');
+  })).rejects.toThrow('reuse not authorized');
+  expect(await preparePermanentAssignment(role)).toBe('verified');
+  const restarted = await prepareManagedAgent(role, stateDir, false);
+  expect(restarted.runtime.snapshot.cid).toBe(address);
+  await restarted.close(true);
+});
+
 it('uncertain provisioning releases the local connection and binder without repeating creation', async () => {
   daemon.failCreate = true;
   await expect(prepareManagedAgent(role, stateDir, false)).rejects.toThrow('create response lost');
@@ -200,7 +298,7 @@ it('uncertain provisioning releases the local connection and binder without repe
 });
 
 it('keeps each invite attempt private and rejects changed secrets for the same attempt', () => {
-  const startup = { room_id: 'room', room_identity_cid: 'ROOM', identity_name: 'Agent', invite_id: 'first', invite: 'first-secret', role: 'Developer', task: 'test' };
+  const startup = { room_id: 'room', room_identity_cid: roomAddress, identity_name: 'Agent', invite_id: 'first', invite: 'first-secret', role: 'Developer', task: 'test' };
   role.roomMemberStartup = startup;
   storeRoomSecret(role);
   const dir = join(privateRuntimeRoot(), 'room-inputs');
@@ -218,7 +316,7 @@ it('keeps each invite attempt private and rejects changed secrets for the same a
 });
 
 it('a new launch redeems only its new invite and preserves the failed attempt descriptor', async () => {
-  const startup = { room_id: 'room', room_identity_cid: 'ROOM', identity_name: 'Agent', invite_id: 'failed', invite: 'old-secret', role: 'Developer', task: 'test' };
+  const startup = { room_id: 'room', room_identity_cid: roomAddress, identity_name: 'Agent', invite_id: 'failed', invite: 'old-secret', role: 'Developer', task: 'test' };
   role.roomMemberStartup = startup;
   storeRoomSecret(role);
   const dir = join(privateRuntimeRoot(), 'room-inputs');
@@ -234,11 +332,11 @@ it('a new launch redeems only its new invite and preserves the failed attempt de
 });
 
 it.each([false, true])('legacy descriptors are accepted only for their exact assignment (mismatch=%s)', async mismatch => {
-  const startup = { room_id: 'room', room_identity_cid: 'ROOM', identity_name: 'Agent', invite_id: 'seat', invite: '', role: 'Developer', task: 'test' };
+  const startup = { room_id: 'room', room_identity_cid: roomAddress, identity_name: 'Agent', invite_id: 'seat', invite: '', role: 'Developer', task: 'test' };
   role.roomMemberStartup = startup;
   const dir = join(privateRuntimeRoot(), 'room-inputs');
   mkdirSync(dir, { recursive: true });
-  const path = join(dir, binderKey('ROOM', 'Agent') + '.json');
+  const path = join(dir, binderKey(roomAddress, 'Agent') + '.json');
   writeFileSync(path, JSON.stringify({ ...startup, invite: 'legacy-secret', room_id: mismatch ? 'other-room' : 'room' }), { mode: 0o600 });
   if (mismatch) {
     await expect(prepareManagedAgent(role, stateDir, false)).rejects.toThrow('ROOM_SECRET_MISMATCH');
@@ -293,11 +391,11 @@ it('omitted profile preserves existing custom values, explicit empty values clea
 });
 it('profile failure does not publish room readiness or redeem invite; retry preserves identity', async () => {
   role.persona = 'Required contract';
-  role.roomMemberStartup = { room_id: 'room', room_identity_cid: 'ROOM', identity_name: 'Agent', invite_id: 'seat', invite: 'test-only-invite', role: 'Developer', task: 'test' };
+  role.roomMemberStartup = { room_id: 'room', room_identity_cid: roomAddress, identity_name: 'Agent', invite_id: 'seat', invite: 'test-only-invite', role: 'Developer', task: 'test' };
   storeRoomSecret(role); storeTemporaryLaunch(role, 'profile-launch');
   daemon.failPersona = true;
   await expect(prepareManagedAgent(role, stateDir, true)).rejects.toThrow('persona failed');
-  const cid = daemon.rows.get('Agent').cid;
+  const cid = daemon.rows.get('Agent').address;
   expect(daemon.redeems).toBe(0);
   expect(readdirSync(join(privateRuntimeRoot(), 'room-inputs')).some(x => x.endsWith('.ready.json'))).toBe(false);
   daemon.failPersona = false;
@@ -327,16 +425,58 @@ it.each(['cid', 'action', 'instance', 'owner', 'unsafe-owner'])('fences suspende
     symlinkSync(join(root, 'foreign-owner'), join(dir, 'owner.json'));
   }
   await expect(releaseManagedAgent(role, expected)).rejects.toThrow();
-  expect(daemon.releases).toBe(0); expect(daemon.rows.get(role.identity)?.cid).toBe(cid);
+  expect(daemon.releases).toBe(0); expect(daemon.rows.get(role.identity)?.address).toBe(cid);
 });
 it('retries exact retirement after owner release before saga erasure without touching a sibling', async () => {
   storeTemporaryLaunch(role, 'owned-task-action');
   const service = await prepareManagedAgent(role, stateDir, true), cid = service.runtime.snapshot.cid!;
   await service.close(false);
-  daemon.rows.set('PersonalAssistant', { name: 'PersonalAssistant', cid: 'permanent-cid', temporary: false });
+  daemon.rows.set('PersonalAssistant', { id: agentId('PersonalAssistant'), name: 'PersonalAssistant', address: `${agentId('PersonalAssistant')}@${principalCid}`, principal: 'default', principalCid, type: 'agent', temporary: false });
   const sibling = structuredClone(daemon.rows.get('PersonalAssistant'));
   const expected = { cid, action: 'owned-task-action' };
   await releaseManagedAgent(role, expected); await releaseManagedAgent(role, expected);
   expect(daemon.releases).toBe(1); expect(daemon.rows.has(role.identity)).toBe(false);
   expect(daemon.rows.get('PersonalAssistant')).toEqual(sibling);
+});
+
+it.each(['Assistant','Agent'])('retains the chat over a real permanent RELEASED handoff for %s', async name => {
+  await import('../src/harness/codex.js');
+  const { writeV2Fixture } = await import('./v2-fixture.js');
+  const { registerMember, writeMember } = await import('../src/supervisor/catalog.js');
+  const { defaultConfigPath,agentDir,stateRoot } = await import('../src/paths.js');
+  const { managedChatMember,resolveAgentChat } = await import('../src/assistant-chat/agent-scope.js');
+  const { findRole,loadConfig } = await import('../src/config.js');
+  const { randomUUID } = await import('node:crypto');
+  const config=defaultConfigPath();
+  writeV2Fixture(config,{roles:{[name]:{harness:'codex',session:'acp'}}});
+  role=findRole(loadConfig(config),name);
+  stateDir=agentDir(name);
+  mkdirSync(stateDir,{recursive:true});
+  const registered=await registerMember({name,kind:'permanent',dir:stateDir,
+    environment:{OURS_CONFIG:join(root,'profile.json')}});
+  const launch = async (mode:string) => {
+    writeFileSync(join(stateRoot(),'assistant-chat-mode.json'),JSON.stringify({version:1,mode}));
+    const member={...registered.member,generation:randomUUID()};
+    writeMember(member);
+    const service=await managedChatMember.run(member,()=>prepareManagedAgent({...role,env:{...role.env,...member.environment}},stateDir,false));
+    try {
+      await service.runtime.startHarness(async()=>{});
+      return {instance:service.runtime.snapshot.instance,chat:resolveAgentChat(name).binding};
+    } finally {await service.close(true);}
+  };
+  const initial=await launch('on');
+  expect(initial.chat?.scope).toMatch(/^ap_/);
+  const vault=join(privateRuntimeRoot(),binderKey('11111111-1111-1111-1111-111111111111',name));
+  const read=(...p:string[])=>JSON.parse(readFileSync(join(vault,...p),'utf8'));
+  expect(read('state.json').phase).toBe('RELEASED');
+  expect(read('instance.json').predecessor).toBeUndefined();
+  const next=await launch('on');
+  expect(next.instance).not.toBe(initial.instance);
+  expect(next.chat?.scope).toEqual(initial.chat?.scope);
+  expect(read('instance.json').predecessor).toBe(initial.instance);
+  await launch('pause');
+  await launch('legacy');
+  await launch('legacy');
+  const last=await launch('on');
+  expect(last.chat?.scope).toEqual(initial.chat?.scope);
 });

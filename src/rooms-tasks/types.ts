@@ -41,7 +41,9 @@ export interface TaskMemberRole {
 }
 
 export interface TaskOrigin {
-  type: 'cli' | 'owner_channel' | 'web';
+  type: 'cli' | 'owner_channel' | 'web' | 'mcp';
+  agent?: string;
+  identity_cid?: string;
   owner_cid?: string;
 }
 
@@ -51,6 +53,8 @@ export interface TaskOutcome {
 }
 
 export interface TaskTerminalIntent {
+  /** Explicit follow-up on a completed mission whose room remained open. */
+  archive_only?: true;
   kind: 'done' | 'cancelled';
   status: 'pending' | 'settled';
   room_id?: string;
@@ -66,7 +70,8 @@ export interface TaskTerminalIntent {
 
 /** Origin evidence for an accepted deletion; retained until the record is unlinked. */
 export type TaskDeletionActor =
-  | { kind: 'local_control'; surface: 'cli' | 'web' }
+  | { kind: 'agent'; surface: 'mcp'; role: string; cid: string; generation: number }
+  | { kind: 'local_control'; surface: 'cli' | 'web' | 'mcp' }
   | { kind: 'authenticated_owner'; surface: 'messenger'; cid: string };
 
 export type TaskDeletionMemberPhase =
@@ -163,6 +168,7 @@ export type TaskContributionAuthor =
 
 /** One append-only milestone; text is stored exactly as authored. */
 export interface TaskProgressEntry {
+  telegram_only?: true;
   id: string;
   at: string;
   author: TaskContributionAuthor;
@@ -185,6 +191,7 @@ export interface TaskReviewArtifact {
 
 /** Self-contained material the Owner reviews: Markdown plus retained files. */
 export interface TaskReview {
+  telegram_only?: true;
   /** Increases with every change to the Markdown or the files; absent on packages written before it. */
   revision?: number;
   markdown: string;
@@ -237,6 +244,9 @@ export interface TaskRecord {
   no_room?: boolean;
   /** Multi-room task: rooms and participants come from a Room Layout run. */
   layout?: TaskLayoutLink;
+  assistant_intent?: true;
+  assistant_telegram_route?: string;
+  assistant_team?: import('../application/team-plan.js').TeamPlan;
   /** Set when the room plan (layout or one-room template) was changed after creation, before start. */
   room_plan_changed_at?: string;
   /** Fingerprint of the room plan requested at creation; idempotent retries compare against it after later plan edits. */
@@ -519,6 +529,7 @@ export interface RoomsConfig {
 }
 
 export interface TasksConfig {
+  team_limit?: number;
   default_room_template?: string;
   create_mode?: 'start' | 'backlog';
   close_room_on_done?: boolean;
@@ -535,7 +546,7 @@ export const ROOMS_KEYS = ['cowork', 'owner', 'defaults'] as const;
 export const ROOMS_OWNER_KEYS = ['provider', 'public_invite', 'public_invite_file', 'expected_cid', 'role'] as const;
 export const ROOMS_COWORK_KEYS = ['config'] as const;
 export const ROOMS_DEFAULTS_KEYS = ['template', 'attach_owner', 'close_when_task_done'] as const;
-export const TASKS_KEYS = ['default_room_template', 'create_mode', 'close_room_on_done', 'retain_completed_for', 'default_prefix'] as const;
+export const TASKS_KEYS = ['team_limit', 'default_room_template', 'create_mode', 'close_room_on_done', 'retain_completed_for', 'default_prefix'] as const;
 export const TEMPLATE_KEYS = ['version', 'description', 'room', 'contract', 'members', 'override_builtin'] as const;
 export const TEMPLATE_ROOM_KEYS = ['quiet_membership', 'anonymous'] as const;
 /** `agent` is accepted only so validation can emit its actionable migration error. */

@@ -1,3 +1,5 @@
+import { createInterface } from 'node:readline';
+import { agentName } from './application/agent-name.js';
 import {
   chmodSync, closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync,
   openSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
@@ -7,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { ReadStream, WriteStream } from 'node:tty';
 import { replaceFileAtomically, withFileLock } from './atomic-file.js';
-import { loadConfig, splitRootFor } from './config.js';
+import { loadConfig, splitRootFor, type CommonPermissions } from './config.js';
 import { packagedPresetRoot } from './preset-bootstrap.js';
 import { packagedModelCatalog, type PackagedModel } from './application/model-catalog.js';
 import { parse as parseYaml } from 'yaml';
@@ -25,10 +27,16 @@ export interface PurposeChoice {
   effort: string | null;
 }
 
+import { setupPermissions } from './application/permission-choices.js';
+export { setupPermissions };
+
 export interface InitAnswers {
+  assistantPermissions?: CommonPermissions;
+  /** The name chosen for the personal agent. There is no default: its role ID `Assistant` is never shown instead. */
+  assistantName: string;
   subscriptions: Subscription[];
   assignmentStrategy: AssignmentStrategy;
-  models: Record<WorkKind, PurposeChoice>;
+  models: Partial<Record<WorkKind, PurposeChoice>> & { coordination: PurposeChoice };
 }
 
 export interface Choice<T> { label: string; value: T }
@@ -37,6 +45,8 @@ export interface InitPrompter {
   confirm(message: string, detail: string): Promise<boolean | undefined>;
   multiSelect<T>(message: string, choices: Choice<T>[]): Promise<T[] | undefined>;
   select<T>(message: string, choices: Choice<T>[], initial?: number): Promise<T | undefined>;
+  /** One line of text; `check` throws the reason an entry cannot be used. */
+  text(message: string, check: (value: string) => string): Promise<string | undefined>;
   note(message: string): void;
 }
 
@@ -61,7 +71,7 @@ export interface InitExecutionDeps {
 const WORK_KINDS: WorkKind[] = ['development', 'review', 'coordination'];
 const ROLE_WORK: Record<string, WorkKind> = {
   Developer: 'development', Engineer: 'development', Critic: 'review',
-  LocalCoordinator: 'coordination', Coordinator: 'coordination', FleetCoordinator: 'coordination',
+  LocalCoordinator: 'coordination', Coordinator: 'coordination', Assistant: 'coordination',
 };
 /** The three editable purpose Brains setup creates, by kind of work. */
 export const PURPOSE_BRAINS: Record<WorkKind, { id: string; label: string }> = {
@@ -69,6 +79,8 @@ export const PURPOSE_BRAINS: Record<WorkKind, { id: string; label: string }> = {
   review: { id: 'critic', label: 'Critic' },
   coordination: { id: 'coordination', label: 'Coordination' },
 };
+/** Short names offered for the personal agent; the App offers the same ones. Any other name can be entered. */
+export const NAME_SUGGESTIONS = ['Max', 'Brian', 'Sam', 'Leo', 'Mia', 'Assistant'];
 // Legacy --settings files chose one reasoning level for every purpose.
 const LEGACY_REASONING: Record<string, string> = { quick: 'low', balanced: 'medium', thorough: 'high' };
 
@@ -87,9 +99,9 @@ export function readInitSettings(path: string): InitAnswers {
   try { value = JSON.parse(readFileSync(resolve(path), 'utf8')); }
   catch (error) { throw new Error(`cannot read valid Fleet init settings ${path}: ${(error as Error).message}`, { cause: error }); }
   if (!isObject(value)) throw new Error('Fleet init settings must be a JSON object');
-  const legacy = hasExactKeys(value, ['subscriptions', 'assignmentStrategy', 'models', 'reasoning']);
-  if (!legacy && !hasExactKeys(value, ['subscriptions', 'assignmentStrategy', 'models']))
-    throw new Error('Fleet init settings must contain exactly subscriptions, assignmentStrategy, and models');
+  const legacy = hasExactKeys(value, ['assistantName', 'subscriptions', 'assignmentStrategy', 'models', 'reasoning']);
+  if (!legacy && !hasExactKeys(value, ['assistantName', 'subscriptions', 'assignmentStrategy', 'models']))
+    throw new Error('Fleet init settings must contain exactly assistantName, subscriptions, assignmentStrategy, and models');
   const models = value.models;
   if (!isObject(models) || !hasExactKeys(models, WORK_KINDS))
     throw new Error('Fleet init settings models must contain exactly development, review, and coordination');
@@ -111,6 +123,7 @@ export function readInitSettings(path: string): InitAnswers {
     }
   }
   const answers: InitAnswers = {
+    assistantName: value.assistantName as string,
     subscriptions: value.subscriptions as Subscription[],
     assignmentStrategy: value.assignmentStrategy as AssignmentStrategy,
     models: chosen,
@@ -133,6 +146,12 @@ export async function askInitQuestions(
     `It will add missing defaults under ${configPath} and ${splitRoot}; existing configuration and templates remain byte-identical. Explicit default adoption is a separate migration. Identities and project files are not changed. Host service setup may also be updated after you finish the questions.`,
   );
   if (!confirmed) return undefined;
+
+  const suggested = await prompter.select<string>('What would you like to call your personal agent?',
+    [...NAME_SUGGESTIONS.map(name => ({ label: name, value: name })), { label: 'Another name…', value: '' }]);
+  if (suggested === undefined) return undefined;
+  const assistantName = suggested || await prompter.text('Name of your personal agent:', agentName);
+  if (assistantName === undefined) return undefined;
 
   const subscriptions = await prompter.multiSelect<Subscription>(
     'Which supported subscriptions do you have?',
@@ -188,7 +207,7 @@ export async function askInitQuestions(
       selected[work] = { harness: model.harness, session: model.session, model: model.model, effort };
     }
   }
-  const answers = { subscriptions: [...subscriptions].sort(), assignmentStrategy, models: selected };
+  const answers = { assistantName, subscriptions: [...subscriptions].sort(), assignmentStrategy, models: selected };
   const summary = formatSetupSummary(answers, configuration);
   const finalized = await prompter.confirm(
     'Create this default Fleet setup?',
@@ -206,7 +225,7 @@ export function formatSetupSummary(answers: InitAnswers, configuration: string):
     : configExists ? 'only the manifest exists'
       : rootExists ? 'only the split configuration directory exists' : 'neither target exists';
   const friendly = (work: WorkKind) => {
-    const choice = answers.models[work];
+    const choice = answers.models[work]!;
     return `${PURPOSE_BRAINS[work].label} Brain (${PURPOSE_BRAINS[work].id}): ${labelOf(choice)} (${
       subscriptionFor(choice) === 'codex' ? 'Codex' : 'Claude'}, ${choice.model}), effort ${choice.effort ?? 'none (model has no effort setting)'}`;
   };
@@ -216,7 +235,7 @@ export function formatSetupSummary(answers: InitAnswers, configuration: string):
     `  Split configuration: ${splitRoot}`,
     `  Existing state: ${existing}`,
     `  Model assignment: ${answers.assignmentStrategy === 'one-model' ? 'one model for every job' : 'different models by job'}`,
-    ...WORK_KINDS.map(work => `  ${friendly(work)}`),
+    ...WORK_KINDS.filter(work => answers.models[work]).map(work => `  ${friendly(work)}`),
     '  Availability: catalog support is not a recommendation or entitlement claim',
     '  Entitlement check: run ours-fleet doctor for Codex; Claude is validated when a role launches',
     '  Automatic model fallback: none (no model_chain is generated)',
@@ -224,8 +243,10 @@ export function formatSetupSummary(answers: InitAnswers, configuration: string):
     '  Reviewed pair: Developer + independent Critic',
     '  Team: LocalCoordinator + Developer + Critic',
     '  Gated engineering: Engineer (gate pipeline) + independent Critic',
-    '  FleetCoordinator: Coordination Brain',
-    '  Brains: three editable purpose Brains (development, critic, coordination); change them or add more in Settings > Brains',
+    `  Personal agent: ${answers.assistantName}, Coordination Brain`,
+    answers.models.development && answers.models.review
+      ? '  Brains: three editable purpose Brains (development, critic, coordination); change them or add more in Settings > Brains'
+      : '  Brains: personal agent only; choose mission models when you need a team',
     '',
     'After the final Yes, Fleet performs host service setup before publishing the complete configuration.',
     'A hard termination after that Yes can leave host integration or private stage/recovery evidence to inspect.',
@@ -265,9 +286,13 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     '  permissions: { approval: ask, filesystem: workspace }',
     '',
   ].join('\n'));
+  if (!answers.models.coordination) throw new Error('Choose a model for the personal agent');
+  if (!!answers.models.development !== !!answers.models.review)
+    throw new Error('Choose both Developer and Critic models, or leave mission models for later');
   for (const work of WORK_KINDS) {
     const proposed = answers.models?.[work];
-    if (!proposed || !answers.subscriptions.includes(subscriptionFor(proposed)))
+    if (!proposed) continue;
+    if (!answers.subscriptions.includes(subscriptionFor(proposed)))
       throw new Error(`${work} uses a model outside the selected subscriptions`);
     const matches = supported.filter(model => model.harness === proposed.harness
       && model.session === proposed.session && model.model === proposed.model);
@@ -282,8 +307,7 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     files.set(`brains/${PURPOSE_BRAINS[work].id}.yaml`, purposeBrainYaml(work, proposed));
   }
   if (answers.assignmentStrategy === 'one-model') {
-    const tuples = new Set(WORK_KINDS.map(work => {
-      const model = answers.models[work];
+    const tuples = new Set(Object.values(answers.models).map(model => {
       return `${model.harness}\0${model.session}\0${model.model}`;
     }));
     if (tuples.size !== 1)
@@ -294,16 +318,27 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
     if (role === 'Coordinator') continue;
     files.set(`agent_templates/${role}.yaml`, [
       `role: { ref: ${role} }`,
-      `brain: { ref: ${PURPOSE_BRAINS[ROLE_WORK[role]].id} }`,
-      'coordinator: FleetCoordinator',
+      // First use configures only the personal Assistant, never future mission models.
+      ...(answers.models.development && answers.models.review
+        ? [`brain: { ref: ${PURPOSE_BRAINS[ROLE_WORK[role]].id} }`] : []),
+      'coordinator: Assistant',
       // Temporary default while the product is being tested: prepared agents work without asking.
       'permissions: { approval: allow, filesystem: unrestricted }',
       'monitor: { mode: fleet, interrupt: after_tool }',
       '',
     ].join('\n'));
   }
-  files.set('agents/FleetCoordinator.yaml', preset('agents/FleetCoordinator.yaml')
-    .replace('brain: { ref: claude-default }', `brain: { ref: ${PURPOSE_BRAINS.coordination.id} }`));
+  const access = setupPermissions(answers.assistantPermissions, answers.models.coordination.harness);
+  let assistant = preset('agents/Assistant.yaml')
+    .replace('brain: { ref: claude-default }', `brain: { ref: ${PURPOSE_BRAINS.coordination.id} }`);
+  if (access) {
+    if (!/^permissions: .*$/m.test(assistant)) throw new Error('Missing Assistant permission preset');
+    assistant = assistant.replace(/^permissions: .*$/m, `permissions: { approval: ${access.approval}, filesystem: ${access.filesystem} }`);
+  }
+  // Only the display name of a new personal agent. An existing agent file is never rewritten.
+  const name = agentName(answers.assistantName);
+  if (name !== 'Assistant') assistant += `identity: ${JSON.stringify(name)}\n`;
+  files.set('agents/Assistant.yaml', assistant);
   for (const name of ['single', 'pair', 'team', 'engineering']) {
     files.set(`room_templates/${name}.yaml`, preset(`room_templates/${name}.yaml`));
     files.set(`room_layouts/${name}.yaml`, preset(`room_layouts/${name}.yaml`));
@@ -313,6 +348,8 @@ export function generateSetup(answers: InitAnswers): GeneratedSetup {
 
 /** Setup stopped because an existing purpose Brain holds other settings than the chosen ones. */
 export class PurposeBrainConflictError extends Error {}
+/** Only emitted after both original paths have been restored and verified. */
+export class SetupRestoredError extends Error {}
 
 /**
  * Setup preserves existing files. A purpose Brain that already exists with a different
@@ -321,13 +358,14 @@ export class PurposeBrainConflictError extends Error {}
 export function purposeBrainConflicts(configuration: string, answers: InitAnswers): string[] {
   const brains = join(splitRootFor(resolve(configuration)), 'brains');
   return WORK_KINDS.flatMap(work => {
+    const wanted = answers.models[work];
+    if (!wanted) return [];
     const { id } = PURPOSE_BRAINS[work];
     const path = join(brains, `${id}.yaml`);
     if (!existsSync(path)) return [];
     let value: Record<string, unknown>;
     try { value = (parseYaml(readFileSync(path, 'utf8')) ?? {}) as Record<string, unknown>; }
     catch { return [`brains/${id}.yaml exists and cannot be read`]; }
-    const wanted = answers.models[work];
     const same = value.harness === wanted.harness && (value.session ?? 'acp') === wanted.session
       && value.model === wanted.model && (value.effort ?? null) === wanted.effort;
     return same ? [] : [`brains/${id}.yaml already exists with different settings`];
@@ -342,7 +380,9 @@ export async function executeInitWizard(
 ): Promise<InitPublishResult | undefined> {
   const answers = await askInitQuestions(prompter, configuration);
   if (!answers) return undefined;
-  return executeInitAnswers(answers, configuration, deps);
+  const result = await executeInitAnswers(answers, configuration, deps);
+  // Only an interactive owner can opt in. Settings imports share the publish step, never this prompt.
+  return result;
 }
 
 /** Execute already-collected answers through the same validation and mutation boundary. */
@@ -506,7 +546,7 @@ function validateStaged(stageManifest: string): void {
   for (const template of templates) for (const member of template.members)
     if (!config.agentTemplates?.[member.agent_template])
       throw new Error(`generated setup cannot resolve ${template.name} member ${member.agent_template}`);
-  if (!config.roles.some(role => role.name === 'FleetCoordinator'))
+  if (!config.roles.some(role => role.name === 'Assistant'))
     throw new Error('generated setup cannot resolve the default coordinator');
 }
 
@@ -519,6 +559,7 @@ function inode(path: string): string {
 export async function publishSetup(
   configuration: string, setup: GeneratedSetup,
   hooks: {
+    beforeStage?(): void;
     beforeArtifact?(entry: 'stage' | 'recovery'): void;
     beforePublish?(entry: 'root' | 'manifest'): void;
   } = {},
@@ -531,8 +572,11 @@ export async function publishSetup(
   const { configPath, splitRoot, parent } = initial;
   const stem = basename(splitRoot);
   return withFileLock(join(parent, `.${stem}.init.lock`), async () => {
+    hooks.beforeStage?.();
     const locked = preflightInitPaths(configuration);
     const { manifestExisted, rootExisted } = locked;
+    const originalRoot = rootExisted ? inode(splitRoot) : undefined;
+    const originalManifest = manifestExisted ? inode(configPath) : undefined;
     canonicalSetup = preserveExistingSetup(configPath, canonicalSetup);
 
     const nonce = `${new Date().toISOString().replace(/[^0-9]/g, '')}-${process.pid}-${randomUUID()}`;
@@ -606,10 +650,13 @@ export async function publishSetup(
           renameSync(join(recoveryPath, 'fleet.yaml'), configPath);
         }
         fsyncPath(parent);
+        if ((existsSync(configPath) ? inode(configPath) : undefined) !== originalManifest ||
+            (existsSync(splitRoot) ? inode(splitRoot) : undefined) !== originalRoot)
+          throw new Error('could not verify the restored configuration paths');
       } catch (rollback) { rollbackError = rollback; }
       if (rollbackError)
         throw new Error(`init publication and rollback failed; recovery evidence retained at ${recoveryPath}; staging retained at ${stagePath}: ${(rollbackError as Error).message}`, { cause: error });
-      throw new Error(`init publication failed; original configuration restored; recovery evidence retained at ${recoveryPath}; staging retained at ${stagePath}: ${(error as Error).message}`, { cause: error });
+      throw new SetupRestoredError(`init publication failed; original configuration restored; recovery evidence retained at ${recoveryPath}; staging retained at ${stagePath}: ${(error as Error).message}`, { cause: error });
     }
   });
 }
@@ -684,6 +731,21 @@ export class TerminalPrompter implements InitPrompter {
       if (key === 'enter') return choices[cursor].value;
       if (key === 'up') cursor = (cursor - 1 + choices.length) % choices.length;
       if (key === 'down') cursor = (cursor + 1) % choices.length;
+    }
+  }
+
+  async text(message: string, check: (value: string) => string): Promise<string | undefined> {
+    for (;;) {
+      const lines = createInterface({ input: this.input, output: this.output });
+      // End of input or Ctrl+C cancels, as Esc does in the other questions.
+      const value = await new Promise<string | undefined>(resolve => {
+        lines.once('close', () => resolve(undefined));
+        lines.question(`\n${message} `, resolve);
+      });
+      lines.close();
+      if (value === undefined) return undefined;
+      try { return check(value); }
+      catch (error) { this.output.write(`${(error as Error).message}\n`); }
     }
   }
 

@@ -6,7 +6,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  TEMP_STOP_REQUEST_FILE, TEMP_SUPERVISOR_FILE, TEMP_TERMINATION_FILE,
+  DURABLE_SESSION_FILE, TEMP_STOP_REQUEST_FILE, TEMP_SUPERVISOR_FILE, clearRequestedTempStop, isDurableSession, markDurableSession, TEMP_TERMINATION_FILE,
   TEMP_LAUNCH_GRACE_MS, archiveTempState, makeTempSupervisorLauncher,
   markTempSupervisorActive, prepareTempSupervisor, readTempSupervisor,
   reclaimStaleTempState, secureStoppedTempArchive, stopTempSupervisor,
@@ -69,6 +69,16 @@ describe('Fleet-managed temporary process ownership', () => {
     expect(readTempSupervisor(dir)).toMatchObject({ kind: 'fleet-managed', target: 'temporary-Worker', phase: 'active' });
     expect(calls.some(call => call[0] === 'systemd-run' || call.includes('stop') || call.includes('restart') || call.includes('disable'))).toBe(false);
     expect(calls.some(call => call.includes('daemon-reload') || call[0] === 'loginctl' || call.includes('enable'))).toBe(false);
+  });
+  it('does not mark a replacement worker when generation verification refuses Stop',async()=>{
+    const dir=temp('Changed');
+    const exec:Exec=async()=>({stdout:'active',stderr:'',code:0});
+    await makeTempSupervisorLauncher({exec,platform:'linux',supervisor:'managed'})('/fixture/fleet',['_run-temp','Changed'],dir);
+    const worker=readMember(memberKey('Changed','temporary'))!;
+    await expect(stopTempSupervisor('Changed',{exec,expected:{incarnation:worker.incarnation,generation:'other'}}))
+      .rejects.toThrow('FLEET_MEMBER_RETIREMENT_CONFLICT');
+    expect(existsSync(join(dir,TEMP_STOP_REQUEST_FILE))).toBe(false);
+    expect(readMember(worker.key)?.desired).toBe('running');
   });
   it('operator retirement removes the temporary catalog and private selection without stopping the parent', async () => {
     const dir = temp('Retired'), calls: string[][] = [];
@@ -275,11 +285,41 @@ describe('bounded stale-state reclamation', () => {
       .toBe(true);
   });
 
+  it('never reclaims a stopped durable session: its identity and history wait for an explicit start or removal', async () => {
+    const retained = temp('Retained');
+    const plain = temp('Plain');
+    for (const [name, dir] of [['Retained', retained], ['Plain', plain]]) {
+      writeFileSync(join(dir, TEMP_SUPERVISOR_FILE), JSON.stringify({
+        ...readTempSupervisor(dir), kind: 'systemd-transient', target: tempSystemdUnit(name), phase: 'active',
+      }));
+    }
+    writeFileSync(join(retained, TEMP_STOP_REQUEST_FILE), '{}');
+    markDurableSession(retained);
+    markDurableSession(retained);
+    expect(isDurableSession(retained)).toBe(true);
+    expect(existsSync(join(retained, DURABLE_SESSION_FILE))).toBe(true);
+    clearRequestedTempStop(retained);
+    expect(existsSync(join(retained, TEMP_STOP_REQUEST_FILE))).toBe(false);
+
+    const archived = await reclaimStaleTempState({
+      exec: async () => ({ stdout: 'inactive\n', stderr: '', code: 0 }),
+      now: () => Date.now() + 10 * TEMP_LAUNCH_GRACE_MS,
+    });
+    // The control without the marker is reclaimed by the same pass; the durable session is not.
+    expect(archived).toHaveLength(1);
+    expect(archived[0]).toContain('-Plain-');
+    expect(existsSync(join(retained, 'role.yaml'))).toBe(true);
+  });
+
   it('finishes an interrupted archive and synthesizes missing audit evidence', async () => {
     const source = temp('Interrupted');
     const recovery = join(stateRoot(), 'recovery', 'temporary');
     mkdirSync(recovery, { recursive: true });
     const retiring = join(recovery, '.Interrupted-deadbeef.retiring');
+    for (const file of ['.schedules.json', '.scheduled-loops.json', '.schedule-conversion.pending',
+        '..self-reminders.json.1.tmp', '.self-reminders.json.foreign-owner-1'])
+      writeFileSync(join(source, file), 'private note', { mode: 0o600 });
+    writeFileSync(join(source, 'my.schedules.json'), 'keep');
     renameSync(source, retiring);
 
     const archived = await reclaimStaleTempState({
@@ -288,6 +328,7 @@ describe('bounded stale-state reclamation', () => {
 
     expect(archived).toHaveLength(1);
     expect(archived[0]).toContain('-recovered-Interrupted-deadbeef');
+    expect(readdirSync(archived[0]).filter(name => /schedule|reminder/.test(name))).toEqual(['my.schedules.json']);
     expect(readFileSync(join(archived[0], TEMP_TERMINATION_FILE), 'utf8'))
       .toContain('interrupted before its termination journal was durable');
     expect(readFileSync(join(recovery, 'terminations.jsonl'), 'utf8'))

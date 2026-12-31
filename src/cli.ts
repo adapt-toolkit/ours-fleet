@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+import { configuredAgentTemplate } from './config.js';
+import { OURS_ADDRESS } from './ours-address.js';
 import './runtime-security.js';
-import { beginWorkspaceReplacement, abandonWorkspaceReplacement, discardRetiredWorkspaceReplacement, clearWorkspaceReplacement, confirmWorkspaceReplacement, finishWorkspaceReplacement, readWorkspaceBinding, readWorkspaceReplacement, requiresWorkspaceReplacement, refreshWorkspaceReplacement } from './workspace-replacement.js';
 import { completeTunnelSetup } from './tunnel-setup-completion.js';
 import { readTunnelSetupFile, readTunnelSetupStdin, readTunnelSetupArgument, redeemTunnelSetup, inspectTunnelSetup, verifyTunnelSetupTarget } from './tunnel-setup-input.js';
 import { ensureMinimalSetup } from './minimal-setup.js';
-import { confirmWorkspaceTarget, checkWorkspaceConnector } from './workspace-enrollment.js';
+import { configureWorkspacePort, checkWorkspaceConnector, readWorkspaceBinding } from './workspace-enrollment.js';
+import { sameAccountRealm } from './account-origin.js';
 import { clearPendingTunnelSetup, readPendingTunnelSetup, requiredPortAfterExpiry, savePendingTunnelSetup, setupTunnelPreflight, type PendingTunnelSetup } from './setup-tunnel-preflight.js';
 import { availableWebPort } from './web/available-port.js';
 import QRCode from 'qrcode';
@@ -14,17 +16,20 @@ import { SupervisorOursTools } from './application/supervisor-ours-tools.js';
 import { runTempSupervisor, TEMP_RECYCLE_EXIT } from './temp-supervisor-recovery.js';
 import { spawn as spawnChild } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { realpathSync } from 'node:fs';
 import {
   describeRegistration, refreshServiceRegistrations, registrationDrift, type RegistrationReport,
 } from './supervisor/registration-refresh.js';
 import { join as joinPath, resolve as resolvePath } from 'node:path';
 import { createInterface } from 'node:readline';
-import { Command } from 'commander';
+import { Command, Option } from 'commander';
 import { VERSION } from './version.js';
 import { INIT_COMPLETION_GUIDANCE } from './init-guidance.js';
 import { migrateLegacyStarterPresets, migratePackagedRoleDefaults } from './preset-migration.js';
+import { teamUpgradeNotice } from './assistant-chat/mode.js';
+import { ASSISTANT_AGENT, AssistantMigrationError, PREVIOUS_AGENT, migrateToAssistant } from './assistant-migration.js';
+import { enterExternalWorker, ExternalWorkerFencedError, FLEET_EXTERNAL_WORKER_ENV, fleetAdmissionFence } from './external-worker-fence.js';
 import {
   executeInitAnswers, executeInitWizard, isInteractiveTerminal, publishSetup, readInitSettings,
   TerminalPrompter,
@@ -32,13 +37,15 @@ import {
 import {
   analyzeInstalls, buildInfo, buildLabel, discoverInstalls, runningLabel,
 } from './provenance.js';
-import { agentDir, agentsRoot, tmpRoot, logsRoot, deriveXdgRuntimeDir, defaultConfigPath, stateRoot } from './paths.js';
+import { transcriptAccess } from './assistant-chat/binding.js';
+import { watchdogOutputDir } from './watchdog/run-directory.js';
+import { agentDir, resolveConfigPath, agentsRoot, tmpRoot, logsRoot, deriveXdgRuntimeDir, defaultConfigPath, stateRoot } from './paths.js';
 import { findRole, loadConfig, ROLE_NAME_RE, type AgentSelection } from './config.js';
 import type { YamlMode } from './config-yaml.js';
 import { formatDuration } from './duration.js';
 import { redactSensitive, resolvedPlan, resolvedRolePlan } from './resolved-plan.js';
 import { pickBackend } from './supervisor/index.js';
-import { up, down, type OpsDeps } from './ops.js';
+import type { OpsDeps } from './ops.js';
 import { readRestartLedger, runSupervised, runTemp, SupervisorRecycleRequiredError } from './runner.js';
 import { executeWatchdogRun, runWatchdogAgent } from './watchdog/run.js';
 import { readSchedulerState, resetSchedulerState, runScheduler, type WatchdogSchedulerState } from './watchdog/scheduler.js';
@@ -54,9 +61,10 @@ import { stringify } from 'yaml';
 import { creationBuildNote, formatProvenance, readProvenance } from './creation.js';
 import { doctor } from './doctor.js';
 import {
-  allWarnings, analyzeFleetPermissions, effectivePermissionMode, formatNative,
+  allWarnings, analyzeFleetPermissions, describePermissionMode, effectivePermissionMode, formatNative, permissionCompatibility,
 } from './permissions.js';
 import { AI_DOCS } from './docs.js';
+import { conversationNotice } from './application/lifecycle-summary.js';
 import { renderAgentConfiguration, selectionOrigin, summarizeResolvedLaunch } from './lifecycle-summary.js';
 import { classifyActivity, describeSessionState } from './session/activity.js';
 import type { SessionActivity } from './session/types.js';
@@ -64,14 +72,20 @@ import {
   controlRequest, controlSocketPath, followControl, livenessNote,
 } from './session/control.js';
 import { SessionControlError } from './session/types.js';
+import { FleetError } from './application/errors.js';
+import { SessionManagement } from './application/session-management.js';
+import { RoleSessionControlAdapter } from './application/session-control.js';
 import type { SessionEvent } from './session/types.js';
-import { readScheduledLoops, storedLoopHealth } from './loops/state.js';
-import type { LoopActionResult } from './loops/manager.js';
+import { readScheduledLoops, storedLoopHealth } from './reminders/template-control.js';
+import type { TemplateAction } from './reminders/template-control.js';
 import type {
   OwnerChannelManagementRequest, OwnerChannelManagementResult,
 } from './owner-channel/channel.js';
+import { inManagedEnvironment } from './application/team-authority.js';
+import { isSessionBackend } from './session/backends.js';
 import { startWebConsole } from './web/runtime.js';
 import { requestWebControl, webControlPath } from './web/control.js';
+import type { WorkspaceDevice } from './web/workspace-devices.js';
 import { WebServiceManager } from './web/service.js';
 import { WebAccessStore, passwordAccess, validatePublicOrigin } from './web/access.js';
 import {
@@ -79,28 +93,28 @@ import {
 } from './fleet-proxy.js';
 import {
   beginFleetAuditCollection, consumeFleetAuditCollection, FleetCliExit,
-  setFleetAuditLifecycleCheckpoint, setVerifiedFleetCaller,
+  setFleetAuditLifecycleCheckpoint, setVerifiedFleetCaller, verifiedFleetCaller,
   type FleetAuditAttempt, type FleetCommandOutcomeClass,
 } from './fleet-command-audit.js';
 import './harness/claude-code.js';   // registers the claude-code adapter
 import './harness/codex.js';         // registers the codex adapter
 import './harness/hermes.js';
 import { registerNativeParticipationCommands } from './native-participation-cli.js';
-import { NativeParticipation, nativeHostProfile } from './native-participation.js';
+import { NativeParticipation, nativeHostProfile, nativeParticipationRoot } from './native-participation.js';
 import { registerLayoutCommands } from './rooms-tasks/layout-cli.js';
 import {
   MANAGED_CONFIGURATION_FLAG, assertPinnedConfiguration, enableManagedCli, managedCliReport,
   parseManagedEntry, type ManagedCliReport,
 } from './managed-cli.js';
 import { MANAGED_CLI_WORKFLOW_IDS, type ManagedCliWorkflowId } from './config.js';
-import { registerTemplateCommands, registerTaskCommands, registerRoomCommands } from './rooms-tasks/cli.js';
+import { registerTemplateCommands, registerTaskCommands, registerRoomCommands, registerSessionCommands } from './rooms-tasks/cli.js';
+import { NativeConversations } from './application/native-conversations.js';
 import { RoleCreationService } from './application/role-creation-service.js';
-import { RoleRemovalService } from './application/role-removal-service.js';
 import { RoleRepository } from './application/role-repository.js';
-import { FleetQueryService } from './application/fleet-query-service.js';
-import {
-  executeRestartBatch, RoleLifecycleService,
-} from './application/role-command-service.js';
+import { FleetQueryService, observeManagedSession } from './application/fleet-query-service.js';
+import { redactLogLine, roleLogArgs, StructuredLogService } from './application/log-service.js';
+import type { LifecycleAction } from './application/role-command-service.js';
+import { localLifecycle, localRemoval } from './application/local-lifecycle.js';
 
 // sudo/su shells lack XDG_RUNTIME_DIR, breaking every systemctl/journalctl
 // --user child (supervisor commands, logs, doctor). Derive it before dispatch. (#9)
@@ -115,23 +129,52 @@ const deps = (): OpsDeps => ({
   watchdogService: new WatchdogServiceManager(),
 });
 
-const roleLifecycle = (configPath: string | undefined, operationDeps: OpsDeps) => {
-  const repository = new RoleRepository({ configPath });
-  const query = new FleetQueryService({ repository, supervisor: operationDeps.backend });
-  return new RoleLifecycleService({ repository, ops: operationDeps, configPath,
-    status: async roleId => (await query.detail(roleId)).status });
-};
-
 const die = (e: unknown): never => {
   console.error(String(e instanceof Error ? e.message : e)); throw new FleetCliExit(1);
 };
 
-/** Exec a child with our stdio (logs/attach). */
-const passthrough = (cmd: string, args: string[]) =>
-  new Promise<number>(resolve => {
-    const c = spawnChild(cmd, args, { stdio: 'inherit' });
-    c.on('exit', code => resolve(code ?? 1));
-  });
+function designatedOutputDir(caller: { caller: string; stateDir: string }, target: string) {
+  try {
+    if (!ROLE_NAME_RE.test(caller.caller) || !lstatSync(caller.stateDir).isDirectory()) return;
+    if (resolvePath(caller.stateDir) === resolvePath(agentDir(caller.caller, true)))
+      return watchdogOutputDir(caller.caller, target);
+    if (resolvePath(caller.stateDir) !== resolvePath(agentDir(caller.caller))) return;
+    // Use the supervisor's actual launch configuration, never a CLI -c argument.
+    const cfg = loadConfig(resolveConfigPath(caller.stateDir));
+    const role = findRole(cfg, caller.caller);
+    if (role.identity !== readFileSync(joinPath(caller.stateDir, '.identity'), 'utf8').trim() ||
+        !role.oversee?.some(entry => entry.agent === target) ||
+        !cfg.roles.some(entry => entry.name === target)) return;
+    const dir = agentDir(target);
+    if (lstatSync(dir).isDirectory()) return dir;
+  } catch { /* Missing or inconsistent ownership evidence cannot authorize a read. */ }
+}
+
+// Own output stays on the authenticated lifetime. Oversight is a bounded
+// snapshot: recheck the grant and transcript policy before returning any bytes.
+function managedOutputDir(name: string, follow = false) {
+  if (!ROLE_NAME_RE.test(name)) return die('Invalid role name');
+  const caller = verifiedFleetCaller();
+  if (!caller && !inManagedEnvironment()) return;
+  if (caller?.caller === name) {
+    for (const temporary of [false, true]) {
+      const dir = agentDir(name, temporary);
+      if (resolvePath(dir) === resolvePath(caller.stateDir)) return { dir, check() {} };
+    }
+  }
+  const deny = () => die('Managed sessions may read only their own private output or an assigned non-private snapshot.');
+  if (caller && !follow) {
+    const dir = designatedOutputDir(caller, name);
+    if (dir) {
+      const visible = transcriptAccess(name);
+      if (!visible()) return deny();
+      return { dir, check() {
+        if (!visible() || designatedOutputDir(caller, name) !== dir) deny();
+      } };
+    }
+  }
+  return deny();
+}
 
 const program = new Command()
   .name('ours-fleet')
@@ -157,6 +200,28 @@ program.hook('preAction', (_program, action) => {
 });
 
 const collect = (value: string, previous: string[]) => [...previous, value];
+
+program.command('assistant-chat <mode>')
+  .description('personal agent conversation: on, pause or status')
+  .action(async (mode: string) => {
+    try {
+      if (verifiedFleetCaller()) {
+        const result = await new SupervisorOursTools().assistantChat(mode,randomUUID());
+        const summary = result.application ?? (result.restartRequired ? 'needs_recovery' : result.mode);
+        console.log('Personal chat setting: '+(result.selected??result.code??'unknown')+' ('+(summary??result.state)+').');
+        if (result.state!=='succeeded') throw Error('Check the current session of your personal agent before retrying.');
+        return;
+      }
+      const { chatPreference, setChatPreference } = await import('./assistant-chat/mode.js');
+      if (mode !== 'status') setChatPreference(mode);
+      const preference = chatPreference();
+      console.log(`Personal chat setting: ${preference.mode} (source: ${preference.source}).`);
+      if (preference.source === 'invalid') console.warn('Cannot read the saved preference. Personal delivery is paused.');
+      if (mode === 'on')
+        console.log('After current work finishes, run ours-fleet restart Assistant and reload the App.');
+      if (mode === 'pause') console.log('Personal delivery paused. Previously activated history stays readable. In-flight work may finish.');
+    } catch (error) { die(error); }
+  });
 
 program.command('docs')
   .alias('man')
@@ -214,19 +279,18 @@ function acpStateDir(name: string): string | undefined {
   return undefined;
 }
 
-const CONTACT_CID_RE = /^[A-Fa-f0-9]{64}$/;
 const OWNER_REQUEST_ID_RE = /^[a-f0-9]{64}$/;
 const MAX_INVITE_BYTES = 48 * 1024;
 const MAX_OWNER_UPDATE_BYTES = 1_024;
 
 function ownerChannelStateDir(roleName: string, configuration?: string): string {
   const role = findRole(loadConfig(configuration), roleName);
-  if (role.session !== 'acp' && role.session !== 'codex-app-server')
+  if (!isSessionBackend(role.session))
     throw new Error(`role '${roleName}' uses session '${role.session}', but owner-channel management requires managed control`);
   if (!role.owner_channel)
     throw new Error(`role '${roleName}' has no owner_channel configured`);
-  const stateDir = acpStateDir(roleName);
-  if (!stateDir)
+  const stateDir = agentDir(roleName);
+  if (!existsSync(controlSocketPath(stateDir)))
     throw new Error(`role '${roleName}' is stopped or its authenticated ACP control socket is unavailable`);
   return stateDir;
 }
@@ -243,7 +307,7 @@ async function manageOwnerChannel(
 }
 
 function assertContactCid(cid: string): void {
-  if (!CONTACT_CID_RE.test(cid)) throw new Error('contact CID must be exactly 64 hexadecimal characters');
+  if (!OURS_ADDRESS.test(cid)) throw new Error('contact must be an Ours address of the form <agent ID>@<principal CID>');
 }
 
 function renderSessionEvent(event: SessionEvent): void {
@@ -304,6 +368,21 @@ function parseAgentSelection(raw: string | undefined, kind: 'brain' | 'role'): A
   return { inline: value as Record<string, unknown> };
 }
 
+cOpt(program.command('permission-check').description('list permission mode compatibility risks without starting agents'))
+  .action(opts => {
+    try {
+      const cfg = loadConfig(opts.configuration);
+      for (const role of cfg.roles)
+        console.log('agent', role.name, permissionCompatibility(role) ?? 'no static warning');
+      for (const [id, template] of Object.entries(cfg.agentTemplates ?? {})) {
+        try {
+          const role = cfg.resolveAgentDefinition!('CheckPermission', configuredAgentTemplate(template, id));
+          console.log('template', id, permissionCompatibility(role) ?? 'no static warning');
+        } catch { console.log('template', id, 'unverified. Check the template configuration.'); }
+      }
+    } catch { die(new Error('Cannot inspect permissions. Check the Fleet configuration.')); }
+  });
+
 cOpt(program.command('config').description('validate + print the merged plan (no side effects)'))
   .option('--json', 'emit the stable, versioned, secret-safe resolved plan')
   .option('--yaml-mode <mode>', 'non-plain YAML policy: compat|strict', 'compat')
@@ -336,7 +415,7 @@ cOpt(program.command('config').description('validate + print the merged plan (no
             + `(${r.owner_channel.owners.length} authorized sender(s), `
             + `interrupt=${r.owner_channel.interrupt})`);
         console.log(`    permissions: approval=${r.permissions.approval} `
-          + `filesystem=${r.permissions.filesystem}`);
+          + `filesystem=${r.permissions.filesystem} approval-source=${r.approvalSource ?? 'unknown'}`);
         if (perms?.supported)
           console.log(`    native:      ${formatNative(perms.native)}`
             + `${perms.exact ? '' : ' (not an exact representation)'}`);
@@ -386,48 +465,67 @@ cOpt(program.command('config').description('validate + print the merged plan (no
     } catch (e) { die(e); }
   });
 
-cOpt(program.command('up [names...]').description('create/start every role (or just the named ones)'))
-  .action(async (names, opts) => {
-    try { await up(loadConfig(opts.configuration), names, deps(), opts.configuration); } catch (e) { die(e); }
-  });
-
-cOpt(program.command('down [names...]').description('stop configured roles or exact named temporary roles'))
-  .action(async (names, opts) => {
-    try { await down(loadConfig(opts.configuration), names, deps()); } catch (e) { die(e); }
-  });
-
-cOpt(program.command('restart [names...]').description('re-sync config + bounce, RESUMING context'))
-  .action(async (names: string[], opts) => {
+cOpt(program.command('continuation-check').description('list configured conversation recovery states without starting agents'))
+  .action(async opts => {
     try {
-      const cfg = loadConfig(opts.configuration);
-      // Watchdog names can't collide with role names (config validation
-      // guarantees dispatch is unambiguous), so a name matching a configured
-      // watchdog is always a release, never a role restart. Release each
-      // named watchdog directly instead of handing it to restartRoles, which
-      // only knows about roles and would reject it as unknown (3.2 release path).
-      const { watchdogNames, roleNames } = partitionRestartNames(cfg, names);
-      for (const wn of watchdogNames) {
-        resetSchedulerState(wn);
-        console.log(`released watchdog '${wn}' — scheduler resumes on its next poll`);
-      }
-      // Bare `restart` (no names) restarts every role — that meaning must
-      // survive even though filtering an empty array also yields [].
-      if (names.length === 0 || roleNames.length > 0) {
-        const operationDeps = deps();
-        const lifecycle = roleLifecycle(opts.configuration, operationDeps);
-        await executeRestartBatch(lifecycle, { roleIds: roleNames, mode: 'keep', config: cfg });
-      }
-    } catch (e) { die(e); }
+      const {continuationReport} = await import('./application/continuation.js');
+      for (const {name,state,pending} of continuationReport(loadConfig(opts.configuration).roles))
+        console.log(name, pending ? state+' — ours-fleet cancel-fresh '+name+' '+pending : state);
+    } catch (error) { die(error); }
   });
 
-cOpt(program.command('force-restart [names...]').description('re-sync + bounce FRESH (context wiped)'))
-  .action(async (names, opts) => {
-    try {
-      const cfg = loadConfig(opts.configuration);
-      const operationDeps = deps();
-      const lifecycle = roleLifecycle(opts.configuration, operationDeps);
-      await executeRestartBatch(lifecycle, { roleIds: names, mode: 'fresh', config: cfg });
-    } catch (e) { die(e); }
+type LifecycleFlags={configuration?:string;actionId?:string;workerOwner?:string};
+const lifecycleCommand=(name:string,description:string)=>cOpt(program.command(name).description(description))
+  .option('--action-id <id>','reuse a single named lifecycle request')
+  .addOption(new Option('--worker-owner <hash>').hideHelp());
+
+async function runLifecycle(names:string[],action:LifecycleAction,opts:LifecycleFlags,expectedRequest?:string){
+  const {configuration,actionId,workerOwner}=opts;
+  if(actionId!==undefined && (!/^[A-Za-z0-9_-]{1,200}$/.test(actionId)||names.length!==1))
+    throw Error('Use --action-id with one exact role name.');
+  if(workerOwner!==undefined && (names.length!==1 || !actionId || !/^owner-[a-f0-9]{64}$/.test(actionId)
+      || !/^[a-f0-9]{64}$/.test(workerOwner) || !['restart_fresh','restart_resume'].includes(action)))
+    throw Error('Invalid detached restart request.');
+  const guard=workerOwner!==undefined
+    ? (await import('./owner-channel/restart-guard.js')).ownerRestartGuard(names[0],configuration,workerOwner)
+    : undefined;
+  guard?.();
+  const receipts=await localLifecycle(configuration,deps()).executeBatch({roleIds:names,action,actionId,guard,expectedRequest,
+    onReceipt:receipt=>{
+      const details=[conversationNotice(receipt),receipt.alreadyRunning?'Already running.':'',receipt.recorded===false?'Stop result was not recorded. Check the current session.':'',receipt.error?.message,receipt.awaitingPermission?'Waiting for your permission.':'',
+        receipt.supersededBy?'Superseded by '+receipt.supersededBy+'.':'',receipt.instructionsPending?'Instructions are still pending.':'',
+        receipt.replacementPending?'A new conversation is pending.':'',
+        receipt.applied?.length?'Confirmed '+receipt.applied.join(', ')+'.':''].filter(Boolean);
+      console.log([receipt.roleId,receipt.action,receipt.actionId,receipt.state,...details].join(' '));
+    }});
+  if(receipts.some(r=>r.state!=='succeeded'))throw Error('Check the reported action IDs before retrying.');
+}
+for(const [verb,action,description] of [
+  ['up','start','create/start every role (or just the named ones)'],
+  ['down','stop','stop configured roles or exact named temporary roles'],
+  ['force-restart','restart_fresh','request a new conversation and restart'],
+] as const)lifecycleCommand(verb+' [names...]',description)
+  .action(async(names:string[],opts:LifecycleFlags)=>{
+    try { await runLifecycle(names,action,opts); }catch(e){die(e)}
+  });
+
+lifecycleCommand('cancel-fresh <role> <request>','cancel one pending replacement without changing the running process')
+  .action(async(role:string,request:string,opts:LifecycleFlags)=>{
+    try {await runLifecycle([role],'cancel_fresh',opts,request)}catch(e){die(e)}
+  });
+
+lifecycleCommand('restart [names...]','restart using each adapter’s conversation policy')
+  .action(async(names:string[],opts:LifecycleFlags)=>{
+    try{
+      const {watchdogNames,roleNames}=partitionRestartNames(loadConfig(opts.configuration),names);
+      if(watchdogNames.length && (opts.actionId!==undefined || opts.workerOwner!==undefined))
+        throw Error('A lifecycle action ID must name a role.');
+      for(const name of watchdogNames){
+        resetSchedulerState(name);
+        console.log(`released watchdog '${name}' — scheduler resumes on its next poll`);
+      }
+      if(!names.length || roleNames.length)await runLifecycle(roleNames,'restart_resume',opts);
+    }catch(e){die(e)}
   });
 
 cOpt(program.command('ls').description('list running declared persistent Agent sessions'))
@@ -458,31 +556,48 @@ program.command('attach <name>').description('open the live console (Ctrl-b d to
     const stateDir = acpStateDir(name);
     if (!stateDir) throw new SessionControlError('offline', 'agent session is offline');
     try {
-      const { socket, send } = await followControl(stateDir, message => {
+      const { socket, request } = await followControl(stateDir, message => {
         if ('event' in message) renderSessionEvent(message.event as SessionEvent);
         const result = message.result as { events?: SessionEvent[] } | undefined;
         for (const event of result?.events ?? []) renderSessionEvent(event);
         if (message.ok === false) console.error(`[control] ${String(message.error ?? 'request failed')}`);
       });
-      console.log(`[attached to ${name} via ACP; type a prompt, /permit …, /interrupt, or /detach]`);
-      const input = createInterface({ input: process.stdin });
-      input.on('line', line => {
-        if (line === '/detach') { input.close(); socket.end(); return; }
-        if (line === '/interrupt') { send({ command: 'interrupt' }); return; }
-        const permit = line.match(/^\/permit\s+(\S+)\s+(\S+)$/);
-        if (permit) {
-          send({ command: 'respond_permission', permissionId: permit[1], optionId: permit[2] });
-          return;
+      try {
+        const session = await SessionManagement.console(name, new RoleSessionControlAdapter(stateDir, request));
+        console.log(`[attached to ${name}; type a prompt, /permit …, /interrupt, or /detach]`);
+        console.log(session.generation ? `[generation ${session.generation}]` : '[legacy console, no durable receipts]');
+        const input = createInterface({ input: process.stdin });
+        socket.once('close', () => input.close());
+        if (socket.destroyed) input.close();
+        for await (const line of input) {
+          if (line === '/detach') break;
+          if (!line.trim()) continue;
+          const commandId = randomUUID();
+          try {
+            const permit = line.match(/^\/permit\s+(\S+)\s+(\S+)$/);
+            if (/^\/permit(?:\s|$)/.test(line) && !permit) {
+              console.error('Use /permit <permission-id> <option-id>');
+              continue;
+            }
+            const result = line === '/interrupt' ? await session.interrupt(commandId)
+              : permit ? await session.permission(commandId, permit[1], permit[2])
+              : await session.submit(commandId, line);
+            console.log('[accepted]', JSON.stringify(result.receipt));
+          } catch (error) {
+            console.error(`[control${session.generation ? ' ' + commandId : ''}] ${asControlError(error).message}`);
+          }
         }
-        if (line.trim()) send({ command: 'submit_prompt', text: line });
-      });
-      await new Promise<void>(resolve => socket.once('close', resolve));
+      } finally { socket.end(); }
     } catch (e) { die(e); }
   });
 
 /** Preserve typed control failures and classify only definite missing-session errors as offline. */
 const asControlError = (e: unknown): SessionControlError => {
   if (e instanceof SessionControlError) return e;
+  if (e instanceof FleetError) return new SessionControlError(
+    e.code === 'control_unavailable' ? 'control-unavailable'
+      : e.code === 'offline' || e.code === 'timeout' ? e.code
+      : e.code === 'backend_failure' || e.code === 'internal' ? 'backend' : 'rejected', e.message);
   const message = e instanceof Error ? e.message : String(e);
   return new SessionControlError(
     /can't find session|no server running|session not found/i.test(message) ? 'offline' : 'backend',
@@ -501,15 +616,17 @@ const controlFailure = (name: string, action: string, e: unknown, extra = ''): s
 
 program.command('peek <name> [lines]').description('pane snapshot without attaching')
   .action(async (name, lines) => {
+    const access = managedOutputDir(name);
+    const stateDir = access?.dir ?? acpStateDir(name);
     try {
-      const stateDir = acpStateDir(name);
       if (stateDir) {
-        const response = await controlRequest(stateDir, { command: 'follow', since: 0 });
+        const response = await controlRequest(stateDir, { command: 'events_since', since: 0 }, 2_000);
         if (!response.ok)
           throw new SessionControlError(response.kind ?? 'backend', response.error ?? 'peek failed');
+        access?.check();
         const events = (response.result as { events?: SessionEvent[] } | undefined)?.events ?? [];
         for (const event of events.slice(-(lines ? Number(lines) : 40))) renderSessionEvent(event);
-      } else throw new SessionControlError('offline', 'agent session is offline');
+      } else throw new SessionControlError('control-unavailable', 'session control is unavailable');
     }
     catch (e) { die(controlFailure(name, 'peek', e)); }
   });
@@ -552,38 +669,61 @@ oursToolsCommand.command('call <agent> <tool>').description('call a supervisor M
   });
 
 program.command('send <name> [text...]').description("type into the agent's console")
+  .option('--command-id <id>', 'idempotency key for a receipt-capable supervisor')
+  .option('--session-generation <generation>', 'bind a retry to the original generation')
   .action(async (name, text, opts) => {
     const stateDir = acpStateDir(name);
     if (!text?.length) die('nothing to send: give text');
+    const commandId = opts.commandId ?? randomUUID();
+    let generation: string | undefined;
     try {
-      if (stateDir) {
-        // Returns on queue acceptance: a turn already running is not a failure.
-        const response = await controlRequest(
-          stateDir, { command: 'submit_prompt', text: text.join(' ') });
-        if (!response.ok)
-          throw new SessionControlError(response.kind ?? 'backend', response.error ?? 'prompt rejected');
-        const queued = response.result as { queuedBehind?: number } | undefined;
-        console.log(queued?.queuedBehind
-          ? `queued for ${name} behind ${queued.queuedBehind} running turn(s)`
-          : `queued for ${name}`);
-      } else throw new SessionControlError('offline', 'agent session is offline');
+      if (!stateDir) throw new SessionControlError('offline', 'agent session is offline');
+      const session = await SessionManagement.console(name, new RoleSessionControlAdapter(stateDir));
+      if (!session.generation && (opts.commandId !== undefined || opts.sessionGeneration !== undefined))
+        throw new SessionControlError('rejected', 'This legacy supervisor cannot verify a bound command.');
+      generation = opts.sessionGeneration ?? session.generation;
+      const { receipt } = await session.submit(commandId, text.join(' '), generation);
+      console.log(receipt.queuedBehind
+        ? `queued for ${name} behind ${receipt.queuedBehind} running turn(s)`
+        : `queued for ${name}`);
+      console.log(generation ? JSON.stringify(receipt) : '[legacy console, no durable receipt]');
     } catch (e) {
-      die(controlFailure(name, 'send', e, asControlError(e).kind === 'timeout'
+      const ambiguous = ['timeout', 'backend', 'control-unavailable'].includes(asControlError(e).kind);
+      die(controlFailure(name, 'send', e, ambiguous
         ? '\n  The prompt may already have been delivered — do not assume it was lost.'
+          + (generation ? ` Retry with the same text and --command-id ${commandId} --session-generation ${generation}` : '')
         : ''));
     }
   });
 
 program.command('logs <name>').description('show the role log').option('-f, --follow', 'follow')
   .action(async (name, opts) => {
-    const { cmd, args } = pickBackend().logsArgs(name, opts.follow === true);
-    process.exit(await passthrough(cmd, args));
+    const access = managedOutputDir(name, opts.follow);
+    const temporary = access?.dir === agentDir(name, true);
+    const backend = pickBackend();
+    if (!opts.follow) {
+      const page = await new StructuredLogService(backend).source(name, temporary).tail(200);
+      access?.check();
+      for (const record of page.records) console.log(record.text);
+      return;
+    }
+    const { cmd, args } = roleLogArgs(backend, name, true, temporary);
+    const code = await new Promise<number>((resolve, reject) => {
+      const child = spawnChild(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      for (const [stream, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
+        createInterface({ input: stream, crlfDelay: Infinity })
+          .on('line', line => output.write(redactLogLine(line).text + '\n'));
+      }
+      child.once('error', reject);
+      child.once('close', code => resolve(code ?? 1));
+    });
+    if (code) throw new FleetCliExit(code);
   });
 
 cOpt(program.command('status <name>').description('declared persistent Agent unit/session state'))
   .action(async (name, opts: { configuration?: string }) => {
-    findRole(loadConfig(opts.configuration), name);
-    console.log(await pickBackend().status(name));
+    const role = findRole(loadConfig(opts.configuration), name);
+    console.log(redactLogLine(await pickBackend().status(name)).text);
     // A role outlives the artifact that created it. If a different build is
     // reporting now, its settings may resolve differently than at creation.
     const created = readProvenance(agentDir(name));
@@ -594,11 +734,11 @@ cOpt(program.command('status <name>').description('declared persistent Agent uni
     const ledger = readRestartLedger(agentDir(name));
     if (ledger.circuit === 'open')
       console.log(`HELD DOWN since ${ledger.openedAt ?? ledger.updatedAt} after `
-        + `${ledger.consecutiveImmediateFailures} immediate failures: ${ledger.lastReason}`
+        + `${ledger.consecutiveImmediateFailures} immediate failures: ${redactLogLine(ledger.lastReason).text}`
         + `\n  release it with: ours-fleet restart ${name}`);
     else if (ledger.consecutiveImmediateFailures > 0)
       console.log(`restarts: ${ledger.consecutiveImmediateFailures} consecutive immediate `
-        + `failures, next delay ${ledger.nextDelayMs}ms (${ledger.lastReason})`);
+        + `failures, next delay ${ledger.nextDelayMs}ms (${redactLogLine(ledger.lastReason).text})`);
     // A kill the supervisor never saw leaves no other trace here. Say it out
     // loud rather than letting the absence of a failure streak read as "fine".
     if (ledger.lastTermination?.class === 'abrupt')
@@ -613,28 +753,17 @@ cOpt(program.command('status <name>').description('declared persistent Agent uni
         const status = JSON.parse(readFileSync(modelStatus, 'utf8')) as {
           declaredModel?: string; effectiveModel?: string; heldDown?: boolean;
         };
-        console.log(`model: declared=${status.declaredModel} effective=${status.effectiveModel}`
-          + `${status.heldDown ? ' HELD DOWN (chain exhausted)' : ' (runtime drift)'}`);
+        console.log(`model chain: declared=${status.declaredModel} selection=${status.effectiveModel}`
+          + `${status.heldDown ? ' HELD DOWN (chain exhausted)' : ' (next launch after entitlement/quota failures)'}`);
       } catch { console.log('model: recovery status unreadable (fail-closed)'); }
     }
     const worklog = joinPath(agentDir(name), 'WORKLOG.md');
     if (existsSync(worklog)) console.log(`worklog: ${statSync(worklog).size} bytes`);
-    const stateDir = acpStateDir(name);
-    if (stateDir) {
-      try {
-        const response = await controlRequest(stateDir, { command: 'status' }, 2_000);
-        if (response.ok) {
-          const snapshot = response.result as {
-            readiness?: string; activity?: SessionActivity;
-          };
-          console.log(`session: ${JSON.stringify(response.result)}`);
-          // `readiness` is turn occupancy, never an activity claim: a steered
-          // wake turn runs to completion with readiness pinned at `idle`
-          // (FLEET-002). Say which question each field answers.
-          console.log(describeSessionState(snapshot.readiness, snapshot.activity));
-        }
-      } catch { console.log('managed session control unavailable'); }
-    }
+    const session = await observeManagedSession(agentDir(name), role.session);
+    console.log(`session: ${JSON.stringify(session)}`);
+    const { activeToolCalls, lastUpdateAt } = session.activity;
+    console.log(describeSessionState(session.readiness, activeToolCalls === undefined
+      ? undefined : { activeToolCalls, lastUpdateAt }));
     // Loop health is asked of the live manager first: when its state writes are
     // failing it is the ONLY source that can say so — the stored file is frozen
     // at whatever it last managed to record, which is why a role with every loop
@@ -652,8 +781,8 @@ cOpt(program.command('status <name>').description('declared persistent Agent uni
     }
     if (loopState) {
       const values = Object.values(loopState.loops);
-      const enabled = values.filter(loop => loop.enabled && !loop.operatorDisabled).length;
-      const next = values.filter(loop => loop.enabled && !loop.operatorDisabled)
+      const enabled = values.filter(loop => loop.enabled).length;
+      const next = values.filter(loop => loop.enabled)
         .map(loop => Date.parse(loop.nextDueAt)).filter(Number.isFinite).sort((a, b) => a - b)[0];
       const verdict = storedLoopHealth(loopState, Date.now());
       const health = loopEvidence === 'live' ? loopState.health : verdict.health;
@@ -666,7 +795,7 @@ cOpt(program.command('status <name>').description('declared persistent Agent uni
   });
 
 const loopsCommand = program.command('loops')
-  .description('validate, inspect, and control strict idle-only scheduled agent loops');
+  .description('validate, inspect, and control agent schedule templates');
 
 function loopFailure(error: unknown, json: boolean, code = 1): void {
   const err = error instanceof SessionControlError ? error : undefined;
@@ -727,13 +856,9 @@ function selectLoopConfig(configuration: string | undefined, roleName: string, l
 function renderLoopRows(role: string, state: ReturnType<typeof readScheduledLoops>, loop?: string): string[] {
   if (!state) return [];
   return Object.entries(state.loops).filter(([name]) => !loop || name === loop).map(([name, item]) =>
-    `${role}/${name} ${item.enabled && !item.operatorDisabled ? 'enabled' : 'disabled'} `
-      + `${item.activeRunId ? 'running' : 'idle'} next=${item.nextDueAt} last=${item.lastOutcome ?? 'never'} `
-      + `counts=${item.counts.started}/${item.counts.completed}/${item.counts.failed} `
-      + `skip=${item.counts.skipped}(busy=${item.counts.skippedBusy},missed=${item.counts.skippedMissed})`
-      + (item.missedGap
-        ? ` gap=${item.missedGap.count}@${item.missedGap.fromAt}..${item.missedGap.throughAt}`
-        : ''));
+    `${role}/${name} ${item.enabled?'enabled':'disabled'} next=${item.enabled?item.nextDueAt:'none'} last=${item.lastOutcome??'never'}`
+      + (item.deferred?` deferred=${item.deferred}`:''));
+
 }
 
 cOpt(loopsCommand.command('status [role] [loop]').description('show live or stored loop state'))
@@ -775,7 +900,7 @@ cOpt(loopsCommand.command('reload <role>').description('reload trusted scheduled
   .action(async (roleName, opts) => {
     try {
       const { role } = selectLoopConfig(opts.configuration, roleName);
-      if (role.session !== 'acp' && role.session !== 'codex-app-server')
+      if (!isSessionBackend(role.session))
         throw new Error(`role '${roleName}' has no managed session control`);
       const stateDir = permanentLoopControlDir(roleName);
       if (!stateDir) throw new SessionControlError('control-unavailable',
@@ -800,7 +925,7 @@ for (const command of ['run-now', 'disable', 'enable'] as const) {
     .action(async (roleName, loopName, opts) => {
       try {
         const { role, definitions } = selectLoopConfig(opts.configuration, roleName, loopName);
-        if (role.session !== 'acp' && role.session !== 'codex-app-server')
+        if (!isSessionBackend(role.session))
           throw new Error(`role '${roleName}' has no managed session control`);
         const definition = definitions.find(loop => loop.name === loopName)!;
         if (command === 'enable' && !definition.enabled)
@@ -815,10 +940,10 @@ for (const command of ['run-now', 'disable', 'enable'] as const) {
         });
         if (!response.ok)
           throw new SessionControlError(response.kind ?? 'backend', response.error ?? 'loop control failed');
-        const result = response.result as LoopActionResult;
+        const result = response.result as TemplateAction;
         if (opts.json) console.log(JSON.stringify({ schemaVersion: 1, ok: true, role: roleName, loop: loopName, ...result }));
         else console.log(`${roleName}/${loopName}: ${result.state}${result.runId ? ` ${result.runId}` : ''}`);
-        if (command === 'run-now' && result.state !== 'started') process.exitCode = 3;
+        if (command === 'run-now' && result.state !== 'queued') process.exitCode = 3;
       } catch (error) {
         loopFailure(error, opts.json === true,
           error instanceof SessionControlError
@@ -903,9 +1028,9 @@ cOpt(ownerContactCommand.command('list <Role>')
       const result = await manageOwnerChannel(role, opts.configuration, { action: 'contact_list' });
       if (result.action !== 'contact_list') throw new Error('unexpected owner-channel response');
       if (!result.contacts.length) { console.log('(no contacts)'); return; }
-      console.log('CID\tNAME\tSTATUS\tKIND\tHUMAN');
+      console.log('ADDRESS\tNAME\tSTATUS\tKIND');
       for (const contact of result.contacts) console.log([
-        contact.cid, contact.name, contact.status, contact.kind ?? '', contact.human?.name ?? '',
+        contact.cid, contact.name, contact.status, contact.kind ?? '',
       ].join('\t'));
     } catch (e) { die(e); }
   });
@@ -1117,11 +1242,14 @@ cOpt(program.command('watchdog-report <name> [runId]')
     } catch (e) { die(e); }
   });
 
-cOpt(program.command('rm <name>').description('stop + remove a role (temporary evidence is archived)'))
+cOpt(program.command('rm <name>').description('archive and remove a role, or hide a saved Ours session for Restore'))
+  .option('--acknowledge-coordinator', 'legacy option, coordinator contacts are preserved')
+  .option('--action-id <id>', 'reuse a saved session removal request')
   .action(async (name, opts) => {
     try {
-      await new RoleRemovalService({ configPath: opts.configuration, ops: deps() }).removeDirect({
+      await localRemoval(opts.configuration, deps()).removeDirect({
         actor: { kind: 'local_control', surface: 'cli' }, role: name,
+        coordinatorAcknowledged: opts.acknowledgeCoordinator, actionId: opts.actionId,
       });
     } catch (e) { die(e); }
   });
@@ -1163,7 +1291,7 @@ cOpt(program.command('spawn [name]').description('spawn a new agent (permanent b
       const creation = new RoleCreationService({ configPath: opts.configuration,
         ops: creationDeps, binPath, journal: false });
       if (o.dryRun) {
-        const result = creation.previewSpawn({ origin: 'direct', options: o }).preview;
+        const result = (await creation.reviewSpawn(o)).plan.preview;
         if (o.json) {
           process.stdout.write(`${JSON.stringify({
             schemaVersion: result.schemaVersion,
@@ -1197,7 +1325,8 @@ cOpt(program.command('spawn [name]').description('spawn a new agent (permanent b
         console.log(`  ${result.harness}/${result.session}`
           + `${result.model ? ` model=${result.model}` : ''}`
           + (result.permissionMode
-            ? `; permission=${result.permissionMode.fleetMode} native=${result.permissionMode.nativeMode}`
+            ? '; '+(describePermissionMode(result.harness,result.permissionMode) ??
+              `permission=${result.permissionMode.fleetMode} native=${result.permissionMode.nativeMode}`)
             : '') + '; '
           + `monitor=${result.monitor.mode} interrupt=${result.monitor.interrupt}`);
         if (result.inherited.length)
@@ -1223,8 +1352,8 @@ cOpt(program.command('spawn [name]').description('spawn a new agent (permanent b
           + `at ${lastProvenance.createdAt} (${lastProvenance.lifetime})`);
         for (const line of formatProvenance(lastProvenance)) console.log(line);
       }
-      console.log(`  permission=${plannedPermissionMode.fleetMode} `
-        + `native=${plannedPermissionMode.nativeMode}`);
+      console.log('  '+(describePermissionMode(created.plan.preview.resolvedRole.harness,plannedPermissionMode)
+        ?? `permission=${plannedPermissionMode.fleetMode} native=${plannedPermissionMode.nativeMode}`));
       console.log(`  ${renderAgentConfiguration(summarizeResolvedLaunch(
         created.plan.preview.resolvedRole, {
           role: selectionOrigin(o.role ?? o.agentDefinition?.role),
@@ -1335,7 +1464,7 @@ serviceCommand.command('refresh')
     printRegistrations(reports, opts.json);
     if (!opts.json && reports.some(report => report.running === 'stale'))
       console.log('A running service still uses another release. Restart it when convenient, '
-        + 'e.g. systemctl --user restart ours-fleet.service; agents resume through their supervisor.');
+        + 'e.g. systemctl --user restart ours-fleet.service; agents restart through their supervisor.');
   });
 
 cOpt(program.command('init').description('add missing Fleet defaults while preserving existing configuration')
@@ -1350,7 +1479,7 @@ cOpt(program.command('init').description('add missing Fleet defaults while prese
           for (const d of [agentsRoot(), tmpRoot(), logsRoot()]) mkdirSync(d, { recursive: true });
           for (const message of await pickBackend().init(binPath)) console.log(message);
         },
-        publish: publishSetup,
+        publish: (path: string, setup: Parameters<typeof publishSetup>[1]) => publishSetup(path, setup),
       };
       const result = opts.settings
         ? await executeInitAnswers(readInitSettings(opts.settings), configuration, initDeps)
@@ -1390,7 +1519,7 @@ cOpt(program.command('migrate-agent-templates')
   });
 
 cOpt(program.command('migrate-role-defaults')
-  .description('dry-run adoption of exact revision-3 role defaults; add --write to apply atomically')
+  .description('preview adoption of recognized packaged role defaults; add --write to apply atomically')
   .option('--write', 'apply the reviewed migration and retain a private recovery backup'))
   .action((opts: { configuration?: string; write?: boolean }) => {
     try {
@@ -1399,11 +1528,37 @@ cOpt(program.command('migrate-role-defaults')
       for (const path of result.removals) console.log(`Remove ${path}`);
       for (const path of result.replacements) console.log(`Replace ${path}`);
       for (const path of result.additions) console.log(`Add ${path}`);
-      for (const path of result.preserved) console.log(`Preserve customized ${path}`);
+      for (const path of result.customized) console.log(`Preserve customized ${path}`);
+      for (const path of result.conflicts) console.log(`Customized Coordinator kept at ${path}. Review its team instructions before relying on automatic launch.`);
+      const notice = teamUpgradeNotice();
+      if (notice) console.log(notice);
       console.log(`Staging path: ${result.stagingPath}`);
       console.log(`Recovery backup: ${result.backupPath}`);
       if (!result.write) console.log('Re-run with --write to adopt only these exact recognized defaults.');
     } catch (error) { die(error); }
+  });
+
+cOpt(program.command('migrate-assistant')
+  .description(`dry-run renaming the default coordinator Agent ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT}, keeping its data; add --write (with Fleet stopped) to apply`)
+  .option('--write', 'apply it; refuses while the supervisor, web, watchdogs or the Agent run')
+  .option('--json', 'print one JSON report'))
+  .action(async (opts: { configuration?: string; write?: boolean; json?: boolean }) => {
+    try {
+      const result = await migrateToAssistant(opts.configuration ?? defaultConfigPath(), { write: opts.write });
+      if (opts.json) { console.log(JSON.stringify({ version: 1, ...result })); return; }
+      if (result.state === 'current') { console.log(`Already migrated: the coordinator Agent is ${ASSISTANT_AGENT}.`); return; }
+      if (result.state === 'absent') { console.log(`No ${PREVIOUS_AGENT} Agent; nothing to migrate.`); return; }
+      console.log(result.write ? `Migrated ${PREVIOUS_AGENT} to ${ASSISTANT_AGENT}.` : 'Dry run only; no files were changed.');
+      for (const action of result.actions) console.log(action);
+      for (const note of result.notes ?? []) console.log(`Note: ${note}`);
+      if (result.backupPath) console.log(`Recovery backup: ${result.backupPath}`);
+      if (!result.write) console.log('Stop Fleet, then re-run with --write to apply.');
+    } catch (error) {
+      if (!opts.json) die(error);
+      const code = error instanceof AssistantMigrationError ? error.code : 'ASSISTANT_MIGRATION_FAILED';
+      console.log(JSON.stringify({ version: 1, state: 'refused', error: { code, message: error instanceof Error ? error.message : String(error) } }));
+      process.exit(1);
+    }
   });
 
 const webCommand = cOpt(program.command('web').description('start the Fleet HTTP service used by the App'))
@@ -1456,6 +1611,9 @@ webServe
   .option('--pairing', 'configure trusted-browser pairing mode')
   .action(async opts => {
     try {
+      // A foreground service would inherit the agent's launch veto and reject Owner actions.
+      if (inManagedEnvironment())
+        throw new Error('Run web serve from an owner shell outside the managed agent session, or use the installed web service.');
       const accessNotice = configureWebAccess(opts);
       const consoleServer = await startWebConsole({
         configPath: opts.configuration, port: opts.port,
@@ -1510,68 +1668,44 @@ webCommand.command('uninstall').description('stop and uninstall the owner web se
     catch (e) { die(e); }
   });
 
-async function workspaceEnrollmentCommand(opts: { file?: string; configuration?: string; preserveProfile?: boolean; migrateAppOrigin?: boolean; check?: boolean; resume?: boolean; stdin?: boolean; replaceRegistration?: boolean; abandonReplacement?:boolean;discardRetiredReplacement?:boolean }, setupTunnel = false, argument?: string): Promise<void> { try {
-    if(opts.discardRetiredReplacement){
-      if(!setupTunnel || argument!==undefined || opts.file || opts.stdin || opts.check || opts.resume || opts.migrateAppOrigin || opts.replaceRegistration || opts.configuration || opts.abandonReplacement)throw Error('--discard-retired-replacement takes no payload or other setup options');
-      discardRetiredWorkspaceReplacement();process.stdout.write('Retired replacement recovery discarded. This host has no working registration: the old service was stopped and linked devices revoked. After removing the failed successor in the App, use a fresh command to complete a new registration. Installation data and the old local binding are preserved.\n');return;
-    }
-    if(opts.abandonReplacement){
-      if(!setupTunnel || argument!==undefined || opts.file || opts.stdin || opts.check || opts.resume || opts.migrateAppOrigin || opts.replaceRegistration || opts.configuration)throw Error('--abandon-replacement takes no payload or other setup options');
-      await abandonWorkspaceReplacement();process.stdout.write('Unsent or rejected replacement abandoned; existing local setup preserved. Obtain a fresh App command for another setup.\n');return;
-    }
+async function workspaceEnrollmentCommand(opts: { file?: string; configuration?: string; preserveProfile?: boolean; migrateAppOrigin?: boolean; check?: boolean; resume?: boolean; stdin?: boolean; replaceRegistration?: boolean }, setupTunnel = false, argument?: string): Promise<void> { try {
     if (setupTunnel && opts.check && opts.resume) throw Error('Use either --check or --resume');
     if (setupTunnel && (opts.check || opts.resume) && (argument !== undefined || opts.file || opts.stdin || opts.migrateAppOrigin || opts.replaceRegistration)) throw Error('--check and --resume take no payload or migration flag');
     if (setupTunnel && opts.check) { await setupTunnelPreflight(); await checkWorkspaceConfiguration(opts.configuration ?? defaultConfigPath()); process.stdout.write('Tunnel setup prerequisites are available.\n'); return; }
     let pending: PendingTunnelSetup;
     if (setupTunnel && opts.resume) {
-      const replacement=readWorkspaceReplacement();
-      if(replacement){
-        if(opts.configuration && resolvePath(opts.configuration)!==replacement.configuration)throw Error('Resume replacement with its original configuration');
-        await setupTunnelPreflight();
-        const result=await finishWorkspaceReplacement(replacement);
-        pending={appOrigin:replacement.payload.appOrigin,origin:result.origin,hostWorkspaceId:result.hostWorkspaceId,rootCid:result.rootCid,challenge:replacement.payload.challenge,configuration:replacement.configuration};
-        savePendingTunnelSetup(pending);clearWorkspaceReplacement();
-      }else{
-        pending=readPendingTunnelSetup();
-        if (opts.configuration && resolvePath(opts.configuration)!==pending.configuration) throw Error(`This setup started with configuration ${pending.configuration}; resume it without --configuration`);
-        await setupTunnelPreflight();
-      }
+      pending=readPendingTunnelSetup();
+      if (opts.configuration && resolvePath(opts.configuration)!==pending.configuration) throw Error(`This setup started with configuration ${pending.configuration}; resume it without --configuration`);
+      await setupTunnelPreflight();
     }
     else {
       if (argument === undefined && !opts.file && !opts.stdin) throw Error('setup-tunnel requires an App grant argument, --file <path>, or --stdin (or --resume to finish an interrupted setup)');
       if (Number(argument !== undefined) + Number(!!opts.file) + Number(!!opts.stdin) > 1) throw Error('Use one payload argument, --file, or --stdin');
       if (opts.stdin && process.stdin.isTTY) throw Error('--stdin requires a pipe; use an owned private --file instead');
       const input=setupTunnel ? (argument !== undefined ? readTunnelSetupArgument(argument) : opts.stdin ? await readTunnelSetupStdin() : readTunnelSetupFile(opts.file!)) : undefined;
-      const previous=setupTunnel ? readWorkspaceBinding() : undefined;
-      const replacement=setupTunnel ? readWorkspaceReplacement() : undefined;
-      if(replacement && !opts.replaceRegistration)throw Error('An unfinished replacement exists. Run setup-tunnel --resume, use a fresh command for the same target with --replace-registration, or --abandon-replacement when retirement was never sent or definitively rejected. If retirement and cleanup completed but the successor cannot be recovered, remove the successor in the App and use --discard-retired-replacement');
-      if(replacement && resolvePath(opts.configuration ?? defaultConfigPath())!==replacement.configuration)throw Error('Replacement requires its original configuration');
-      const target=previous && !replacement ? await inspectTunnelSetup(input!) : undefined;
-      const different=previous && !replacement && (!target || requiresWorkspaceReplacement(previous,target,opts.migrateAppOrigin));
-      if(different && !(await confirmWorkspaceReplacement(previous!,opts.replaceRegistration))){if(!process.stdin.isTTY)throw Error('Replacement confirmation required; existing setup and grant preserved');return;}
+      const previous=readWorkspaceBinding();
+      // A host moves to another workspace only after that workspace was removed in the App and added
+      // again (D-4); the account, not this host, retires the old registration.
+      const target=setupTunnel && previous ? await inspectTunnelSetup(input!) : undefined;
+      if(previous && target && !sameAccountRealm(target,previous) && !opts.migrateAppOrigin)
+        throw Error('Account deployment change (origin or account path) requires explicit --migrate-app-origin; existing setup and grant preserved');
+      if(previous && target && target.workspaceId!==previous.workspaceId && !opts.replaceRegistration)
+        throw Error('This host is bound to another workspace. If that workspace was removed in the App, run setup again with --replace-registration; existing setup and grant preserved');
       if (setupTunnel) { await setupTunnelPreflight(); await checkWorkspaceConfiguration(opts.configuration ?? defaultConfigPath()); }
-      let payload=setupTunnel ? await redeemTunnelSetup(input!) : readWorkspacePayload(opts.file!);
+      const payload=setupTunnel ? await redeemTunnelSetup(input!) : readWorkspacePayload(opts.file!);
       verifyTunnelSetupTarget(target,payload);
-      const replace=previous && !replacement && requiresWorkspaceReplacement(previous,{workspaceId:payload.challenge.workspaceId,serverCid:payload.serverCid,appOrigin:payload.appOrigin},opts.migrateAppOrigin);
-      if(replacement){refreshWorkspaceReplacement(replacement,payload,opts.configuration ?? defaultConfigPath());payload=replacement.payload;}
+      const replacingWorkspace=previous && opts.replaceRegistration && previous.workspaceId!==payload.challenge.workspaceId ? previous.workspaceId : undefined;
       checkWorkspaceConnector(payload);
       if (setupTunnel) await ensureMinimalSetup(opts.configuration ?? defaultConfigPath());
-      let result: {origin:string;hostWorkspaceId:string;rootCid:string};
-      if(replacement){
-        result=await finishWorkspaceReplacement(replacement);
-      }else if(replace){
-        const record=await beginWorkspaceReplacement(previous!,payload,opts.configuration ?? defaultConfigPath());
-        result=await finishWorkspaceReplacement(record);
-      }else result=await enrollWorkspace(payload,opts.configuration,{migrateAppOrigin:opts.migrateAppOrigin,preserveProfile:setupTunnel || opts.preserveProfile});
-      pending={appOrigin:payload.appOrigin,origin:result.origin,hostWorkspaceId:result.hostWorkspaceId,rootCid:result.rootCid,challenge:payload.challenge,configuration:resolvePath(opts.configuration ?? defaultConfigPath())};
-      // Keep both the replacement capability and the proof until the next recovery record is durable.
-      if (setupTunnel) { savePendingTunnelSetup(pending);clearWorkspaceReplacement(); }
+      const result=await enrollWorkspace(payload,opts.configuration,{migrateAppOrigin:opts.migrateAppOrigin,preserveProfile:setupTunnel || opts.preserveProfile,replacingWorkspace});
+      pending={appOrigin:payload.appOrigin,...(payload.accountBasePath?{accountBasePath:payload.accountBasePath}:{}),origin:result.origin,hostWorkspaceId:result.hostWorkspaceId,challenge:payload.challenge,configuration:resolvePath(opts.configuration ?? defaultConfigPath())};
+      if (setupTunnel) savePendingTunnelSetup(pending);
     }
     try {
       await finishWorkspaceService(pending,opts.resume ? pending.configuration : opts.configuration,setupTunnel);
     } catch (error) {
       if (!setupTunnel) throw error;
-      throw Error(`${error instanceof Error ? error.message : String(error)}\nThis host is already bound to the workspace; do not request a new command. Fix the problem above, then run: ours-fleet setup-tunnel --resume`);
+      throw Error(`${error instanceof Error ? error.message : String(error)}\nFix the problem above, then run ours-fleet setup-tunnel --resume while the setup challenge is valid.`);
     }
     if (setupTunnel) {
       await completeTunnelSetup({link:()=>requestWebControl('link-device'),qr:code=>QRCode.toString(code,{type:'terminal',small:true}),write:text=>new Promise<void>((resolve,reject)=>{
@@ -1580,14 +1714,14 @@ async function workspaceEnrollmentCommand(opts: { file?: string; configuration?:
       }),clear:clearPendingTunnelSetup});
     } else {
       const link=await requestWebControl('link-device');const code=Buffer.from(JSON.stringify(link)).toString('base64url');
-      process.stdout.write('Root proof submitted; account setup is ready only after tunnel health and binding verification.\nPrivate single-use device code:\n');
+      process.stdout.write('Workspace bound; account setup is ready only after tunnel health verification.\nPrivate single-use device code:\n');
       process.stdout.write(await QRCode.toString(code,{type:'terminal',small:true}));process.stdout.write('\n'+code+'\n');
       clearPendingTunnelSetup();
     }
 
   }catch(error){die(error);} }
 
-/** Everything after the root proof: supervised web service, its bound port, and the tunnel target. Safe to repeat. */
+/** Everything after enrollment: supervised web service, its bound port, and the tunnel target that binds the workspace. Safe to repeat. */
 async function finishWorkspaceService(pending: PendingTunnelSetup, configuration: string | undefined, record: boolean): Promise<void> {
     if(!existsSync(new WebAccessStore().path))configureWebAccess({pairing:true});
     // Once the challenge has expired the account can no longer retarget the tunnel. Decide before touching a running service.
@@ -1612,31 +1746,32 @@ async function finishWorkspaceService(pending: PendingTunnelSetup, configuration
       await manager.retainBoundPort(binPath,bound.port,configuration,{bind:'127.0.0.1',publicOrigin:pending.origin});
       await waitForControl();
     }
-    if(requiredPort===undefined){
+    if(requiredPort===undefined && pending.confirmedPort!==bound.port){
       // Record the request first: if its answer is lost, a later resume must not assume the default target.
       if(record){pending={...pending,confirmedPort:undefined,requestedPorts:[...(pending.requestedPorts ?? []),bound.port]};savePendingTunnelSetup(pending);}
-      await confirmWorkspaceTarget(pending,pending.hostWorkspaceId,pending.rootCid,bound.port,error=>{process.stderr.write(`The enrollment contact could not be removed from Messenger (${error instanceof Error ? error.message : String(error)}); it can be removed there by hand.\n`);});
+      // The single-use challenge binds the workspace here; it is consumed only once the target is configured.
+      await configureWorkspacePort(pending,pending.hostWorkspaceId,bound.port);
+      // The connector refuses to run while its tunnel still leads to this host's earlier address.
+      await requestWebControl('reopen-tunnel');
       if(record) savePendingTunnelSetup({...pending,confirmedPort:bound.port});
-    } else if(bound.port!==requiredPort)throw Error(`The setup window has expired and the tunnel points at port ${requiredPort}, but this host could only bind port ${bound.port}. Free port ${requiredPort} on this host`);
+    } else if(requiredPort!==undefined && bound.port!==requiredPort)throw Error(`The setup window has expired and the tunnel points at port ${requiredPort}, but this host could only bind port ${bound.port}. Free port ${requiredPort} on this host`);
     rmSync(joinPath(stateRoot(),'web','port-selection.json'),{force:true});
 }
 
 cOpt(program.command('workspace-enroll').description('enroll this host using a private account setup file'))
   .requiredOption('--file <path>', 'owned private payload file')
   .option('--preserve-profile', 'retain the existing human profile without creating or rewriting it')
-  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account origin after verified signed proof')
+  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account deployment (origin or account path)')
   .action(async opts => workspaceEnrollmentCommand(opts));
 
 cOpt(program.command('setup-tunnel').argument('[payload]', 'minimal one-use v2 App grant (appears in shell history and process listings)')
   .configureOutput({outputError: (_message, write) => write('Invalid setup-tunnel command; run ours-fleet setup-tunnel --help.\n')}).description('connect an installed host using scoped expiring App credentials; preserves identities and agent configuration'))
-  .option('--file <path>', 'owned private App grant or legacy payload file (chmod 600)')
+  .option('--file <path>', 'owned regular App grant or setup payload file')
   .option('--stdin', 'read the private App grant or legacy payload from a pipe')
   .option('--check', 'only verify host prerequisites; changes nothing and needs no payload')
-  .option('--resume', 'finish an interrupted replacement or setup; needs no new payload')
-  .option('--discard-retired-replacement', 'forget a failed successor after retirement and local cleanup; remove it in the App first')
-  .option('--abandon-replacement', 'discard an unsent or definitively rejected replacement after checking its private receipt')
-  .option('--replace-registration', 'confirm retirement of the existing account registration when the new one differs')
-  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account origin after verified signed proof')
+  .option('--resume', 'finish an interrupted setup; needs no new payload')
+  .option('--replace-registration', 'bind this host to a new workspace after its previous workspace was removed in the App')
+  .option('--migrate-app-origin', 'explicitly migrate the same workspace to its new account deployment (origin or account path)')
   .action(async (payload, opts) => workspaceEnrollmentCommand(opts, true, payload));
 
 program.command('link-device').description('create a single-use workspace device connection code (expires in five minutes)')
@@ -1648,6 +1783,25 @@ program.command('link-device').description('create a single-use workspace device
       process.stdout.write(await QRCode.toString(code,{type:'terminal',small:true}));
       process.stdout.write('\n'+code+'\n');
     } catch(e) { die(e); }
+  });
+
+program.command('devices').description('list the devices linked to this workspace, or remove one')
+  .option('--remove <id>', 'end this device\'s access now and close everything it has open')
+  .option('--json', 'print the list as JSON')
+  .action(async (opts: { remove?: string; json?: boolean }) => {
+    try {
+      if (opts.remove !== undefined) {
+        const result = await requestWebControl({ command: 'remove-device', id: opts.remove });
+        if (!result?.removed) throw new Error('No linked device has this ID. Run ours-fleet devices to see them.');
+        process.stdout.write('Device removed. To use it again, link it with a new code.\n');
+        return;
+      }
+      const devices = ((await requestWebControl('list-devices'))?.devices ?? []) as WorkspaceDevice[];
+      const linked = devices.filter(device => device.revokedAt === null);
+      if (opts.json) { process.stdout.write(JSON.stringify(linked) + '\n'); return; }
+      if (!linked.length) { process.stdout.write('No linked devices. Run ours-fleet link-device to add one.\n'); return; }
+      for (const device of linked) process.stdout.write(`${device.id}  ${device.label}  last used ${new Date(device.lastUsedAt).toISOString()}\n`);
+    } catch (e) { die(e); }
   });
 
 webCommand.command('revoke-all').description('revoke all trusted browsers and active web sessions')
@@ -1691,6 +1845,15 @@ registerNativeParticipationCommands(program);
 registerLayoutCommands(program, cOpt);
 registerTemplateCommands(program, cOpt);
 registerTaskCommands(program, cOpt);
+registerSessionCommands(program, cOpt, configPath => {
+  const native = new NativeConversations();
+  return new FleetQueryService({ repository: new RoleRepository({ configPath }), supervisor: pickBackend(),
+    nativeParticipants: async () => {
+      if (!existsSync(nativeParticipationRoot())) return [];
+      await native.initialize();
+      return native.list();
+    } }).list(true);
+});
 registerRoomCommands(program, cOpt);
 
 program.command('_wait-daemon <name>', { hidden: true }).description('internal: service startup readiness')
@@ -1753,6 +1916,30 @@ cOpt(program.command('_run-watchdogs', { hidden: true }))
   });
 
 async function parseFleetCli(): Promise<void> {
+  const workerOperation = process.env[FLEET_EXTERNAL_WORKER_ENV];
+  if (workerOperation) {
+    // Only this process: a worker's own nested workers register themselves.
+    delete process.env[FLEET_EXTERNAL_WORKER_ENV];
+    try { enterExternalWorker(workerOperation); }
+    catch (error) {
+      if (!(error instanceof ExternalWorkerFencedError)) throw error;
+      console.error(`error: ${error.message}`);
+      throw new FleetCliExit(1, 'runtime', 'not_started');
+    }
+  }
+  // Maintenance fence: while migrate-assistant holds it, or its journal records an
+  // unfinished migration, this release admits only the migration itself and
+  // commands that read nothing from Fleet state.
+  const fenced = fleetAdmissionFence();
+  if (fenced) {
+    const args = process.argv.slice(2);
+    const command = args.find(arg => !arg.startsWith('-'));
+    const admitted = command === undefined || ['docs', 'man', 'help', 'version', 'migrate-assistant'].includes(command);
+    if (!admitted) {
+      console.error(`error: FLEET_MAINTENANCE_FENCED: ours-fleet ${command} did not start: Fleet is fenced for ${fenced}`);
+      throw new FleetCliExit(1, 'runtime', 'not_started');
+    }
+  }
   const spawnIndex = process.argv.indexOf('spawn');
   if (spawnIndex >= 0 && process.argv.slice(spawnIndex + 1).some(arg =>
     arg === '--harness' || arg.startsWith('--harness=') || arg === '--model' || arg.startsWith('--model='))) {
@@ -1783,6 +1970,20 @@ async function runFleetCli(): Promise<void> {
       throw new FleetCliExit(1, 'validation', 'not_started');
     }
     await parseFleetCli(); return;
+  }
+  // A managed harness may start its stdio MCP before the runner binds
+  // control. Wait only for a missing socket, never retry an audit request.
+  if (process.argv.length === 4 && process.argv[2] === 'participation' && process.argv[3] === 'mcp') {
+    const path = controlSocketPath(stateDir);
+    const deadline = performance.now() + 6_000;
+    while (performance.now() < deadline) {
+      try {
+        if (lstatSync(path, { throwIfNoEntry: false })) break;
+      } catch {
+        break; // Let controlRequest report the original access or path error.
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
   }
   const requestId = randomUUID();
   let attempt: FleetAuditAttempt;

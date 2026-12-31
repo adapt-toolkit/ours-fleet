@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect } from 'vitest';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,16 @@ it('real stdio bridge preserves MCP discovery and streams files in bridge cwd; E
   const calls: any[] = [];
   const payload = Buffer.alloc(200_000, 65);
   writeFileSync(join(root, 'input.bin'), payload);
+  const observations: string[] = [];
+  let turn = ['turn'];
+  let generation = 1;
+  let switchDuringRead = false;
   const sdk = {
+    getMessages: async () => {
+      if (switchDuringRead) turn = ['turn'];
+      return { messages:[{ direction:'in', message_kind:'text', text:'Telegram',
+        wire_id:'a'.repeat(64), from:{address:agentId('Outsider') + '@'+'b'.repeat(64)} }], remaining:0 };
+    },
     uploadFile: async (body: ReadableStream<Uint8Array>, meta: any) => {
       expect(Buffer.from(await new Response(body).arrayBuffer())).toEqual(payload);
       calls.push(meta);
@@ -35,7 +45,11 @@ it('real stdio bridge preserves MCP discovery and streams files in bridge cwd; E
     socket: join(root, 'm.sock'),
     capability: 'test-capability',
     generation: 1,
-    runtime: { admit: async () => () => {} } as unknown as AgentOursRuntime,
+    runtime: { admit: async () => () => {}, get snapshot(){
+      return {cid:agentId('Agent') + '@'+'c'.repeat(64),phase:'READY',generation};
+    } } as unknown as AgentOursRuntime,
+    currentTurn: () => turn,
+    messages: (_turn,source) => { observations.push(source); },
     client: sdk,
     identities: { list: async () => ['Agent'] } as ApplicationIdentityStore,
     remoteDaemonFiles: true,
@@ -55,7 +69,16 @@ it('real stdio bridge preserves MCP discovery and streams files in bridge cwd; E
   const client = new Client({ name: 'test', version: '1' });
   try {
     await client.connect(transport);
-    expect((await client.listTools()).tools).toHaveLength(27);
+    expect((await client.listTools()).tools).toHaveLength(23);
+    const inbox = () => client.callTool({name:'get_messages',arguments:{}});
+    expect((await inbox()).isError).toBe(false);
+    await expect.poll(()=>observations).toEqual(['messages']);
+    switchDuringRead = true;
+    await inbox();
+    switchDuringRead = false;
+    generation++;
+    await inbox();
+    generation--;
     const sent = await client.callTool({
       name: 'send_file',
       arguments: { contact: 'Peer', path: 'input.bin' },
@@ -69,6 +92,7 @@ it('real stdio bridge preserves MCP discovery and streams files in bridge cwd; E
     expect(saved.isError).toBe(false);
     expect(readFileSync(join(root, 'out/result.bin'))).toEqual(payload);
     await client.close();
+    expect(observations).toEqual(['messages']);
     expect(releases).toBe(0);
   } finally {
     await client.close();
@@ -131,14 +155,14 @@ it('serves self-reminder tools on the fixed-identity bridge, scoped to the bound
       env: { FLEET_OURS_BRIDGE_DESCRIPTOR: descriptor }, stderr: 'pipe',
     }));
     const tools = (await client.listTools()).tools;
-    expect(tools).toHaveLength(27 + 6);
+    expect(tools).toHaveLength(23 + 6);
     const create = { request_key: 'k', title: 'T', local_time: '2099-01-20T16:00', time_zone: 'UTC' };
     const unbound = await client.callTool({ name: 'fleet_reminder_create', arguments: create }) as any;
     expect(unbound.isError).toBe(true);
     expect(JSON.parse(unbound.content[0].text).error).toBe('reminders_unavailable');
     let changed = 0;
     backend = {
-      store: new ReminderStore(root, { role: 'Agent', lifetime: 'temporary', instance: 'i', cid: 'E'.repeat(64), action: 'a' }, () => Date.parse('2027-01-01T00:00:00Z')),
+      store: new ReminderStore(root, { role: 'Agent', lifetime: 'temporary', instance: 'i', cid: agentId('Agent') + '@' + 'e'.repeat(64), action: 'a' }, () => Date.parse('2027-01-01T00:00:00Z')),
       changed: () => { changed++; },
     };
     const created = await client.callTool({ name: 'fleet_reminder_create', arguments: { ...create, local_time: '2027-01-20T16:00' } }) as any;

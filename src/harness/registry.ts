@@ -44,3 +44,19 @@ const PRODUCTION_ADAPTERS = ['claude-code', 'codex', 'hermes'];
 export function productionAdapters(): string[] {
   return PRODUCTION_ADAPTERS.filter(id => adapters.has(id));
 }
+
+export function startsNewConversation(harness:string): boolean {
+  const adapter=adapters.get(harness);
+  return adapter?.conversationStart==='always-new' && adapter.supportsResume===false;
+}
+
+export function supportsCurrentChatFiles(harness: string, session: import('../session/backends.js').SessionBackendId): boolean {
+  return adapters.get(harness)?.currentChatFiles?.includes(session) === true;
+}
+
+/** Only these static adapter check prefixes are safe for owner previews.
+ * Never derive them from check results, plugin labels or account data. */
+export const publicAdapterCheckCategories = [
+  'hermes runtime', 'acp', 'codex native', 'codex ACP runtime',
+  'codex-app-server', 'codex', 'claude', 'hermes',
+] as const;

@@ -4,10 +4,12 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { producerConfig } from '../notifications/outbox.js';
 import { TaskNotificationProducer } from '../notifications/task-producer.js';
+import { bindRecipient } from '../notifications/personal-recipient.js';
+import { AssistantProducer } from '../notifications/assistant-producer.js';
 import { StatusNotificationProducer } from '../notifications/status-producer.js';
 import { acquireOwnerBinderLease } from '../owner-channel/binder.js';
 import { stateRoot } from '../paths.js';
-import { readRestartLedger, writeRestartLedger, backoffFor, RESTART_FAIL_THRESHOLD } from '../runner.js';
+import { readRestartLedger, writeRestartLedger, releaseRemovedCheckHold, backoffFor, RESTART_FAIL_THRESHOLD } from '../runner.js';
 import { realExec, type Exec } from '../exec.js';
 import { listMemberKeys, managedMemberEnvironment, memberPath, memberProcess, readMember, withMemberLock, writeMember, type FleetMember } from './catalog.js';
 
@@ -44,6 +46,7 @@ export async function runFleetManager(entrypoint: string, deps: ManagerDeps = {}
     } finally { closeSync(fd); }
   });
   let notifications: TaskNotificationProducer | undefined;
+  let assistantNotifications:AssistantProducer|undefined;
   let statusNotifications: StatusNotificationProducer | undefined;
   async function reconcile(key: string): Promise<void> {
     await withMemberLock(key, async () => {
@@ -74,7 +77,10 @@ export async function runFleetManager(entrypoint: string, deps: ManagerDeps = {}
         }
         return;
       }
-      if (live.state !== 'stopped' || owned || (member.retryAt ?? 0) > Date.now() || readRestartLedger(member.dir).circuit === 'open') return;
+      if (live.state !== 'stopped' || owned || (member.retryAt ?? 0) > Date.now()) return;
+      if (member.kind === 'task' && releaseRemovedCheckHold(member.dir))
+        log(`[fleet] released ${key}: it was held down by a team plan check that no longer exists`);
+      if (readRestartLedger(member.dir).circuit === 'open') return;
       const generation = randomUUID();
       writeMember({ ...member, generation, pid: undefined });
       let child: ChildProcess;
@@ -149,7 +155,11 @@ export async function runFleetManager(entrypoint: string, deps: ManagerDeps = {}
     } catch { log('[fleet] task notifications unavailable; committed events retained'); }
     try {
       const config = producerConfig(process.env, undefined, log);
-      if (config) statusNotifications = new StatusNotificationProducer(config, log);
+      if (config) {
+        try { bindRecipient(config); } catch { log('[fleet] Assistant notification binding unavailable'); }
+        statusNotifications = new StatusNotificationProducer(config, log);
+        assistantNotifications = new AssistantProducer(config,log);
+      }
     } catch { log('[fleet] status notifications unavailable; committed events retained'); }
     try {
       const { resumeFleetTransfers } = await import('./adoption.js');
@@ -169,6 +179,7 @@ export async function runFleetManager(entrypoint: string, deps: ManagerDeps = {}
   } finally {
     stopping = true;
     await notifications?.close();
+    await assistantNotifications?.close();
     await statusNotifications?.close();
     // Shutdown preserves desired intent; the successor resumes the same catalog.
     const deadline = Date.now() + 17_000;
@@ -207,7 +218,11 @@ export async function runManagedMember(key: string, generation: string): Promise
         try { await waitForRoleDaemon(member.name, member.configPath); break; }
         catch { if (!stopping) await new Promise(resolve => setTimeout(resolve, 5000)); }
       }
-      if (!stopping) await runSupervised(member.name, { configPath: member.configPath }, { shouldStop: () => stopping });
+      if (!stopping) {
+        const { managedChatMember } = await import('../assistant-chat/agent-scope.js');
+        await managedChatMember.run(member, () =>
+          runSupervised(member.name, { configPath: member.configPath }, { shouldStop: () => stopping }));
+      }
     } else if (member.kind === 'watchdogs') {
       const { runScheduler } = await import('../watchdog/scheduler.js');
       await runScheduler(member.configPath, {

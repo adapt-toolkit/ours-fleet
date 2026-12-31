@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { describe, expect, it } from 'vitest';
 import { RoleSessionControlAdapter } from '../src/application/session-control.js';
 
@@ -52,4 +53,32 @@ describe('generation-bound prompts', () => {
     await adapter.submitPromptV2(prompt());
     expect(commands.map(c => c.command)).toEqual(['submit_prompt_v2']);
   });
+});
+
+describe('Feed-reply admission', () => {
+  const request = { ...prompt(), expectedIdentityCid: agentId('dev') + '@' + 'a'.repeat(64), feedReply: { statusId: 'st_feed00001' } };
+  it('refuses an older supervisor instead of making an ordinary prompt', async () => {
+    const { adapter, commands } = supervisor(['identity_bound_prompts']);
+    await expect(adapter.submitPromptV2(request)).rejects.toMatchObject({ code: 'capability_unavailable' });
+    expect(commands.every(command => command.command === 'snapshot')).toBe(true);
+  });
+  it('passes exact origin and author fence to the receiving supervisor', async () => {
+    const { adapter, commands } = supervisor(['identity_bound_prompts', 'feed_reply_origin_v1']);
+    await adapter.submitPromptV2(request);
+    expect(commands.at(-1)).toMatchObject({
+      command: 'submit_prompt_v2', feedReply: request.feedReply, expectedIdentityCid: request.expectedIdentityCid,
+    });
+  });
+});
+
+it('rechecks voice interrupt authority after supervisor discovery',async()=>{
+ const {adapter,commands}=supervisor(['targeted_voice_interrupt']);
+ await expect(adapter.interruptPromptV2({commandId:'command',expectedSessionGeneration:'generation',promptId:'voice'},()=>{throw Error('revoked');})).rejects.toThrow('revoked');
+ expect(commands.map(entry=>entry.command)).toEqual(['snapshot']);
+});
+
+it.each([{features:[]},{features:['generation_bound_prompts']}])('rechecks authority before a generation-bound submission after capability discovery (%j)',async ({features})=>{
+ const {adapter,commands}=supervisor(features);
+ await expect(adapter.submitPromptV2(prompt('g1'),()=>{throw Error('revoked');})).rejects.toThrow('revoked');
+ expect(commands.map(entry=>entry.command)).toEqual(features.length?['snapshot']:['snapshot','conversation_page']);
 });

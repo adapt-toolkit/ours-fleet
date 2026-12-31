@@ -1,3 +1,7 @@
+import {isSessionBackend,type SessionBackendId} from './session/backends.js';
+import { generatedApprovalSource } from './generated-agent-source.js';
+import { canonicalAddress, OURS_ADDRESS } from './ours-address.js';
+export { canonicalAddress, OURS_ADDRESS } from './ours-address.js';
 import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { agentDir, defaultConfigPath, fleetDDir, home } from './paths.js';
@@ -53,10 +57,11 @@ export type NotifyEventType = (typeof NOTIFY_EVENT_TYPES)[number];
 export type InjectMode = 'notification' | 'full';
 export type MonitorMode = 'fleet' | 'native';
 /** Concrete transport selected for a role. Keep provider-native transports explicit. */
-export type SessionBackendId = 'acp' | 'codex-app-server';
+export type { SessionBackendId } from './session/backends.js';
 /** Public, harness-neutral permission policy. */
 export type FleetPermissionMode = 'ask' | 'auto' | 'allow';
 /** `deny` is a deprecated, fail-closed compatibility alias retained for old fleet files. */
+export type ApprovalSource = 'explicit' | 'inherited' | 'builtin' | 'unknown';
 export type ApprovalMode = FleetPermissionMode | 'deny';
 export type FilesystemMode = 'read-only' | 'workspace' | 'unrestricted';
 /** Monitor wake policy: preserve legacy booleans and add one explicit safe boundary. */
@@ -311,7 +316,18 @@ export interface AgentDefinition {
 }
 
 /** Inert, reusable launch definition. It never owns an identity or runtime state. */
-export type AgentTemplateDefinition = Omit<AgentDefinition, 'identity'>;
+export type AgentTemplateDefinition = Omit<AgentDefinition, 'identity' | 'brain'> & {
+  /** An inert template may wait for a model choice. A launched Agent may not. */
+  brain?: AgentSelection;
+};
+
+/** Templates can be incomplete in settings; every actual launch needs an explicit Brain. */
+export function configuredAgentTemplate(
+  definition: AgentTemplateDefinition, id: string,
+): Omit<AgentDefinition, 'identity'> {
+  if (!definition.brain) throw new ConfigError(`Choose a Brain for ${id} before starting it`);
+  return { ...definition, brain: definition.brain };
+}
 
 /** Explicit persistent instance reusing an inert template. */
 export interface AgentTemplateInstance {
@@ -347,6 +363,8 @@ export interface ResolvedRole extends Omit<RoleConfig, 'model' | 'owner_channel'
    * contradict, and must not be warned at.
    */
   permissionsDeclared: boolean;
+  /** Approval only. A filesystem setting cannot turn a built-in fallback into owner intent. */
+  approvalSource?: ApprovalSource;
   /** Retired permission keys this role's configuration still contains; ignored, warned about at start. */
   retiredPermissions?: string[];
   identity: string;
@@ -621,9 +639,30 @@ export function splitRootFor(base: string): string {
   return extension === '.yaml' || extension === '.yml' ? base.slice(0, -extension.length) : `${base}.d`;
 }
 
+// Keep filesystem validation, directory enumeration and environment resolution live.
+// Only parsed YAML is reusable, and only for exactly the same bytes and parser mode.
+export class FleetDocumentCache {
+  private readonly rows = new Map<string, { text: string; mode: YamlMode; parsed: ReturnType<typeof parseFleetDocument> }>();
+  parse(file: string, text: string, mode: YamlMode = 'compat') {
+    const row = this.rows.get(file);
+    if (row && row.text === text && row.mode === mode) return structuredClone(row.parsed);
+    this.rows.delete(file);
+    const parsed = parseFleetDocument(file, text, mode);
+    if (text.length <= 64 * 1024) {
+      if (this.rows.size >= 256) this.rows.delete(this.rows.keys().next().value!);
+      this.rows.set(file, { text, mode, parsed: structuredClone(parsed) });
+    }
+    return parsed;
+  }
+}
+function readDocument(file: string, mode?: YamlMode, cache?: FleetDocumentCache) {
+  const text = readFileSync(file, 'utf8');
+  return cache ? cache.parse(file, text, mode) : parseFleetDocument(file, text, mode);
+}
+
 function readKindDirectory(
   root: string, kind: 'agent' | 'agent template' | 'role' | 'brain', required: boolean, yamlMode: YamlMode,
-  diagnostics: ConfigDiagnostic[], files: string[],
+  diagnostics: ConfigDiagnostic[], files: string[], cache?: FleetDocumentCache,
 ): Map<string, { file: string; value: BarePreset }> {
   if (!existsSync(root)) {
     if (required) throw new ConfigError(`E_ROOT_MISSING: required ${kind} root not found: ${root}`);
@@ -640,7 +679,7 @@ function readKindDirectory(
       throw new ConfigError(`${file}: invalid ${kind} id '${id}' (allowed: [A-Za-z0-9_-])`);
     const previous = result.get(id);
     if (previous) throw new ConfigError(`E_DUPLICATE_ID: ${kind} '${id}' defined by both ${previous.file} and ${file}`);
-    const parsed = parseFleetDocument(file, readFileSync(file, 'utf8'), yamlMode);
+    const parsed = readDocument(file, yamlMode, cache);
     diagnostics.push(...parsed.diagnostics);
     files.push(file);
     result.set(id, { file, value: parsed.value });
@@ -649,7 +688,7 @@ function readKindDirectory(
 }
 
 function readRoomTemplateDirectory(
-  root: string, yamlMode: YamlMode, diagnostics: ConfigDiagnostic[], files: string[],
+  root: string, yamlMode: YamlMode, diagnostics: ConfigDiagnostic[], files: string[], cache?: FleetDocumentCache,
 ): RoomTemplatesConfig {
   if (!existsSync(root)) return {};
   assertTrustedPath(root, 'directory');
@@ -664,7 +703,7 @@ function readRoomTemplateDirectory(
     const previous = sources.get(id);
     if (previous)
       throw new ConfigError(`E_DUPLICATE_ID: room template '${id}' defined by both ${previous} and ${file}`);
-    const parsed = parseFleetDocument(file, readFileSync(file, 'utf8'), yamlMode);
+    const parsed = readDocument(file, yamlMode, cache);
     diagnostics.push(...parsed.diagnostics);
     if (parsed.value.override_builtin === true) diagnostics.push({
       severity: 'warning', kind: 'deprecated-field', file, line: 1, column: 1,
@@ -676,6 +715,20 @@ function readRoomTemplateDirectory(
     sources.set(id, file);
   }
   return result;
+}
+
+// A named role can be reused by an agent without giving it another
+// agent's identity. Compare the entire packaged definition so a locally
+// edited charter is never rewritten or partially interpreted.
+function coordinatorPersona(id:string,value:Record<string,unknown>){
+  const path=new URL('../presets/fleet/roles/Coordinator.yaml',import.meta.url);
+  if(!existsSync(path))return;
+  const stock=parseFleetDocument(path.pathname,readFileSync(path,'utf8'),'strict').value;
+  if(canonicalJson(value)!==canonicalJson(stock)||typeof value.persona!=='string')return;
+  const duties=value.persona.indexOf('Out of scope:');
+  if(duties<0)return;
+  value.persona='You are '+id+', a workflow coordinator. Own progress and workflow within your assignments. '
+    +'Keep your own identity and use your own personal conversation.\n\n'+value.persona.slice(duties);
 }
 
 function selection(
@@ -747,7 +800,8 @@ function composeSplitRoles(
   roleSink: Record<string, Record<string, unknown>> = {},
   brainSink: Record<string, Record<string, unknown>> = {},
   roleRefSink: Record<string, string> = {},
-): { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] {
+  cache?: FleetDocumentCache,
+): { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; templateApproval?: boolean; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] {
   if (baseDoc.api_version !== V2_API_VERSION)
     throw new ConfigError(`${base}: legacy fleet configuration is unsupported; run 'ours-fleet doctor' and rewrite it as ${V2_API_VERSION}`);
   if ('roles' in baseDoc)
@@ -755,11 +809,11 @@ function composeSplitRoles(
   const root = splitRootFor(base);
   if (!existsSync(root)) throw new ConfigError(`E_ROOT_MISSING: required configuration root not found: ${root}`);
   assertTrustedPath(root, 'directory');
-  const brains = readKindDirectory(join(root, 'brains'), 'brain', false, yamlMode, diagnostics, files);
-  const roles = readKindDirectory(join(root, 'roles'), 'role', false, yamlMode, diagnostics, files);
+  const brains = readKindDirectory(join(root, 'brains'), 'brain', false, yamlMode, diagnostics, files, cache);
+  const roles = readKindDirectory(join(root, 'roles'), 'role', false, yamlMode, diagnostics, files, cache);
   const agentTemplates = readKindDirectory(
-    join(root, 'agent_templates'), 'agent template', false, yamlMode, diagnostics, files);
-  const agents = readKindDirectory(join(root, 'agents'), 'agent', true, yamlMode, diagnostics, files);
+    join(root, 'agent_templates'), 'agent template', false, yamlMode, diagnostics, files, cache);
+  const agents = readKindDirectory(join(root, 'agents'), 'agent', true, yamlMode, diagnostics, files, cache);
   if (additionalAgent) {
     if (agents.has(additionalAgent.id))
       throw new ConfigError(`agent '${additionalAgent.id}' already exists`);
@@ -781,15 +835,16 @@ function composeSplitRoles(
   const canonicalTemplates = new Map<string, { file: string; value: Record<string, unknown> }>();
   for (const [id, template] of agentTemplates) {
     const value = assertBareKeys(template.value, AGENT_KEYS, `${template.file}: agent template '${id}'`);
-    if (!('role' in value) || !('brain' in value))
-      throw new ConfigError(`${template.file}: agent template '${id}' requires role and brain`);
+    if (!('role' in value))
+      throw new ConfigError(`${template.file}: agent template '${id}' requires role`);
     const forbidden = TEMPLATE_FORBIDDEN_KEYS.filter(key => Object.hasOwn(value, key));
     if (forbidden.length)
       schemaError(template.file, `/agent_templates/${id}/${forbidden[0]}`, 'templates cannot own instance identity');
     const templateRole = selection(value.role, 'role', template.file, roles, ROLE_PRESET_KEYS);
-    const templateBrain = selection(value.brain, 'brain', template.file, brains, BRAIN_PRESET_KEYS);
+    const templateBrain = value.brain === undefined ? undefined
+      : selection(value.brain, 'brain', template.file, brains, BRAIN_PRESET_KEYS);
     validateRoleValue(templateRole.value, templateRole.file, templateRole.pointer);
-    validateBrainValue(templateBrain.value, templateBrain.file, templateBrain.pointer);
+    if (templateBrain) validateBrainValue(templateBrain.value, templateBrain.file, templateBrain.pointer);
     validateAgentScalars(
       Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'role' && key !== 'brain')),
       template.file, id,
@@ -802,14 +857,15 @@ function composeSplitRoles(
     ) as Record<string, unknown>;
     templateSink[id] = {
       role: { inline: deepSubStrict(templateRole.value, vars, templateRole.file, templateRole.pointer) },
-      brain: { inline: deepSubStrict(templateBrain.value, vars, templateBrain.file, templateBrain.pointer) },
+      ...(templateBrain ? { brain: { inline: deepSubStrict(templateBrain.value, vars, templateBrain.file, templateBrain.pointer) } } : {}),
       ...operational,
     } as AgentTemplateDefinition;
   }
-  const documents: { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] = [];
+  const documents: { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; templateApproval?: boolean; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] = [];
   for (const [id, agent] of agents) {
     let a: Record<string, unknown>;
     let agentTemplate: { id: string; sourceFile: string; contentHash: string } | undefined;
+    let templateApproval = false;
     const instanceKeys = Object.keys(agent.value);
     if (instanceKeys.includes('template')) {
       assertBareKeys(agent.value, AGENT_INSTANCE_KEYS, `${agent.file}: agent '${id}'`);
@@ -825,6 +881,7 @@ function composeSplitRoles(
         `${agent.file}: agent '${id}' overrides`,
       );
       a = mergeTemplateDefinition(template.value, overrides, agent.file, id);
+      templateApproval = (overrides.permissions as Partial<CommonPermissions> | undefined)?.approval === undefined;
       const resolvedTemplate = templateSink[agent.value.template];
       agentTemplate = {
         id: agent.value.template,
@@ -869,6 +926,8 @@ function composeSplitRoles(
     }
     const roleValue = deepSubStrict({ ...role.value }, vars, role.file, role.pointer) as Record<string, unknown>;
     validateRoleValue(roleValue, role.file, role.pointer);
+    if(id!=='Assistant' && isPlainObject(a.role) && a.role.ref==='Coordinator' &&
+       !(additionalAgent?.temporary && additionalAgent.id===id))coordinatorPersona(id,roleValue);
     if (typeof roleValue.briefing_file === 'string') {
       const containmentRoot = realpathSync(dirname(role.file));
       const briefing = resolve(dirname(role.file), roleValue.briefing_file);
@@ -916,7 +975,7 @@ function composeSplitRoles(
     documents.push({ file: agent.file,
       doc: { roles: { [id]: { ...brainValue, ...roleValue, ...runtimeOperational } } }, provenance,
       agentSelections: structuredClone({ role: canonicalDefinition.role, brain: canonicalDefinition.brain }),
-      agentDefinition: canonicalDefinition,
+      agentDefinition: canonicalDefinition, templateApproval,
       ...(agentTemplate ? { agentTemplate } : {}) });
   }
   return documents;
@@ -944,7 +1003,7 @@ export function loadConfig(
   configPath?: string,
   options: { yamlMode?: YamlMode; additionalAgent?: { id: string; definition: AgentDefinition; temporary?: boolean }; skipWatchdogs?: boolean;
     /** The one Owner invitation file that tunnel setup writes itself and that may therefore still be absent. */
-    deferredOwnerInviteFile?: string } = {},
+    deferredOwnerInviteFile?: string; documentCache?: FleetDocumentCache } = {},
 ): FleetConfig {
   const base = configPath ?? defaultConfigPath();
   const files: string[] = [];
@@ -953,11 +1012,11 @@ export function loadConfig(
   const agentTemplateRoleRefs: Record<string, string> = {};
   const rolePresets: Record<string, Record<string, unknown>> = {};
   const brainPresets: Record<string, Record<string, unknown>> = {};
-  let docs: { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] = [];
+  let docs: { file: string; doc: Record<string, unknown>; provenance?: Record<string, FieldProvenance>; agentSelections?: Pick<AgentDefinition, 'role' | 'brain'>; agentDefinition?: AgentDefinition; templateApproval?: boolean; agentTemplate?: { id: string; sourceFile: string; contentHash: string } }[] = [];
   let manifestDoc: Record<string, unknown> = {};
   if (existsSync(base)) {
     assertTrustedPath(base, 'file');
-    const parsed = parseFleetDocument(base, readFileSync(base, 'utf8'), options.yamlMode);
+    const parsed = readDocument(base, options.yamlMode, options.documentCache);
     manifestDoc = parsed.value;
     diagnostics.push(...parsed.diagnostics);
     files.push(base);
@@ -971,7 +1030,7 @@ export function loadConfig(
     throw new ConfigError(`${dd}: legacy fleet.d configuration is unsupported; run 'ours-fleet doctor' and move agents to ${splitRootFor(base)}/agents/`);
   docs = [{ file: base, doc: manifestDoc }, ...composeSplitRoles(
     base, manifestDoc, options.yamlMode ?? 'compat', diagnostics, files, options.additionalAgent,
-    agentTemplates, rolePresets, brainPresets, agentTemplateRoleRefs,
+    agentTemplates, rolePresets, brainPresets, agentTemplateRoleRefs, options.documentCache,
   )];
   const baseDoc = manifestDoc;
   const vars = (baseDoc.vars ?? {}) as Record<string, string>;
@@ -985,7 +1044,7 @@ export function loadConfig(
   const seen = new Map<string, string>();
   const roles: ResolvedRole[] = [];
   const agentDefinitions: Record<string, AgentDefinition> = {};
-  for (const { file, doc, provenance, agentSelections, agentDefinition, agentTemplate } of docs) {
+  for (const { file, doc, provenance, agentSelections, agentDefinition, agentTemplate, templateApproval } of docs) {
     for (const [name, raw] of Object.entries((doc.roles ?? {}) as Record<string, RoleConfig | null>)) {
       if (!ROLE_NAME_RE.test(name))
         throw new ConfigError(`${file}: invalid role name '${name}' (allowed: [A-Za-z0-9_-])`);
@@ -1006,6 +1065,12 @@ export function loadConfig(
       const permissions = resolvePermissions(defaults.permissions, r.permissions, file, name);
       const retiredPermissions = retiredPermissionKeys(defaults.permissions, r.permissions);
       const permissionsDeclared = r.permissions !== undefined || defaults.permissions !== undefined;
+      const defaultApproval = (defaults.permissions as Partial<CommonPermissions> | undefined)?.approval;
+      const approvalSource: ApprovalSource = r.permissions?.approval === undefined
+        ? defaultApproval === undefined ? 'builtin' : 'inherited'
+        : templateApproval ? 'inherited'
+        : options.additionalAgent?.id === name ? 'explicit'
+        : generatedApprovalSource(agentDir(name), base, file, r.permissions.approval) ?? 'explicit';
       const defaultHarnessOptions = defaults.harness_options;
       if (defaultHarnessOptions !== undefined
           && (typeof defaultHarnessOptions !== 'object' || defaultHarnessOptions === null
@@ -1077,7 +1142,7 @@ export function loadConfig(
         session,
         session_options: sessionOptions,
         permissions,
-        permissionsDeclared,
+        permissionsDeclared, approvalSource,
         ...(retiredPermissions.length ? { retiredPermissions } : {}),
         identity: r.identity ?? name,
         model,
@@ -1133,7 +1198,7 @@ export function loadConfig(
   let tasks: TasksConfig | undefined;
 
   const fileTemplates = readRoomTemplateDirectory(
-    join(splitRootFor(base), 'room_templates'), options.yamlMode ?? 'compat', diagnostics, files,
+    join(splitRootFor(base), 'room_templates'), options.yamlMode ?? 'compat', diagnostics, files, options.documentCache,
   );
   if (Object.keys(fileTemplates).length) roomTemplates = fileTemplates;
 
@@ -1212,17 +1277,6 @@ export function resolveAgentDefinitionDryRun(
   }), id);
 }
 
-/**
- * Canonical form of a 64-hex container ID for authorization decisions. Hex
- * case is not identity: two casings of one CID are the same peer, so every
- * comparison must use this form. Addressing is the opposite — the daemon's
- * contact resolution is case-exact, so daemon-delivered forms must be sent
- * back verbatim and never rewritten to canonical case.
- */
-export function canonicalCid(value: string): string {
-  return /^[A-Fa-f0-9]{64}$/.test(value) ? value.toLowerCase() : value;
-}
-
 export function resolveOwnerChannelConfig(
   defaults: unknown, role: OwnerChannelConfigInput | undefined,
   session: SessionBackendId, file = 'config', name = 'role',
@@ -1251,21 +1305,20 @@ export function resolveOwnerChannelConfig(
     throw new ConfigError(`${file}: role '${name}' owner_channel.identity must be a non-blank string`);
   if (!Array.isArray(merged.owners) || merged.owners.length === 0
       || merged.owners.some(owner => typeof owner !== 'string' || !owner.trim()))
-    throw new ConfigError(`${file}: role '${name}' owner_channel.owners must be a non-empty list of contact IDs`);
-  const owners = merged.owners.map(owner => canonicalCid(owner.trim()));
+    throw new ConfigError(`${file}: role '${name}' owner_channel.owners must be a non-empty list of contact addresses`);
+  if (merged.owners.some(owner => !OURS_ADDRESS.test(owner.trim())))
+    throw new ConfigError(`${file}: role '${name}' owner_channel.owners must contain addresses of the form <agent ID>@<principal CID>`);
+  const owners = merged.owners.map(owner => canonicalAddress(owner.trim()));
   if (new Set(owners).size !== owners.length)
     throw new ConfigError(`${file}: role '${name}' owner_channel.owners must not contain duplicates`);
   if (merged.agent !== undefined
-      && (typeof merged.agent !== 'string' || !/^[A-Fa-f0-9]{64}$/.test(merged.agent)))
+      && (typeof merged.agent !== 'string' || !OURS_ADDRESS.test(merged.agent.trim())))
     throw new ConfigError(
-      `${file}: role '${name}' owner_channel.agent must be exactly 64 hexadecimal characters`);
-  const agent = merged.agent === undefined ? undefined : canonicalCid(merged.agent.trim());
+      `${file}: role '${name}' owner_channel.agent must be an address of the form <agent ID>@<principal CID>`);
+  const agent = merged.agent === undefined ? undefined : canonicalAddress(merged.agent.trim());
   if (agent && owners.includes(agent))
     throw new ConfigError(
-      `${file}: role '${name}' owner_channel.agent must not also be an owner CID`);
-  if (agent && owners.some(owner => !/^[A-Fa-f0-9]{64}$/.test(owner)))
-    throw new ConfigError(
-      `${file}: role '${name}' owner_channel.owners must contain exact 64-hex CIDs when agent relay is configured`);
+      `${file}: role '${name}' owner_channel.agent must not also be an owner address`);
   if (merged.interrupt !== undefined && typeof merged.interrupt !== 'boolean')
     throw new ConfigError(`${file}: role '${name}' owner_channel.interrupt must be true or false`);
   if (merged.comments !== undefined && typeof merged.comments !== 'boolean')
@@ -1304,7 +1357,7 @@ export function resolveOwnerChannelConfig(
   if (maxRequestBytes < maxFileBytes)
     throw new ConfigError(
       `${file}: role '${name}' owner_channel.attachments.max_request_bytes must be at least max_file_bytes`);
-  if (session !== 'acp' && session !== 'codex-app-server')
+  if (!isSessionBackend(session))
     throw new ConfigError(
       `${file}: role '${name}' owner_channel requires a managed session with correlated final replies`);
   return {
@@ -1447,7 +1500,7 @@ function resolveSession(raw: unknown, file: string, name: string): SessionBacken
     throw new ConfigError(
       `${file}: role '${name}' session: tmux is no longer supported; use session: acp `
       + 'with the Codex or Claude Code adapter');
-  if (value !== 'acp' && value !== 'codex-app-server')
+  if (!isSessionBackend(value))
     throw new ConfigError(`${file}: role '${name}' session: must be: acp, codex-app-server`);
   return value;
 }

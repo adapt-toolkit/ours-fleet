@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   rmSync, symlinkSync, writeFileSync,
@@ -24,6 +25,51 @@ describe('split-document fleet configuration service', () => {
   const agentPath = (id = 'Alpha') => join(dir, 'fleet', 'agents', `${id}.yaml`);
   const model = (service: FleetConfigService) => service.read();
 
+  it('keeps host diagnostics advisory even on the first managed CLI setup', async () => {
+    const report = { ok: false, checks: [
+      { name: 'ours daemon', ok: false, detail: 'offline' },
+      { name: 'managed CLI: Alpha', ok: false, detail: 'not prepared' },
+      { name: 'daemon recovery: Other', ok: false, detail: 'pending' },
+    ] };
+    const service = new FleetConfigService({ configPath: file, preflight: async () => report });
+    const opened = service.read();
+    opened.model.agents.Alpha.managed_cli = ['task-workflow'];
+    expect((await service.preview(opened.revision, opened.model)).preflight).toEqual(report);
+    const saved = await service.write(opened.revision, opened.model, () => {});
+    expect(saved.preflight).toEqual(report);
+    expect(service.read().model.agents.Alpha.managed_cli).toEqual(['task-workflow']);
+  });
+
+  it('rejects a missing default template before any backup even with an otherwise healthy host', async () => {
+    const service = new FleetConfigService({ configPath: file });
+    const opened = service.read();
+    opened.model.manifest.tasks = { default_room_template: 'missing' };
+    let admitted = false;
+    await expect(service.write(opened.revision, opened.model, () => { admitted = true; }))
+      .rejects.toMatchObject({ code: 'invalid_request', details: { reason: 'default_template' } });
+    expect(admitted).toBe(false);
+    expect(service.read().revision).toBe(opened.revision);
+    expect(readdirSync(dir).filter(name => name.startsWith('.fleet-web-backup-'))).toEqual([]);
+  });
+
+  it('allows repairing one of two invalid agents and blocks adding a new proxy credential', async () => {
+    const service = new FleetConfigService({ configPath: file, preflight: async () => ({ ok: false, checks: [] }) });
+    const bad = { ...service.read().model.agents.Alpha, brain: { inline: { harness: 'claude-code' } },
+      auth_proxy: { kind: 'anthropic', base_url: 'http://127.0.0.1:9999', required: true },
+      env: { ANTHROPIC_API_KEY: 'never-print-this' } };
+    for (const id of ['Alpha', 'Beta']) writeFileSync(agentPath(id), stringify(bad), { mode: 0o600 });
+    const repair = service.read();
+    delete repair.model.agents.Alpha.env;
+    await service.write(repair.revision, repair.model, () => {});
+    const next = service.read();
+    expect(next.model.agents.Alpha.env).toBeUndefined();
+    next.model.agents.Alpha.env = { ANTHROPIC_API_KEY: 'never-print-this' };
+    const rejected = service.write(next.revision, next.model, () => {});
+    await expect(rejected).rejects.toMatchObject({ code: 'invalid_request', details: { reason: 'proxy_credentials' } });
+    await expect(rejected).rejects.not.toThrow(/never-print-this/);
+    expect(service.read().revision).toBe(next.revision);
+  });
+
   it('reads an explicit manifest plus editable Agent and Agent Template maps', () => {
     const opened = model(new FleetConfigService({ configPath: file }));
     expect(opened.model.manifest.api_version).toBe('ours.network/fleet/v2');
@@ -38,11 +84,11 @@ describe('split-document fleet configuration service', () => {
     opened.model.roles!.Review = { mission: 'Review the local workspace' };
     opened.model.brains!.Runtime = { harness: 'codex', session: 'codex-app-server' };
     opened.model.agent_templates.Review = { role: { ref: 'Review' }, brain: { ref: 'Runtime' } };
-    await service.write(opened.revision, opened.model);
+    await service.write(opened.revision, opened.model, () => {});
     expect(service.read(true).model.roles!.Review.mission).toBe('Review the local workspace');
-    await expect(service.write(opened.revision, opened.model)).rejects.toThrow(/changed since opened/);
+    await expect(service.write(opened.revision, opened.model, () => {})).rejects.toThrow(/changed since opened/);
     const next = service.read(true); delete next.model.brains!.Runtime;
-    await expect(service.write(next.revision, next.model)).rejects.toThrow();
+    await expect(service.write(next.revision, next.model, () => {})).rejects.toThrow();
     expect(service.read(true).model.brains!.Runtime.harness).toBe('codex');
   });
 
@@ -54,12 +100,12 @@ describe('split-document fleet configuration service', () => {
       brain: { inline: { harness: 'claude-code' } },
       permissions: { approval: 'ask', filesystem: 'read-only', unattended: 'deny' },
     };
-    const saved = await service.write(opened.revision, opened.model);
+    const saved = await service.write(opened.revision, opened.model, () => {});
     expect(saved.diff).toContain('agent_templates/Reviewer.yaml');
     expect(existsSync(join(dir, 'fleet', 'agent_templates', 'Reviewer.yaml'))).toBe(true);
     const second = service.read();
     delete second.model.agent_templates.Reviewer;
-    await service.write(second.revision, second.model);
+    await service.write(second.revision, second.model, () => {});
     expect(existsSync(join(dir, 'fleet', 'agent_templates', 'Reviewer.yaml'))).toBe(false);
     expect(existsSync(agentPath())).toBe(true);
   });
@@ -75,12 +121,12 @@ describe('split-document fleet configuration service', () => {
       role: { inline: {} }, brain: { inline: { harness: 'codex' } },
     } } };
     opened.model.manifest.loops = { pass: { roles: ['*'], interval: '10m', prompt: 'check' } };
-    const saved = await service.write(opened.revision, opened.model);
+    const saved = await service.write(opened.revision, opened.model, () => {});
     expect(saved.diff).toContain('agents/Beta.yaml');
     expect(existsSync(agentPath('Beta'))).toBe(true);
     const second = service.read();
     delete second.model.agents.Alpha;
-    await service.write(second.revision, second.model);
+    await service.write(second.revision, second.model, () => {});
     expect(existsSync(agentPath())).toBe(false);
   });
 
@@ -110,7 +156,7 @@ describe('split-document fleet configuration service', () => {
         ? 'harness: codex\n' : kind === 'role' ? 'mission: added\n'
           : 'role: { inline: {} }\nbrain: { inline: { harness: codex } }\n', { mode: 0o600 });
       else writeFileSync(target, `${readFileSync(target, 'utf8')}# concurrent\n`, { mode: 0o600 });
-      await expect(service.write(opened.revision, opened.model)).rejects.toThrow(/changed since opened/);
+      await expect(service.write(opened.revision, opened.model, () => {})).rejects.toThrow(/changed since opened/);
   });
 
   it('recursively redacts secrets and restores markers only at their original paths', async () => {
@@ -119,7 +165,7 @@ describe('split-document fleet configuration service', () => {
     raw.agents.Alpha.brain.inline.model_chain = ['claude-sonnet-5'];
     raw.agents.Alpha.role.inline.mission = 'original mission';
     raw.manifest.vars = { token: 'manifest-secret' };
-    raw.manifest.rooms = { owner: { expected_cid: 'a'.repeat(64), public_invite: 'invite-secret' } };
+    raw.manifest.rooms = { owner: { expected_cid: agentId('owner') + '@' + 'a'.repeat(64), public_invite: 'invite-secret' } };
     raw.agents.Alpha.env = { PASSWORD: 'hunter2' };
     raw.agents.Alpha.auth_proxy = {
       kind: 'anthropic', base_url: 'http://127.0.0.1:9999/auth-secret', required: true,
@@ -189,7 +235,7 @@ describe('split-document fleet configuration service', () => {
     } });
     const opened = service.read();
     opened.model.manifest.vars = { changed: 'yes' };
-    await service.write(opened.revision, opened.model);
+    await service.write(opened.revision, opened.model, () => {});
     expect(staged).toBe(true);
     expect(readFileSync(template, 'utf8')).toBe(source);
     const before = service.read();
@@ -197,14 +243,16 @@ describe('split-document fleet configuration service', () => {
     await expect(service.preview(before.revision, before.model)).rejects.toThrow(/changed since opened/);
   });
 
-  it('refuses symlink and permissive sources', () => {
+  it('refuses symlink sources and reads 0644/0664 sources (M1)', () => {
     const real = agentPath();
     const content = readFileSync(real, 'utf8');
     rmSync(real); writeFileSync(join(dir, 'outside.yaml'), content, { mode: 0o600 });
     symlinkSync(join(dir, 'outside.yaml'), real);
     expect(() => model(new FleetConfigService({ configPath: file }))).toThrow(/non-symlink/);
-    rmSync(real); writeFileSync(real, content, { mode: 0o622 }); chmodSync(real, 0o622);
-    expect(() => model(new FleetConfigService({ configPath: file }))).toThrow(/group\/world writable/);
+    for (const mode of [0o644, 0o664]) {
+      rmSync(real); writeFileSync(real, content); chmodSync(real, mode);
+      expect(() => model(new FleetConfigService({ configPath: file }))).not.toThrow();
+    }
   });
 
   it('rolls back every document when a later replacement fails', async () => {
@@ -216,7 +264,7 @@ describe('split-document fleet configuration service', () => {
     const opened = service.read();
     opened.model.manifest.vars = { work: '/new' };
     opened.model.agents.Alpha.monitor = { mode: 'native' };
-    await expect(service.write(opened.revision, opened.model)).rejects.toThrow(/injected failure/);
+    await expect(service.write(opened.revision, opened.model, () => {})).rejects.toThrow(/injected failure/);
     expect(readFileSync(file, 'utf8')).toBe(beforeManifest);
     expect(readFileSync(agentPath(), 'utf8')).toBe(beforeAgent);
   });
@@ -232,14 +280,14 @@ describe('split-document fleet configuration service', () => {
     if (operation === 'add')
       opened.model.agents.Beta = { role: { inline: {} }, brain: { inline: { harness: 'codex' } } };
     else delete opened.model.agents.Alpha;
-    await expect(service.write(opened.revision, opened.model)).rejects.toThrow(/changed since opened|collision/);
+    await expect(service.write(opened.revision, opened.model, () => {})).rejects.toThrow(/changed since opened|collision/);
   });
 
   it('keeps a no-op byte-identical and creates no backup', async () => {
     const before = readFileSync(agentPath(), 'utf8');
     const service = new FleetConfigService({ configPath: file });
     const opened = service.read();
-    const saved = await service.write(opened.revision, opened.model);
+    const saved = await service.write(opened.revision, opened.model, () => {});
     expect(saved.diff).toBe(''); expect(saved.backup).toBeUndefined();
     expect(readFileSync(agentPath(), 'utf8')).toBe(before);
     expect(readdirSync(dir).some(name => name.startsWith('.fleet-web-backup-'))).toBe(false);

@@ -56,7 +56,18 @@ function spawnExamples(text: string): Array<{ command: string; permissions: Comm
 
 describe('following only the shipped skill produces a role doctor accepts', () => {
   for (const v of VARIANTS) {
-    const examples = spawnExamples(skill(v.path, 'spawn-ours-agent'));
+    const guide = skill(v.path, 'spawn-ours-agent');
+    const examples = spawnExamples(guide);
+
+    it(`${v.id}: directs managed agents to authenticated creation before the operator CLI`, () => {
+      const [managed, manual] = guide.split('## In an operator terminal');
+      expect(managed).toContain('fleet_owner');
+      expect(managed).toContain('agent.create');
+      expect(managed).toContain('member.add');
+      expect(managed).toContain('receipt');
+      expect(managed).not.toContain('ours-fleet spawn');
+      expect(manual).toContain('ours-fleet docs');
+    });
 
     it(`${v.id}: prints at least one runnable spawn command`, () => {
       expect(examples.length).toBeGreaterThan(0);
@@ -90,7 +101,7 @@ describe('native permission mapping', () => {
   it.each([
     ['codex', 'codex', 'auto', 'agent'],
     ['codex', 'codex', 'allow', 'agent-full-access'],
-    ['claude-code', 'claude-code', 'auto', 'acceptEdits'],
+    ['claude-code', 'claude-code', 'auto', 'auto'],
     ['claude-code', 'claude-code', 'allow', 'bypassPermissions'],
   ] as const)('%s: %s approval=%s maps to native %s',
     (_variantId, harness, approval, nativeMode) => {

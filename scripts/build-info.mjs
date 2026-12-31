@@ -65,7 +65,8 @@ const info = {
   version,
   buildId: contentDigest(distFiles()).slice(0, 12),
   ...(commit ? { commit, dirty: status !== '' } : {}),
-  builtAt: new Date().toISOString(),
+  // A release build sets SOURCE_DATE_EPOCH, so building the same commit again gives the same package.
+  builtAt: new Date(process.env.SOURCE_DATE_EPOCH ? Number(process.env.SOURCE_DATE_EPOCH) * 1000 : Date.now()).toISOString(),
   capabilities: [...CAPABILITIES],
 };
 

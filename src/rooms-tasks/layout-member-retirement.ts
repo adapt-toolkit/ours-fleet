@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -95,7 +96,7 @@ export async function retireOwnedLayoutMember(instance: LayoutInstance, runId: s
         || runtimeInstance.role !== instance.agent || runtimeInstance.temporary !== true
         || runtime.name !== instance.agent || runtime.daemon !== profile.expectedInstanceId
         || runtime.lifetime !== 'temporary' || runtime.action !== action
-        || runtime.cid?.toLowerCase() !== instance.cid.toLowerCase())
+        || canonicalAddress(runtime.cid ?? '') !== canonicalAddress(instance.cid ?? ''))
       throw Error('LAYOUT_MEMBER_INSTANCE_MISMATCH');
     if (runId.startsWith('task-')) await retireTaskMemberService(instance.agent,
       { taskId: runId.slice(5), creationActionId: action, launchId: supervisor.launchId, taskSupervised }, lifecycle.exec);

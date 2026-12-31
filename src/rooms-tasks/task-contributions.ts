@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 /**
  * Progress entries and To review revisions of every task as one newest-first notification list,
  * with the canonical read state of each task record. Nothing is copied: the task records stay the
@@ -54,7 +55,7 @@ function reviewExcerpt(task: TaskRecord): string {
 }
 const time = (at: string) => { const value = Date.parse(at); return Number.isFinite(value) ? value : 0; };
 const agentAuthor = (author: TaskContributionAuthor) => author.kind === 'agent'
-  ? { author: { role: author.role, ...(author.identity_cid ? { identity_cid: author.identity_cid.toUpperCase() } : {}) } } : {};
+  ? { author: { role: author.role, ...(author.identity_cid ? { identity_cid: canonicalAddress(author.identity_cid) } : {}) } } : {};
 
 function project(task: TaskRecord, stamp: string): Projected {
   const base = {
@@ -63,7 +64,7 @@ function project(task: TaskRecord, stamp: string): Projected {
   const reads = task.contribution_reads, seen = new Set(reads?.progress_read);
   const items: Projected['items'] = (task.progress ?? []).map(entry => ({
     ...base, id: `p:${task.task_id}:${entry.id}`, kind: 'progress', at: entry.at, order: time(entry.at),
-    excerpt: excerpt(entry.text), unread: !!reads && !seen.has(entry.id), entry_id: entry.id, ...agentAuthor(entry.author),
+    excerpt: excerpt(entry.text), unread: !entry.telegram_only && !!reads && !seen.has(entry.id), entry_id: entry.id, ...agentAuthor(entry.author),
   }));
   const unread = contributionUnread(task);
   if (task.review) {
@@ -161,6 +162,21 @@ export function listTaskContributions(options: { before?: string; limit?: number
     cutoff: tasks.flatMap(task => task.cutoff ? [task.cutoff] : []),
     unavailable,
   };
+}
+
+/** Resolve one exact projected row directly from its mission. */
+export function taskContribution(taskId: string, kind: ContributionItem['kind'], entryId?: string): ContributionItem | undefined {
+  let task: TaskRecord;
+  try { task = getTask(taskId); }
+  catch (error) {
+    if (error instanceof TaskStateError && /not found/.test(error.message)) return undefined;
+    throw error;
+  }
+  if (task.deletion?.status === 'pending') return undefined;
+  const item = project(task, '').items.find(row => row.kind === kind && (kind === 'review' || row.entry_id === entryId));
+  if (!item) return undefined;
+  const { order: _order, ...view } = item;
+  return view;
 }
 
 /**

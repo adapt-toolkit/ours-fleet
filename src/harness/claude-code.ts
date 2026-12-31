@@ -1,3 +1,4 @@
+import { profiles } from './subscription-profiles.js';
 import { acpMcpServersFor, validateMcpServers, type McpServerSpec } from './acp-mcp.js';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ import type {
 import { registerAdapter } from './registry.js';
 import { replaceFileAtomically, withFileLock, type LockDeps } from '../atomic-file.js';
 import { harnessRuntimeDir } from '../isolation/policy.js';
-import { bundledAcpAgent, resolveBundledAcpAgent } from './acp-agent.js';
+import { resolveBundledAcpAgent } from './acp-agent.js';
 import { hostClaude } from './claude-runtime.js';
 import { ClaudeCodeAgentSessionAdapter } from './claude-code-session.js';
 import type { AcpSessionTransport } from './acp-session-transport.js';
@@ -57,7 +58,7 @@ const declaresOursConnector = (servers: Record<string, McpServerSpec>): boolean 
       /(^|[/\\])ours-mcp($|\s)|@ours\.network[/\\]mcp/.test(part)));
 
 /** Claude Code's accepted --permission-mode values. */
-const PERMISSION_MODES = ['default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions'];
+const PERMISSION_MODES = ['default', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions'];
 
 /**
  * Neutral approval → native Claude mode. The ONE definition, shared by launch
@@ -75,9 +76,9 @@ export function nativePermissionMode(
 ): string | undefined {
   switch (approval) {
     case 'allow': return 'bypassPermissions';
-    case 'auto': return 'acceptEdits';
+    case 'auto': return 'auto';
     case 'deny': return 'plan';
-    default: return undefined;               // ask uses Claude's native default
+    default: return 'default';               // omission lets ACP inherit a previous session or user default
   }
 }
 
@@ -89,7 +90,7 @@ export function nativePermissionMode(
 export function claudeCapabilities(
   mode: string | undefined, filesystem: ResolvedRole['permissions']['filesystem'],
 ): UnattendedCapability[] {
-  // `plan` may not act at all; `default` and `acceptEdits` still stop to ask,
+  // `plan` may not act at all; `default` and `acceptEdits` still stop to ask, `auto` leaves it to Claude's classifier,
   // and with no console attached that request is refused rather than answered.
   if (mode !== 'bypassPermissions' && mode !== 'dontAsk') return ['read-state'];
   // `dontAsk` reaches the tools but is refused the actions behind them.
@@ -99,8 +100,57 @@ export function claudeCapabilities(
   return caps;
 }
 
+function claudeModeDescription(nativeMode:string) {
+  switch(nativeMode) {
+    case 'dontAsk': return 'dontAsk never prompts and rejects actions that lack prior permission.';
+    case 'acceptEdits': return 'acceptEdits permits file edits without model review or an Owner prompt.';
+    case 'plan': return 'plan allows planning and reading.';
+  }
+}
+function claudeMode(nativeMode: string) {
+  const fleetMode: 'ask' | 'allow' | 'auto' | undefined = nativeMode === 'bypassPermissions' ? 'allow'
+    : nativeMode === 'acceptEdits' || nativeMode === 'auto' || nativeMode === 'dontAsk' ? 'auto'
+      : nativeMode === 'default' || nativeMode === 'plan' ? 'ask' : undefined;
+  if (!fleetMode) throw new Error(`unsupported Claude permission mode '${nativeMode}'`);
+  return { fleetMode, nativeMode };
+}
+
+// Compatibility of declared intent and an explicit native selection. The
+// native modes do not form a total ordering (e.g. acceptEdits vs auto).
+const compatibleModes: Record<ResolvedRole['permissions']['approval'],readonly string[]> = {
+  deny:['plan'],
+  ask:['default','plan'],
+  auto:['default','plan','auto','acceptEdits','dontAsk'],
+  allow:PERMISSION_MODES,
+};
+function permissionConflict(role: ResolvedRole): string | undefined {
+  if (role.approvalSource!=='explicit' && role.approvalSource!=='inherited') return;
+  const mode = (role.harness_options as ClaudeOptions | undefined)?.permission_mode;
+  const approval=role.permissions.approval;
+  if(customAcpCommand(role) && requiresPlanRestrictions(role,mode ?? nativePermissionMode(approval)))
+    return `${role.name}: custom ACP cannot guarantee plan restrictions for permissions.approval=${approval}. Use the bundled adapter.`;
+  if(mode==null || !PERMISSION_MODES.includes(mode))return;
+  const allowed=compatibleModes[approval];
+  if(allowed?.includes(mode))return;
+  return `${role.name}: ${role.approvalSource} permissions.approval=${approval} conflicts with harness_options.permission_mode=${mode}. Remove the override or choose ${allowed?.join(' or ') ?? 'a supported mode'}.`;
+}
+
+const planRestrictions = {useAutoModeDuringPlan:false,disableAutoMode:'disable'} as const;
+
+function requiresPlanRestrictions(role:ResolvedRole, mode:string|undefined) {
+  return (role.approvalSource==='explicit'||role.approvalSource==='inherited') &&
+    (role.permissions.approval==='ask'||role.permissions.approval==='deny') &&
+    mode==='plan';
+}
+
+function restrictPlan(role:ResolvedRole) {
+  return requiresPlanRestrictions(role,permissionMode(role));
+}
+
 /** Resolve & validate the per-role permission mode, throwing on an unknown value. */
 function permissionMode(role: ResolvedRole): string | undefined {
+  const conflict = permissionConflict(role);
+  if (conflict) throw Error(conflict);
   const pm = (role.harness_options as ClaudeOptions | undefined)?.permission_mode;
   if (pm == null) return nativePermissionMode(role.permissions?.approval);
   if (!PERMISSION_MODES.includes(pm))
@@ -195,6 +245,7 @@ export function makeClaudeCodeAdapter(
 ): HarnessAdapter {
   return {
     id: 'claude-code',
+    currentChatFiles: ['acp'],
     agentSession: new ClaudeCodeAgentSessionAdapter({
       resolveBrain(brain) {
         if (brain.effort != null
@@ -208,19 +259,42 @@ export function makeClaudeCodeAdapter(
       modelEnvironmentVariable: () => 'ANTHROPIC_MODEL',
       prepareLaunch(role, prep) {
         const configured = role.session_options?.acp?.command;
-        const argv = Array.isArray(configured)
-          ? [...configured]
-          : typeof configured === 'string'
-            ? ['sh', '-c', configured]
-            : bundledAcpAgent(
-                '@agentclientprotocol/claude-agent-acp', 'claude-agent-acp', 'claude-agent-acp');
-        return { argv, env: prep.env };
+        if (Array.isArray(configured)) return { argv: [...configured], env: prep.env };
+        if (typeof configured === 'string') return { argv: ['sh', '-c', configured], env: prep.env };
+        const { argv, bundled, version } = resolveBundledAcpAgent(
+          '@agentclientprotocol/claude-agent-acp', 'claude-agent-acp', 'claude-agent-acp');
+        return {
+          argv, env: prep.env,
+          ...(bundled && version === '0.103.0'
+            ? { adapterState: { activePermissionEffect: 'immediate' } } : {}),
+          ...(role.session === 'acp' && bundled ? { localCommands: ['clear', 'compact'] as const } : {}),
+        };
       },
       sessionConfigSelections: role => typeof role.effort === 'string'
         ? [{ configId: 'effort', value: role.effort }] : [],
       permissionModeId: role => permissionMode(role),
+      observedMode: (role, mode) => ({
+        ...claudeMode(mode),
+        ...(claudeModeDescription(mode)?{description:claudeModeDescription(mode)}:{}),
+        source: mode !== permissionMode(role) ? 'runtime'
+          : (role.harness_options as ClaudeOptions | undefined)?.permission_mode != null
+            ? 'native' : role.approvalSource ?? 'unknown',
+      }),
+      permissionHint(role) {
+        if (customAcpCommand(role)) return 'Check that your custom ACP adapter reports its active permission mode.';
+        switch (permissionMode(role)) {
+          case 'bypassPermissions':
+            return 'Check Claude full-access restrictions. Running as root outside a sandbox can prevent this mode.';
+          case 'auto':
+            return 'Choose a model supporting auto. A fallback to acceptEdits cannot confirm auto.';
+          default:
+            return 'Check the permission modes supported by Claude and your account policy.';
+        }
+      },
       mcpServers: role => acpMcpServersFor(
         (role.harness_options as ClaudeOptions | undefined)?.mcp_servers),
+      resumeMeta:role=>restrictPlan(role) && !customAcpCommand(role)
+        ? {claudeCode:{options:{settings:{...planRestrictions}}}}:undefined,
       sessionMeta(role, prep) {
         if (customAcpCommand(role)) return undefined;
         const options: Record<string, unknown> = {};
@@ -231,15 +305,49 @@ export function makeClaudeCodeAdapter(
       },
     }, transport),
     supportsResume: true,
+    creationWarnings:()=>({
+      readOnly:'Claude Code has no read-only permission mode: the agent asks before each change, and an approved change is made'
+    }),
+    modelSettings: {
+      forwardsExplicitEffort: true,
+      onboarding: { order: 1 },
+      profile: {
+        provider: 'claude', effect: 'restart',
+        choices(live, available) {
+          // ACP can return only an alias for the latest version. The SDK catalogue
+          // resolves these via resolvedModel. Never infer a version from a family name.
+          const exact = new Map(available.map(model => [model.id, model.label]));
+          for (const option of live)
+            if (option.value.startsWith('claude-') && exact.has(option.value) && option.label)
+              exact.set(option.value, option.label);
+          return Array.from(exact, ([value, label]) => ({value, label}));
+        },
+      },
+      async discover(deps, models, probe) {
+        if (deps.onboarding || !deps.claudeModels) return {models};
+        const result = await probe(deps.claudeModels, 9_000, 'Claude Code model discovery');
+        const offered = typeof result === 'string' ? { state: 'unknown' as const, reason: result } : result;
+        const discovery = offered.state === 'known' ? { state: 'known' as const } : { state: 'unknown' as const, reason: offered.reason };
+        // Claude's list names current choices, not everything the account may run: a maintained model it omits stays
+        // selectable and Claude checks it at launch, as before.
+        if (offered.state === 'known') models = [
+          ...offered.models.map(model => models.find(known => known.id === model.id)
+            ?? { ...model, efforts: [...model.efforts], available: true, source: 'runtime-discovery' as const }),
+          ...models.filter(known => !offered.models.some(model => model.id === known.id)),
+        ];
+        return { models, discovery, ...(discovery.state==='unknown' ? {discoveryHint:'Showing the packaged model list.'} : {}) };
+      },
+    },
     modelCapabilities: () => ({
-      sessions: ['acp'],
+      sessions: [...profiles['claude-code'].sessions],
       models: packagedModelCatalog('claude-code').map(model => ({ id: model.model, label: model.label, efforts: model.efforts })),
       modelRequired: false,
+      defaultEfforts: EFFORT_LEVELS,
       customModels: true,
     }),
 
     async checkPrereqs() {
-      const r = await exec('claude', ['--version']);
+      const r = await exec('claude', ['--version'], { timeout: 5_000 });
       const ok = r.code === 0;
       return {
         ok,
@@ -341,9 +449,13 @@ export function makeClaudeCodeAdapter(
       if (role.isolation) mkdirSync(harnessRuntimeDir(dirs.stateDir, 'claude'), { recursive: true });
 
       let settingsOverlay: string | undefined;
-      if (Object.keys(enabledPlugins).length) {
+      const planSettings=restrictPlan(role) && !customAcpCommand(role);
+      if (Object.keys(enabledPlugins).length || planSettings) {
         settingsOverlay = join(dirs.stateDir, '.settings-overlay.json');
-        writeFileSync(settingsOverlay, JSON.stringify({ enabledPlugins }, null, 2));
+        writeFileSync(settingsOverlay, JSON.stringify({
+          ...(Object.keys(enabledPlugins).length ? {enabledPlugins}:{}),
+          ...(planSettings ? planRestrictions : {}),
+        }, null, 2));
       }
 
       // Keep the MCP config artifact for diagnostics and adapter metadata.
@@ -378,7 +490,10 @@ export function makeClaudeCodeAdapter(
       };
     },
 
-    nativePermissionOverrides(options: unknown): Record<string, unknown> {
+    nativePermissionOverrides(options: unknown, role?: ResolvedRole): Record<string, unknown> {
+      // Only a declared approval can conflict. A filesystem declaration alone
+      // does not restrict Claude's native mode.
+      if (role?.approvalSource === 'builtin' || role?.approvalSource === 'unknown') return {};
       const pm = (options as ClaudeOptions | undefined)?.permission_mode;
       return pm == null ? {} : { permission_mode: pm };
     },
@@ -398,6 +513,8 @@ export function makeClaudeCodeAdapter(
     },
 
     effectivePermissions(role) {
+      const conflict = permissionConflict(role);
+      if (conflict) return {supported:false,reason:conflict};
       const translated = this.translatePermissions(role.permissions);
       if (!translated.supported) return translated;
       const native = permissionMode(role) ?? 'default';
@@ -408,13 +525,33 @@ export function makeClaudeCodeAdapter(
       };
     },
 
+    supportsInheritedDeny: true,
+    inheritedPermissionMode(role) {
+      // The portable snapshot of plan is ask. Preserve legacy deny across
+      // managed spawns so the child does not silently switch to default.
+      return role.permissions.approval==='deny' && permissionMode(role)==='plan'
+        ? 'deny' : claudeMode(permissionMode(role) ?? 'default').fleetMode;
+    },
+    describePermissionMode:claudeModeDescription,
+    permissionConflict,
+    permissionCompatibility(role) {
+      if (customAcpCommand(role)) return 'Verify your custom ACP adapter reports the applied mode via config options or mode state.';
+      switch (permissionMode(role)) {
+        case 'bypassPermissions':
+          return 'Verify Claude policy and runtime user. Running as root outside a sandbox or disabled full access can block startup.';
+        case 'auto':
+          return 'Verify model support for auto. Fleet stops if Claude falls back to acceptEdits.';
+        case 'dontAsk':
+        case 'acceptEdits':
+          return claudeModeDescription(permissionMode(role)!);
+        case 'default':
+          if ((role.harness_options as ClaudeOptions | undefined)?.permission_mode == null)
+            return 'Claude now confirms default for ask. Review unattended work that previously used auto or full access.';
+      }
+    },
     effectivePermissionMode(role) {
       const nativeMode = permissionMode(role) ?? 'default';
-      const fleetMode = nativeMode === 'bypassPermissions' ? 'allow'
-        : nativeMode === 'acceptEdits' || nativeMode === 'dontAsk' ? 'auto'
-          : nativeMode === 'default' || nativeMode === 'plan' ? 'ask' : undefined;
-      if (!fleetMode) throw new Error(`unsupported Claude permission mode '${nativeMode}'`);
-      return { fleetMode, nativeMode };
+      return claudeMode(nativeMode);
     },
 
     vocabulary: {

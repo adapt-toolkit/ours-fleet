@@ -188,7 +188,12 @@ export interface SessionInfoPayload {
 }
 
 export interface CapabilitiesUpdatedPayload {
-  commands?: Array<{ name: string; description: CappedText; inputHint?: string }>;
+  /**
+   * `native`: a native session's own slash command, run through the session's command path (never sent as a prompt);
+   * `source` is where it comes from (Claude: builtin, plugin, user or mcp). `scope: 'session_and_default'`: run with a
+   * value, it also saves the native client's default for new sessions (Claude `/model <name>`, `/effort <level>`).
+   */
+  commands?: Array<{ name: string; description: CappedText; inputHint?: string; native?: true; source?: string; scope?: 'session_and_default' }>;
   configOptions?: BoundedJson;
 }
 
@@ -225,7 +230,14 @@ export interface PromptInterruptRequestedPayload {
 export interface PermissionRequestedPayload {
   toolCallId?: string;
   title?: string;
-  options: Array<{ optionId: string; name: string; kind: string }>;
+  /**
+   * `scope`: what a choice changes and where, from the native request itself (Claude's suggestion, Codex's amendment);
+   * `input`: the choice takes a short message for the agent (Claude: "No, and tell Claude what to do differently").
+   */
+  /** `compose`: once settled, the follow-up is the person's next ordinary message; this is the composer's hint for it. */
+  options: Array<{ optionId: string; name: string; kind: string; scope?: string; input?: true; compose?: string }>;
+  /** The native prompt has choices the App does not show ("More choices are in your terminal."). */
+  more?: true;
   expiresAt?: string;
 }
 
@@ -285,7 +297,11 @@ export type ConversationPayload =
 
 // ── The durable event ────────────────────────────────────────────────────────
 
+/** Server-proven admission from a specific Feed status in this workspace. */
+export interface FeedReplyOrigin { statusId: string }
+
 export interface ConversationEventV1 {
+  personalChat?:true;
   schemaVersion: 1;
   roleId: string;
   /** Opaque, durable, unique. Browser dedupe key across replay/reconnect. */
@@ -313,6 +329,11 @@ export interface ConversationEventV1 {
    */
   commandId?: string;
   source?: ConversationSource;
+  /** A bound admission cannot be released into another agent identity. */
+  recipientDigest?: string;
+  feedReply?: FeedReplyOrigin;
+  /** A native row retained in history without proof that it is ordinary chat activity. */
+  chatActivityUnverified?: true;
   actor?: { browserSession?: string; externalSenderDigest?: string };
   payload: ConversationPayload;
   adapterMeta?: AdapterMeta[];
@@ -321,6 +342,7 @@ export interface ConversationEventV1 {
 // ── Browser commands and receipt transport contracts ────────────────────────
 
 export interface SubmitPromptCommand {
+  expectedIdentityCid?: string;
   expectedSessionGeneration?: string;
   /** Live speech must not silently queue behind an unrelated turn. */
   requireIdle?: boolean;
@@ -328,7 +350,16 @@ export interface SubmitPromptCommand {
   commandId: string;
   text: string;
   source: 'owner_admin_console';
+  feedReply?: FeedReplyOrigin;
   actorBrowserSession: string;
+}
+
+/** Private supervisor command. There is no browser actor or Feed attribution on this route. */
+export interface LocalPromptCommand {
+  commandId: string;
+  expectedSessionGeneration: string;
+  text: string;
+  source: 'local_console';
 }
 
 export interface PromptReceipt {
@@ -383,15 +414,77 @@ export interface ObservationPosition {
 
 export interface ConversationObservationState extends ConversationSnapshot, ObservationPosition {
   alive: boolean;
+  /** Native submissions without proof of acceptance. Never automatically resend these. */
+  unconfirmedPromptIds?: string[];
   activePromptIds: string[];
   pendingPrompts: PendingPromptSummary[];
   pendingPromptCount: number;
   /** Already presented and sanitized by the backend; never reconstructed from raw options. */
-  pendingPermissions: Array<PermissionRequestedPayload & { permissionId: string }>;
+  /**
+   * `answered`: the App's decision for this request is recorded and handed to the session, which has not settled it
+   * yet (accepted, not applied; the resolution follows as `permission.resolved`).
+   */
+  pendingPermissions: Array<PermissionRequestedPayload & { permissionId: string; answered?: { optionId: string } }>;
+  /**
+   * A native session's installed Ours integration update (Claude): `ready` to apply by the Owner, `waiting` for the
+   * session to become idle, `applying`, `updated` (confirmed only by the replacement plugin's reported version),
+   * `failed` (may be retried), or `next_start` (the running plugin predates the reload control).
+   */
+  integrationUpdate?: { state: 'ready' | 'waiting' | 'applying' | 'updated' | 'failed' | 'next_start'; loaded?: string; installed?: string; commandId?: string };
   commands: NonNullable<CapabilitiesUpdatedPayload['commands']>;
   runtimeModel?: SessionSnapshot['runtimeModel'];
   reasoningEffort?: SessionSnapshot['reasoningEffort'];
   permissionMode?: SessionSnapshot['permissionMode'];
+  currentAccess?:import('../permission-status.js').PermissionStatus['current'];
+  /**
+   * A native session's own settings exactly as it reports them; a field it does not report is absent (never guessed).
+   * `editable` with `options` only where a verified per-session setter exists; otherwise read-only (change it in the
+   * native client). Claude's effort is `observed`: what the last main-loop model request used.
+   */
+  nativeSettings?: {
+    model?: NativeSessionSetting;
+    effort?: NativeSessionSetting & { observed?: true };
+    /** The access choice (ask, auto, allow), or custom for a policy set in the terminal that matches none of them. */
+    access?: NativeSessionSetting;
+  };
+  /**
+   * The App's latest settings change for a native session. `applying` until the session reports its settings again:
+   * `applied` when they show the requested values, `kept` when they show others (the session kept its own), `failed` when
+   * the request was refused (`reason`), `unconfirmed` when no report followed in time. The request's acknowledgement
+   * alone is never `applied`.
+   */
+  nativeSettingsChange?: {
+    commandId: string; fields: { model?: string; effort?: string; access?: string };
+    state: 'applying' | 'applied' | 'kept' | 'failed' | 'unconfirmed'; reason?: string;
+    /** Waiting has ended. The previous request must not be sent automatically. */
+    canChoose?: true;
+    /** A later report describes this field, independently of the old request's outcome. */
+    currentObserved?: true;
+  };
+  /** How many of the native session's listed commands were left out of `commands` because their entry was malformed. */
+  nativeCommandsOmitted?: number;
+  /** The App's slash command runs in a native session, with the session's reported outcome (recent ones only). */
+  nativeCommandRuns?: Array<{
+    runId: string; command: string; args?: string; at: number;
+    /** waiting: not yet taken by the session; running: taken (queued by the session until idle); expired: never taken. */
+    state: 'waiting' | 'running' | 'done' | 'failed' | 'expired';
+    /** The command's own output, when it printed any (no text proves nothing about what it did). */
+    text?: string; error?: string;
+    /** /model, /effort: the session's reported value when the run was requested; it settles when the report differs. */
+    before?: string | null;
+    /** /model, /effort: what Claude's settings files hold afterwards (read back; see ClaudeSavedDefault). */
+    saved?: { state: 'confirmed' | 'unchanged' | 'unconfirmed'; source?: 'user' | 'project' | 'local'; key?: string; already?: true };
+    /** /model: the session's model read right before and right after this run completed (correlated readback). */
+    prior?: string;
+    after?: string;
+  }>;
+}
+
+export interface NativeSessionSetting {
+  unconfirmed?: true;
+  value: string;
+  editable?: true;
+  options?: Array<{ value: string; label?: string }>;
 }
 
 export interface ConversationObservation {

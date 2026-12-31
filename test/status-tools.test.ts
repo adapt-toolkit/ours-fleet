@@ -1,4 +1,5 @@
 /** Status tools through the real managed MCP endpoint and bridge, with bindings from the supervisor. */
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,7 +16,7 @@ import { STATUS_TOOL_NAMES, type StatusToolBinding } from '../src/statuses/statu
 import { findStatus, listAllStatuses } from '../src/statuses/status-store.js';
 import { writeV2Fixture } from './v2-fixture.js';
 
-const CID = 'D'.repeat(64), OTHER = 'E'.repeat(64);
+const CID = agentId('cid') + '@' + 'd'.repeat(64), OTHER = agentId('other') + '@' + 'e'.repeat(64);
 const FILE = { id: '11111111-1111-4111-8111-111111111111', name: 'report.md', media_type: 'text/markdown', size: 12, sha256: 'b'.repeat(64) };
 let root: string, oldHome: string | undefined;
 beforeEach(() => {

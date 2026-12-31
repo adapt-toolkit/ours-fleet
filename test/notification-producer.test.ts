@@ -81,7 +81,7 @@ it('does not advance over a completion when the durable outbox is full', async (
   expect(JSON.parse(readFileSync(queueFile, 'utf8')).entries[0].id).toBe('agent:g:2');
 });
 
-it('retires a deleted target after the in-flight send and clears persisted pending sends before retry',async()=>{
+it('retires a removed agent’s queue after the in-flight send without deleting or reading inbox history',async()=>{
   const {rmSync}=await import('node:fs');const {retireNotificationTarget}=await import('../src/notifications/target-cleanup.js');
   mkdirSync('.test-artifacts',{recursive:true});const dir=mkdtempSync(join('.test-artifacts','deleted-target-')),previous=process.env.OURS_FLEET_HOME;process.env.OURS_FLEET_HOME=dir;
   cleanup.push(async()=>{if(previous===undefined)delete process.env.OURS_FLEET_HOME;else process.env.OURS_FLEET_HOME=previous;});
@@ -92,8 +92,8 @@ it('retires a deleted target after the in-flight send and clears persisted pendi
   const root=join(dir,'agents');mkdirSync(root);const state=join(dir,'outboxes');const producer=new FleetNotificationProducer([root],state,config);cleanup.push(()=>producer.close());
   const roleDir=join(root,'removed-agent');const store=new ConversationEventStore(join(roleDir,'.conversation'),{roleId:'removed-agent'});cleanup.push(async()=>store.close());
   store.append({kind:'prompt.admitted',promptId:'p',source:'owner_admin_console',sessionGeneration:'g',payload:{}});store.append({kind:'turn.completed',promptId:'p',sessionGeneration:'g',payload:{outcome:'completed'}});producer.poll();const draining=producer.drain();await sent;
-  store.close();rmSync(roleDir,{recursive:true,force:true});await retireNotificationTarget({kind:'agent',agentId:'removed-agent'},config);expect(events).toEqual(['send-start','delete']);
-  producer.poll();release();await draining;await producer.close();expect(events).toEqual(['send-start','delete','send-end','delete']);
+  store.close();rmSync(roleDir,{recursive:true,force:true});await retireNotificationTarget({kind:'agent',agentId:'removed-agent'},config);
+  producer.poll();release();await draining;await producer.close();expect(events).toEqual(['send-start','send-end']);
   const saved=JSON.parse(readFileSync(join(state,readdirSync(state)[0]),'utf8'));expect(saved.entries).toEqual([]);
 });
 

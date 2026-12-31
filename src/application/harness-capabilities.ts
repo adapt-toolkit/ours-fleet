@@ -1,6 +1,7 @@
+import { permissionChoices, type PermissionChoice } from './permission-choices.js';
 import { getAdapter, knownAdapters, productionAdapters } from '../harness/registry.js';
 import type { PrereqCheck } from '../harness/types.js';
-import type { OfferedModels } from '../subscriptions/cli.js';
+import type { ModelListProblem, OfferedModels } from '../subscriptions/cli.js';
 
 /**
  * A selectable model. `efforts: null` means the efforts are unknown (a model the
@@ -21,59 +22,93 @@ export interface HarnessCapability {
   checks: PrereqCheck[];
   sessions: string[];
   modelRequired: boolean;
+  permissionChoices?: PermissionChoice[];
+  defaultEfforts?: readonly string[];
   customModels: boolean;
   models: CapabilityModel[];
-  discovery?: { state: 'known' } | { state: 'unknown'; reason: string };
+  discoveryHint?: string;
+  /** `pending`: the runtime has not answered yet and is still being asked; read the report again. */
+  discovery?: { state: 'known' } | { state: 'unknown'; reason: string; problem?: ModelListProblem; pending?: true };
 }
 
-export interface HarnessCapabilitiesReport { harnesses: HarnessCapability[] }
+/** A missing harness or one whose installation could not be verified. */
+export interface UnavailableHarness { harness: string; reason: string; checks: PrereqCheck[] }
+
+export interface HarnessCapabilitiesReport { harnesses: HarnessCapability[]; unavailable?: UnavailableHarness[] }
+
+export type OfferedClaudeModels = { state: 'known'; models: { id: string; label: string; efforts: string[] }[] }
+  | { state: 'unknown'; reason: string };
 
 export interface HarnessCapabilityDeps {
   harnesses?: string[];
+  onboarding?: boolean;
   codexModels?: () => Promise<OfferedModels>;
+  /** The models the installed Claude Code offers the active account. */
+  claudeModels?: () => Promise<OfferedClaudeModels>;
   /** Skip executable checks when only model facts are needed. */
-  checkReadiness?: boolean;
+  checkReadiness?: boolean | 'existing';
 }
 
-/** Each production adapter's maintained models, narrowed by what the active Codex account offers. */
+// The App allows 20s for the entire catalogue. A slow provider must leave time
+// for the other choices to reach the user, including on a cold start.
+async function probe<T>(read: () => Promise<T>, ms: number, label: string): Promise<T | string> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const timeout = new Promise<string>(resolve => {
+      timer = setTimeout(() => resolve(label + ' timed out'), ms);
+    });
+    return await Promise.race([read(), timeout]);
+  } catch { return label + ' failed'; }
+  finally { clearTimeout(timer); }
+}
+
+export async function installation(id: string) {
+  return probe(() => getAdapter(id).checkPrereqs(), 6_000, id + ' installation check');
+}
+
+/**
+ * Harnesses installed on this host with their models: each adapter's maintained list combined with what the
+ * installed runtime offers the active account. Without readiness checks nothing is known about installation.
+ */
 export async function harnessCapabilities(deps: HarnessCapabilityDeps = {}): Promise<HarnessCapabilitiesReport> {
   // Only harnesses whose adapter is registered in this process can report facts.
   const ids = (deps.harnesses ?? productionAdapters()).filter(id => knownAdapters().includes(id));
+  const unavailable = new Map<string, UnavailableHarness>();
   const harnesses = await Promise.all(ids.map(async (id): Promise<HarnessCapability | undefined> => {
     const adapter = getAdapter(id);
     const capabilities = adapter.modelCapabilities?.();
     if (!capabilities) return undefined;
     let ready = true, checks: PrereqCheck[] = [];
     if (deps.checkReadiness !== false) {
-      try { ({ ok: ready, checks } = await adapter.checkPrereqs()); }
-      catch { ready = false; checks = [{ name: 'availability', ok: false, detail: 'Harness checks unavailable' }]; }
-    }
-    let models: CapabilityModel[] = capabilities.models.map(model => ({
-      id: model.id, label: model.label, efforts: [...model.efforts], available: true, source: 'adapter' as const,
-    }));
-    let discovery: HarnessCapability['discovery'];
-    if (id === 'codex' && deps.codexModels) {
-      const offered = await deps.codexModels();
-      discovery = offered.state === 'known' ? { state: 'known' } : { state: 'unknown', reason: offered.reason };
-      if (offered.state === 'known') {
-        models = models.map(model => offered.models.includes(model.id) ? model
-          : { ...model, available: false, reason: 'The active Codex account does not offer this model.' });
-        // Offered models the adapter does not maintain: selectable, but their efforts are not known.
-        for (const extra of offered.models.filter(model => !models.some(known => known.id === model)))
-          models.push({ id: extra, label: extra, efforts: null, available: true, source: 'runtime-discovery' });
-      } else {
-        models = models.map(model => ({ ...model, available: false,
-          reason: `Codex could not report the models offered to the active account: ${offered.reason}` }));
+      const report = await installation(id);
+      if (typeof report === 'string') {
+        unavailable.set(id, { harness: id, reason: report, checks: [{ name: 'availability', ok: false, detail: report }] });
+        return undefined;
+      }
+      ({ ok: ready, checks } = report);
+      if (deps.checkReadiness==='existing' && report.installed && report.allowExistingLaunch) ready=true;
+      if (!(report.installed ?? report.ok)) {
+        unavailable.set(id, { harness: id, checks,
+          reason: checks.find(check => !check.ok)?.detail ?? `${id} is not installed on this host` });
+        return undefined;
       }
     }
+    const models: CapabilityModel[] = capabilities.models.map(model => ({
+      id: model.id, label: model.label, efforts: [...model.efforts], available: true, source: 'adapter' as const,
+    }));
+    const catalogue = await adapter.modelSettings?.discover(deps,models,probe) ?? {models};
     return { harness: id, ready, checks, sessions: [...capabilities.sessions], modelRequired: capabilities.modelRequired,
-      customModels: capabilities.customModels, models, ...(discovery ? { discovery } : {}) };
+      ...(capabilities.defaultEfforts ? { defaultEfforts: [...capabilities.defaultEfforts] } : {}),
+      customModels: capabilities.customModels, permissionChoices: permissionChoices(id), ...catalogue };
   }));
-  return { harnesses: harnesses.filter((item): item is HarnessCapability => item !== undefined) };
+  return { harnesses: harnesses.filter((item): item is HarnessCapability => item !== undefined),
+    ...(unavailable.size ? { unavailable: ids.flatMap(id => unavailable.get(id) ?? []) } : {}) };
 }
 
 export interface BrainChoice { harness: string; session?: string; model?: string | null; effort?: string | null }
-export type BrainChoiceCheck = { ok: true; model?: CapabilityModel } | { ok: false; code: string; message: string };
+type ChoiceFailure = 'harness_unsupported' | 'session_unsupported' | 'model_invalid' | 'model_required'
+  | 'model_unavailable' | 'model_unsupported' | 'effort_invalid' | 'effort_unsupported' | 'effort_unknown';
+export type BrainChoiceCheck = { ok: true; model?: CapabilityModel } | { ok: false; code: ChoiceFailure; message: string };
 
 /**
  * Strict check of a new harness/model/effort choice. Nothing is substituted: an
@@ -93,6 +128,9 @@ export function validateBrainChoice(report: HarnessCapabilitiesReport, choice: B
   const modelId = choice.model ?? undefined;
   if (modelId === undefined) {
     if (harness.modelRequired) return { ok: false, code: 'model_required', message: `${harness.harness} requires an explicit model` };
+    if (effort !== undefined && harness.defaultEfforts)
+      return harness.defaultEfforts.includes(effort) ? { ok: true }
+        : { ok: false, code: 'effort_unsupported', message: 'The harness default does not support this effort.' };
     if (effort !== undefined) return { ok: false, code: 'effort_unknown',
       message: `The ${harness.harness} default model has no known effort list; choose a model to set effort, or leave effort at the harness default` };
     return { ok: true };

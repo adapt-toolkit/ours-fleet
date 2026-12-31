@@ -1,3 +1,4 @@
+import { RoleTurnArbiter } from '../src/session/arbiter.js';
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
@@ -24,7 +25,9 @@ afterEach(() => {
 async function start(
   approval: 'ask' | 'allow' | 'deny' = 'allow',
   extra: {
+    activePermissionEffect?: 'immediate' | 'next_turn';
     requireMode?: boolean;
+    permissionTimeoutMs?: number;
     inheritEnvironment?: boolean;
     validateStartupResponse?: AcpSessionOptions['validateStartupResponse'];
     modeId?: string; env?: Record<string, string>; log?(line: string): void;
@@ -32,8 +35,10 @@ async function start(
     cancelTerminateGraceMs?: number;
     afterToolBoundaryTimeoutMs?: number;
     unattended?: 'deny' | 'wait';
+    confirmPermissionMode?: (value: string) => { fleetMode: 'ask' | 'auto' | 'allow'; nativeMode: string };
     permissionMode?: { fleetMode: 'ask' | 'auto' | 'allow'; nativeMode: string };
     configSelections?: Array<{ configId: string; value: string }>;
+    accessModes?: AcpSessionOptions['accessModes'];
   } = {},
 ) {
   const stateDir = mkdtempSync(join(tmpdir(), 'ours-fleet-acp-'));
@@ -49,11 +54,15 @@ async function start(
       approval, filesystem: 'workspace', unattended: extra.unattended ?? 'deny',
     },
     modeId: extra.modeId,
+    activePermissionEffect: extra.activePermissionEffect,
     requireMode: extra.requireMode,
+    permissionTimeoutMs: extra.permissionTimeoutMs,
     inheritEnvironment: extra.inheritEnvironment,
     validateStartupResponse: extra.validateStartupResponse,
     configSelections: extra.configSelections,
+    accessModes: extra.accessModes,
     permissionMode: extra.permissionMode,
+    confirmPermissionMode: extra.confirmPermissionMode,
     log: extra.log ?? (() => {}),
     ...(extra.cancelGraceMs !== undefined ? { cancelGraceMs: extra.cancelGraceMs } : {}),
     ...(extra.cancelTerminateGraceMs !== undefined
@@ -130,12 +139,12 @@ describe('AcpSession', () => {
     const session = await start();
     const secret = 'CANARY_SCHEDULED_PROMPT_SECRET';
     const result = await session.submitPrompt(secret, {
-      origin: { kind: 'scheduled-loop', loop: 'health', runId: 'sl_fixture' },
+      origin: { kind: 'self-reminder', revision: 1, reminderId: 'health', eventId: 'sl_fixture' },
     });
     expect(result.output).toContain(secret); // available in memory to the direct caller only
-    const events = session.eventsSince(0).filter(event => event.origin?.kind === 'scheduled-loop');
+    const events = session.eventsSince(0).filter(event => event.origin?.kind === 'self-reminder');
     expect(events.length).toBeGreaterThan(0);
-    expect(events.every(event => event.origin?.kind === 'scheduled-loop')).toBe(true);
+    expect(events.every(event => event.origin?.kind === 'self-reminder')).toBe(true);
     const persisted = readFileSync(join(dirs.at(-1)!, '.session-events.jsonl'), 'utf8');
     expect(persisted).not.toContain(secret);
     expect(persisted).toContain('sl_fixture');
@@ -701,6 +710,31 @@ describe('AcpSession', () => {
     await session.close();
   });
 
+  it('queues a Fleet notice with a technical origin, never as owner or human input', async () => {
+    const session = await start();
+    const stateDir = dirs.at(-1)!;
+    const control = new RoleControlServer(stateDir, session, () => {});
+    await control.start();
+    try {
+      const queue = vi.spyOn(session, 'queuePrompt');
+      const status = await controlRequest(stateDir, { command: 'status' });
+      expect((status.result as { features: string[] }).features).toContain('fleet_notice_v1');
+      const unknown = await controlRequest(stateDir, { command: 'fleet_notice', notice: 'other', text: 'x' });
+      expect(unknown).toMatchObject({ ok: false, kind: 'rejected' });
+      const oversized = await controlRequest(stateDir, { command: 'fleet_notice', notice: 'owner_channel', text: 'x'.repeat(4097) });
+      expect(oversized).toMatchObject({ ok: false, kind: 'rejected' });
+      expect(queue).not.toHaveBeenCalled();
+      const queued = await controlRequest(stateDir, { command: 'fleet_notice', notice: 'owner_channel', text: 'Primary channel changed.' });
+      expect(queued).toMatchObject({ ok: true, result: { state: 'queued' } });
+      expect(queue).toHaveBeenCalledWith('[fleet-notice:owner_channel] Primary channel changed.', {
+        origin: { kind: 'fleet-monitor' }, interrupt: false, steer: false,
+      });
+    } finally {
+      await control.close();
+      await session.close();
+    }
+  });
+
   it('routes typed spawn requests only through the attached live role spawner', async () => {
     const session = await start();
     const stateDir = dirs.at(-1)!;
@@ -963,14 +997,14 @@ describe('AcpSession', () => {
     session.setControllerAttached(true);
     let activeCompleted = false;
     const active = session.submitPrompt('permission linger 150', {
-      origin: { kind: 'scheduled-loop', loop: 'health', runId: 'scheduled_permission' },
+      origin: { kind: 'self-reminder', revision: 1, reminderId: 'health', eventId: 'scheduled_permission' },
     }).then(result => { activeCompleted = true; return result; });
     for (let i = 0; i < 50 && session.snapshot().readiness !== 'awaiting_permission'; i++)
       await new Promise(resolve => setTimeout(resolve, 5));
     const permission = session.eventsSince(0).find(event =>
       event.kind === 'permission' && event.status === 'pending')!;
     expect(permission).toMatchObject({
-      toolCallId: 'scheduled-loop-tool', title: 'Scheduled-loop permission requested',
+      toolCallId: 'scheduled-loop-tool', title: 'Fixture edit',
     });
 
     const wake = session.submitPromptAfterTool('scheduled permission wake', {
@@ -997,7 +1031,7 @@ describe('AcpSession', () => {
   it('redacts real scheduled-loop lifecycle IDs from events and the durable conversation', async () => {
     const session = await start();
     await session.submitPrompt('rich scheduled lifecycle', {
-      origin: { kind: 'scheduled-loop', loop: 'health', runId: 'scheduled_rich' },
+      origin: { kind: 'self-reminder', revision: 1, reminderId: 'health', eventId: 'scheduled_rich' },
     });
 
     const rawSessionEvents = readFileSync(join(dirs.at(-1)!, '.session-events.jsonl'), 'utf8');
@@ -1621,4 +1655,211 @@ describe.each(['resume', 'load'] as const)('session/%s carries required MCP stat
     });
     await session.close();
   });
+});
+
+it.each(['effort','reasoning_effort'])('retains the live ACP %s selection for that session only', async id=>{
+  const dir=mkdtempSync(join(tmpdir(),'acp-choices-'));
+  dirs.push(dir);
+  const options=[{id,name:'Effort',type:'select',category:'thought_level',currentValue:'low',
+    options:['low','high'].map(value=>({value,name:value}))}];
+  const open=(mode:'fresh'|'resume')=>AcpSession.start({name:'A',stateDir:dir,mode,
+    argv:[process.execPath,fixture],cwd:dir,env:{ACP_FIXTURE_CONFIG_OPTIONS:JSON.stringify(options),ACP_FIXTURE_RESUME_SESSION:'1'},
+    permissions:{approval:'allow',filesystem:'workspace'},log:()=>{},configSelections:[{configId:id,value:'low'}]});
+  const first=await open('fresh');
+  let generation:string;
+  try {
+    const current=await first.configureModel();
+    generation=current.generation;
+    const updated=await first.configureModel({generation,revision:current.revision,kind:'effort',value:'high'});
+    expect(updated.fields[0].value).toBe('high');
+    expect(updated.error).toBeUndefined();
+  }finally{await first.close();}
+  const second=await open('resume');
+  try{
+    const resumed=await second.configureModel();
+    expect(resumed.fields[0].value).toBe('high');
+    expect(resumed.generation).not.toBe(generation);
+  }finally{await second.close();}
+});
+
+it('isolates a single identified startup message from an unlabelled ACP preamble', async () => {
+  const session = await start();
+  try {
+    const origin = { kind: 'startup' } as const;
+    const message = '{"request_key":"hello:12345678-1234-1234-1234-123456789012","public_greeting":"Hello"}';
+    expect((await session.submitPrompt('split introduction', { origin })).output).toBe(message);
+    expect((await session.submitPrompt('split introduction extra', { origin })).output).toBe('');
+    expect((await session.submitPrompt('split introduction')).output).toBe('private preamble' + message);
+  } finally { await session.close(); }
+});
+
+it.each([false, true])('exposes and verifies only supported live permission choices (ignored=%s)', async ignored => {
+  const session = await start('ask', {
+    modeId: 'default',
+    confirmPermissionMode(nativeMode) {
+      if (!['default', 'bypassPermissions'].includes(nativeMode)) throw Error('unsupported');
+      return { nativeMode, fleetMode: nativeMode === 'default' ? 'ask' : 'allow' };
+    },
+    env: {
+      ACP_FIXTURE_IGNORE_CONFIG: ignored ? '1' : '0',
+      ACP_FIXTURE_CONFIG_OPTIONS: JSON.stringify([{
+        id:'mode', name:'Mode', category:'mode', type:'select', currentValue:'default',
+        options:['default','bypassPermissions','unknown'].map(value => ({value, name:value})),
+      }]),
+    },
+  });
+  try {
+    const {generation, revision, fields} = await session.configureModel();
+    expect(fields).toMatchObject([{kind:'permission', value:'default', scope:'session',
+      options:[{value:'default'},{value:'bypassPermissions'}]}]);
+    const edit = {generation, revision, kind:'permission' as const, value:'bypassPermissions'};
+    expect((await session.configureModel({...edit, value:'unknown'})).error).toBe('unsupported');
+    expect((await session.configureModel({...edit, generation:'old'})).error).toBe('stale');
+    const changed = await session.configureModel(edit);
+    expect(changed.error).toBe(ignored ? 'unconfirmed' : undefined);
+    expect(session.snapshot().permissionMode?.nativeMode).toBe(ignored ? 'default' : edit.value);
+    if (!ignored) expect((await session.configureModel(edit)).error).toBe('stale');
+  } finally { await session.close(); }
+});
+
+it('offers one live mode for each access choice and keeps the mode a session is already in', async () => {
+  const fleet = { default: 'ask', plan: 'ask', acceptEdits: 'auto', auto: 'auto', bypassPermissions: 'allow' } as const;
+  for (const [current, values] of [['default', ['default', 'auto', 'bypassPermissions']], ['acceptEdits', ['default', 'acceptEdits', 'bypassPermissions']]] as const) {
+    const session = await start('ask', {
+      modeId: current, accessModes: { ask: ['default'], auto: ['auto'], allow: ['bypassPermissions'] },
+      confirmPermissionMode: nativeMode => ({ nativeMode, fleetMode: fleet[nativeMode as keyof typeof fleet] }),
+      env: { ACP_FIXTURE_CONFIG_OPTIONS: JSON.stringify([{ id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: current,
+        options: Object.keys(fleet).map(value => ({ value, name: value })) }]) },
+    });
+    try {
+      const { fields: [field] } = await session.configureModel();
+      expect(field).toMatchObject({ value: current,
+        options: values.map((value, i) => ({ value, label: ['Ask before changes', 'Auto', 'Allow'][i] })) });
+    } finally { await session.close(); }
+  }
+});
+
+it.each(['refused', 'timeout'])('reports a live mode change that was %s without guessing the active mode', async result => {
+  const session = await start('ask', {
+    modeId:'default', permissionTimeoutMs:150,
+    confirmPermissionMode: nativeMode => ({nativeMode, fleetMode:'ask'}),
+    env:{
+      ACP_FIXTURE_MODE_EDIT:result,
+      ACP_FIXTURE_CONFIG_OPTIONS:JSON.stringify([{
+        id:'mode', category:'mode', name:'Mode', type:'select', currentValue:'default',
+        options:['default','plan'].map(value => ({value, name:value})),
+      }]),
+    },
+  });
+  try {
+    const {generation,revision} = await session.configureModel();
+    const response = await session.configureModel({generation,revision,kind:'permission',value:'plan'});
+    expect(response.error).toBe(result === 'refused' ? 'rejected' : 'unconfirmed');
+    const expected = result === 'refused' ? 'default' : undefined;
+    expect(response.fields[0].value).toBe(expected);
+    if(result === 'timeout') await new Promise(resolve=>setTimeout(resolve,300));
+    const current = await session.configureModel();
+    expect(current.fields[0].value).toBe(expected);
+    expect(current.fields[0].options.map(option=>option.value)).toEqual(['default','plan']);
+    expect(session.snapshot().permissionMode?.nativeMode).toBe(expected);
+    expect(session.snapshot().confirmed?.includes('permissions')).toBe(result === 'refused');
+  } finally { await session.close(); }
+});
+
+it('reports busy without changing session access during a running turn', async () => {
+  const session = await start('ask', {
+    modeId: 'default',
+    confirmPermissionMode: nativeMode => ({ nativeMode, fleetMode: 'ask' }),
+    env: { ACP_FIXTURE_CONFIG_OPTIONS: JSON.stringify([{
+      id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+      options: ['default', 'plan'].map(value => ({ value, name: value })),
+    }]) },
+  });
+  try {
+    const turn = session.submitPrompt('block 1500');
+    await waitForRunning(session);
+    expect(session.snapshot().readiness).toBe('running');
+    const { generation, revision } = await session.configureModel();
+    const result = await session.configureModel({ generation, revision, kind: 'permission', value: 'plan' });
+    expect(result.error).toBe('busy');
+    await turn;
+    expect((await session.configureModel()).fields.find(f => f.kind === 'permission')?.value).toBe('default');
+  } finally { await session.close(); }
+});
+
+const modeOptions = {
+  modeId:'default', activePermissionEffect:'immediate' as const,
+  confirmPermissionMode: (nativeMode:string)=>({ nativeMode, fleetMode:'ask' as const }),
+  env:{ ACP_FIXTURE_CONFIG_OPTIONS: JSON.stringify([{
+    id:'mode', name:'Mode', category:'mode', type:'select', currentValue:'default',
+    options:['default','plan'].map(value => ({value, name:value})),
+  }]) },
+};
+it('preserves a conflicting independent mode update over the outstanding request reply', async () => {
+  const session = await start('ask', {...modeOptions,
+    env:{...modeOptions.env, ACP_FIXTURE_MODE_EDIT:'self-change'}});
+  try {
+    const turn = session.submitPrompt('block 650');
+    await waitForRunning(session);
+    const {generation,revision} = await session.configureModel();
+    const result = await session.configureModel({generation,revision,kind:'permission',value:'plan'});
+    expect(result.error).toBe('unconfirmed');
+    await turn;
+    expect(result.fields[0].value).toBe('default');
+    expect(session.snapshot().permissionMode?.nativeMode).toBe('default');
+  } finally { await session.close(); }
+});
+
+it('rejects overlapping edits during active work and ignores a timed-out reply',async()=>{
+  const session = new RoleTurnArbiter(await start('ask',{...modeOptions,permissionTimeoutMs:150,
+    env:{...modeOptions.env, ACP_FIXTURE_MODE_EDIT:'timeout'}}));
+  try {
+    const {generation,revision}=await session.configureModel!();
+    const prompt=await session.queuePrompt('permission');
+    await vi.waitFor(()=>expect(session.snapshot().readiness).toBe('awaiting_permission'));
+    const id=session.snapshot().pendingPermissionId!;
+    const change={generation,revision,kind:'permission' as const,value:'plan'};
+    const first=session.configureModel!(change);
+    expect((await session.configureModel!(change)).error).toBe('busy');
+    expect((await first).error).toBe('unconfirmed');
+    await new Promise(resolve=>setTimeout(resolve,300));
+    expect((await session.configureModel!()).fields[0].value).toBeUndefined();
+    expect(session.respondPermission(id,'reject')).toBe(true);
+    await prompt.completion;
+  } finally { await session.close(); }
+});
+
+it('keeps an existing permission request independent and answerable after a live edit', async () => {
+  const session=new RoleTurnArbiter(await start('ask',modeOptions));
+  try {
+    const {generation,revision}=await session.configureModel!();
+    const prompt=await session.queuePrompt('permission');
+    await vi.waitFor(()=>expect(session.snapshot().readiness).toBe('awaiting_permission'));
+    const id=session.snapshot().pendingPermissionId!;
+    const changed=await session.configureModel!({generation,revision,kind:'permission',value:'plan'});
+    expect(changed.error).toBeUndefined();
+    expect(session.snapshot()).toMatchObject({pendingPermissionIds:[id],readiness:'awaiting_permission',permissionMode:{nativeMode:'plan'}});
+    expect(session.respondPermission(id,'reject')).toBe(true);
+    expect((await prompt.completion).accepted).toBe(true);
+  }finally{await session.close();}
+});
+it('expires an edit waiting behind admission without writing after the caller received busy',async()=>{
+  const inner=await start('ask',modeOptions);
+  const session=new RoleTurnArbiter(inner);
+  let release!:()=>void;
+  const held=new Promise<void>(resolve=>{release=resolve});
+  const queue=inner.queuePrompt.bind(inner);
+  vi.spyOn(inner,'queuePrompt').mockImplementationOnce(async(...args)=>{await held;return queue(...args)});
+  try {
+    const {generation,revision}=await session.configureModel!();
+    const stalled=session.queuePrompt('hold');
+    vi.useFakeTimers({toFake:['setTimeout','clearTimeout']});
+    const result=session.configureModel!({generation,revision,kind:'permission',value:'plan'});
+    await vi.advanceTimersByTimeAsync(3100);
+    expect((await result).error).toBe('busy');
+    vi.useRealTimers();
+    release();
+    await (await stalled).completion;
+    expect((await session.configureModel!()).revision).toBe(revision);
+  }finally{vi.useRealTimers();release();await session.close();}
 });

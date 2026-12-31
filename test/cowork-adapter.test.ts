@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,6 +11,9 @@ import {
   createCoworkAdapter,
 } from '../src/rooms-tasks/cowork-adapter.js';
 
+const ROOM_ADDRESS = agentId('cowork:01ABCDEF0123456789ABCDEFGH') + '@' + 'a'.repeat(64);
+const OWNER_ADDRESS = agentId('owner') + '@' + 'b'.repeat(64);
+const AGENT_ADDRESS = agentId('developer-1') + '@' + 'c'.repeat(64);
 const roots: string[] = [];
 const servers: Server[] = [];
 
@@ -24,7 +28,8 @@ function room(overrides: Record<string, unknown> = {}) {
     version: 2,
     room_id: '01ABCDEF0123456789ABCDEFGH',
     room_name: 'Release room',
-    identity_name: 'ours-cowork-01ABCDEF0123456789ABCDEFGH',
+    identity_name: 'cowork:01ABCDEF0123456789ABCDEFGH',
+    identity_agent_id: agentId('cowork:01ABCDEF0123456789ABCDEFGH'),
     identity_cid: 'A'.repeat(64),
     state: 'provisioning',
     anonymous: false,
@@ -87,8 +92,8 @@ describe('Cowork gateway adapter', () => {
           activation_requirements: [{ role: 'Developer', count: 2 }],
     })).resolves.toEqual({
       room_id: '01ABCDEF0123456789ABCDEFGH',
-      identity_name: 'ours-cowork-01ABCDEF0123456789ABCDEFGH',
-      identity_cid: 'A'.repeat(64),
+      identity_name: 'cowork:01ABCDEF0123456789ABCDEFGH',
+      identity_cid: ROOM_ADDRESS,
     });
   });
 
@@ -100,16 +105,16 @@ describe('Cowork gateway adapter', () => {
           room_id: '01ABCDEF0123456789ABCDEFGH',
           role: 'Owner',
           invite: 'secret-public-invite',
-          expected_cid: 'B'.repeat(64),
+          expected_cid: OWNER_ADDRESS,
         },
       });
-      return { identity: 'B'.repeat(64), state: 'pending' };
+      return { identity: OWNER_ADDRESS, state: 'pending' };
     });
     await expect(createCoworkAdapter({ env: { OURS_CONFIG: profilePath } }).acceptInvite(
       '01ABCDEF0123456789ABCDEFGH',
       'secret-public-invite',
-      { role: 'Owner', expected_cid: 'B'.repeat(64) },
-    )).resolves.toEqual({ seat_cid: 'B'.repeat(64), seat_state: 'pending' });
+      { role: 'Owner', expected_cid: OWNER_ADDRESS },
+    )).resolves.toEqual({ seat_cid: OWNER_ADDRESS, seat_state: 'pending' });
   });
 
   it.each([['Owner', ['*']], ['Reviewer', ['list-members', 'remove-member']]] as const)(
@@ -173,7 +178,7 @@ describe('Cowork gateway adapter', () => {
       methods.push(method);
       if (method === 'room.list') return [room({ state: 'active' })];
       if (method === 'room.participants') return [{
-        identity: 'C'.repeat(64), display_name: 'developer-1',
+        identity: AGENT_ADDRESS, display_name: 'developer-1',
         invite_id: 'invite-1', role: 'Developer', state: 'active',
       }];
       if (method === 'room.show') return room({
@@ -195,7 +200,7 @@ describe('Cowork gateway adapter', () => {
     expect((await adapter.listRooms())[0]?.state).toBe('active');
     expect(await adapter.getSeats('01ABCDEF0123456789ABCDEFGH')).toEqual([
       {
-        identity_cid: 'C'.repeat(64), display_name: 'developer-1',
+        identity_cid: AGENT_ADDRESS, display_name: 'developer-1',
         invite_id: 'invite-1', role: 'Developer', seat_state: 'active',
       },
     ]);
@@ -251,16 +256,16 @@ describe('Cowork gateway adapter', () => {
       return [{
         kind: 'message', seq: 13, record_id: 'room:13', at: '2026-08-24T00:00:00Z',
         message_id: 'message-1', category: 'role_briefing',
-        author: { identity: 'A'.repeat(64), display_name: 'Room', role: 'room' },
-        text: 'Role charter', recipient_identities: ['B'.repeat(64)],
+        author: { identity: ROOM_ADDRESS, display_name: 'Room', role: 'room' },
+        text: 'Role charter', recipient_identities: [OWNER_ADDRESS],
         briefing_role: 'Reviewer', briefing_version: 2,
       }, {
         kind: 'relay_intent', seq: 14, record_id: 'room:14', at: '2026-08-24T00:00:01Z',
-        message_id: 'message-1', recipient_identity: 'B'.repeat(64),
+        message_id: 'message-1', recipient_identity: OWNER_ADDRESS,
       }, {
         kind: 'relay_result', seq: 15, record_id: 'room:15', at: '2026-08-24T00:00:02Z',
         intent_record_id: 'room:14', message_id: 'message-1',
-        recipient_identity: 'B'.repeat(64), status: 'queued', wire_id: 'wire-1',
+        recipient_identity: OWNER_ADDRESS, status: 'queued', wire_id: 'wire-1',
       }, {
         kind: 'file', seq: 16, record_id: 'room:16', at: '2026-08-24T00:00:03Z',
       }];
@@ -310,7 +315,25 @@ describe('Cowork gateway adapter', () => {
     await expect(createCoworkAdapter({ env: { OURS_CONFIG: profilePath } }).acceptInvite(
       '01ABCDEF0123456789ABCDEFGH',
       'invite',
-      { role: 'Owner', expected_cid: 'D'.repeat(64) },
+      { role: 'Owner', expected_cid: agentId('other') + '@' + 'd'.repeat(64) },
     )).rejects.toMatchObject<CoworkProtocolError>({ code: 'invalid_state' });
+  });
+
+  it('removes an identity seat by its participant_id and confirms the receipt', async () => {
+    const calls: Array<{ method: string; params: unknown }> = [];
+    const profilePath = await rpcServer(request => {
+      calls.push({ method: String(request.method), params: request.params });
+      if (request.method === 'room.show') return room({ state: 'active', seats: [
+        { participant_id: 'p-owner', identity: OWNER_ADDRESS, state: 'active', role: 'owner' },
+        { participant_id: 'p-agent', identity: AGENT_ADDRESS, state: 'active', role: 'session' },
+      ] });
+      if (request.method === 'room.participant.remove') return { participant_id: 'p-agent', state: 'removed' };
+      throw new Error(`unexpected ${String(request.method)}`);
+    });
+    const adapter = createCoworkAdapter({ env: { OURS_CONFIG: profilePath } });
+    expect(await adapter.removeParticipant!('01ABCDEF0123456789ABCDEFGH', AGENT_ADDRESS)).toEqual({ removed: true });
+    expect(calls.at(-1)).toEqual({ method: 'room.participant.remove',
+      params: { room_id: '01ABCDEF0123456789ABCDEFGH', participant: 'p-agent' } });
+    expect(await adapter.removeParticipant!('01ABCDEF0123456789ABCDEFGH', agentId('nobody') + '@' + 'd'.repeat(64))).toEqual({ removed: false });
   });
 });

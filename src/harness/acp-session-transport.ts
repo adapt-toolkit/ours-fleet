@@ -5,6 +5,7 @@ import type { AgentSession } from '../session/types.js';
 export type AcpSessionTransport = (options: AcpSessionOptions) => Promise<AgentSession>;
 
 export interface AcpAdapterState {
+  activePermissionEffect?: AcpSessionOptions['activePermissionEffect'];
   permissionMetadataSource?: AcpSessionOptions['permissionMetadataSource'];
 }
 

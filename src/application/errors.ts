@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { SessionControlError } from '../session/types.js';
+import { PermissionPolicyError } from '../permissions.js';
 import { CreationConflictError } from '../creation.js';
 
 export type FleetErrorCode =
@@ -58,12 +59,28 @@ export class FleetError extends Error implements FleetErrorShape {
   }
 }
 
+// Only static, non-provider diagnostics may reach an Owner receipt.
+const launchProblems = {
+  plugin_check_unknown: 'Could not verify the Ours plugin. Check the installation and retry.',
+  plugin_unavailable: 'Install or enable the Ours plugin before starting this agent.',
+  harness_unavailable: 'Check the harness installation before starting this agent.',
+  catalog_unavailable: 'Could not verify the model list for this account. Retry when it is available.',
+} as const;
+
+export class LaunchPrerequisiteError extends FleetError {
+  constructor(readonly reason: keyof typeof launchProblems) {
+    super('invalid_request', launchProblems[reason], { details: { reason } });
+  }
+}
+
 export function safeLine(input: string, max = 512): string {
   return input.replace(/[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 }
 
 export function normalizeError(error: unknown, requestId?: string): FleetError {
   if (error instanceof FleetError) return error;
+  if (error instanceof PermissionPolicyError)
+    return new FleetError('conflict', error.message, { requestId });
   if (error instanceof CreationConflictError)
     return new FleetError('conflict', error.message, { requestId, retryable: true });
   if (error instanceof SessionControlError) {

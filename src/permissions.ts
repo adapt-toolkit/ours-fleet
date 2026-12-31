@@ -84,6 +84,18 @@ export interface PermissionConflict {
   warning: string;
 }
 
+export class PermissionPolicyError extends Error {}
+
+export function requirePermissionPolicy(role: ResolvedRole): void {
+  const conflict = getAdapter(role.harness).permissionConflict?.(role);
+  if (conflict) throw new PermissionPolicyError(conflict);
+}
+
+export function permissionCompatibility(role: ResolvedRole): string | undefined {
+  const adapter = getAdapter(role.harness);
+  return adapter.permissionConflict?.(role) ?? adapter.permissionCompatibility?.(role);
+}
+
 /** Resolve the effective portable policy after harness-native overrides win. */
 export function effectivePermissionMode(role: ResolvedRole): {
   fleetMode: import('./config.js').FleetPermissionMode;
@@ -96,8 +108,13 @@ export function effectivePermissionMode(role: ResolvedRole): {
   return adapter.effectivePermissionMode(role);
 }
 
+export function describePermissionMode(harness:string,mode:{nativeMode:string}):string|undefined {
+  try {return getAdapter(harness).describePermissionMode?.(mode.nativeMode)}
+  catch {return undefined}
+}
+
 /** Preserve configured intent when a managed child inherits from its caller. */
-export function inheritedPermissionMode(role: ResolvedRole): import('./config.js').FleetPermissionMode {
+export function inheritedPermissionMode(role: ResolvedRole): import('./config.js').ApprovalMode {
   const adapter = getAdapter(role.harness);
   return adapter.inheritedPermissionMode?.(role) ?? effectivePermissionMode(role).fleetMode;
 }

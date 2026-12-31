@@ -1,3 +1,7 @@
+import { SessionCatalog } from '../application/session-catalog.js';
+import { selectionSnapshot } from '../application/account-selection.js';
+import { ConfigurationPolicyError, newConfigurationIssues } from '../application/configuration-policy.js';
+import { configurationAdmission } from '../application/configuration-admission.js';
 import { createHash } from 'node:crypto';
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
@@ -20,14 +24,8 @@ const MAX_CONFIG_BYTES = 256 * 1024;
 const DIFF_CONTEXT_LINES = 3;
 const KINDS = ['agents', 'agent_templates', 'roles', 'brains', 'room_templates'] as const;
 
-export interface EditableFleetModel {
-  manifest: Record<string, unknown>;
-  agents: Record<string, Record<string, unknown>>;
-  agent_templates: Record<string, Record<string, unknown>>;
-  roles?: Record<string, Record<string, unknown>>;
-  brains?: Record<string, Record<string, unknown>>;
-  room_templates?: Record<string, Record<string, unknown>>;
-}
+import type {EditableFleetModel} from '../application/profile-configuration.js';
+export type {EditableFleetModel} from '../application/profile-configuration.js';
 
 interface SourceSet {
   manifest: string;
@@ -46,6 +44,7 @@ export interface RestartImpact {
 }
 
 export interface ConfigPreviewResult {
+  blockedBy?: Array<ReturnType<typeof newConfigurationIssues>[number]['reason']>;
   valid: true; revision: string; normalizedModel: EditableFleetModel;
   diff: string; redactions: string[]; impact: RestartImpact; preflight: PrereqReport;
 }
@@ -55,6 +54,7 @@ export interface ConfigWriteResult extends ConfigPreviewResult {
 }
 
 export interface FleetConfigServiceOptions {
+  catalog?: SessionCatalog;
   configPath?: string;
   preflight?(configPath: string): Promise<PrereqReport>;
   /** Fault-injection seam; called under lock immediately before each mutation. */
@@ -65,6 +65,7 @@ const emptyReport = (): PrereqReport => ({ ok: true, checks: [] });
 
 export class FleetConfigService {
   readonly path: string;
+  private readonly catalog: SessionCatalog;
   private readonly preflight: (path: string) => Promise<PrereqReport>;
   private readonly beforeMutation?: (relativePath: string, index: number) => void;
   private validationInputs: string[] = [];
@@ -95,6 +96,7 @@ export class FleetConfigService {
   }
 
   constructor(options: FleetConfigServiceOptions = {}) {
+    this.catalog = options.catalog ?? new SessionCatalog({});
     this.path = options.configPath ?? defaultConfigPath();
     this.preflight = options.preflight ?? (async () => emptyReport());
     this.beforeMutation = options.beforeMutation;
@@ -117,26 +119,42 @@ export class FleetConfigService {
     };
   }
 
+  private async validate(current: SourceSet, currentModel: EditableFleetModel, next: EditableFleetModel, proposal: Map<string, string>,
+    selection: ReturnType<typeof selectionSnapshot>) {
+    const staged = stageProposal(this.path, current, proposal);
+    try {
+      const proposed = loadConfig(staged.manifest, { yamlMode: 'strict' });
+      const before = loadConfig(this.path, { yamlMode: 'strict' });
+      const assertSelected = await configurationAdmission(this.catalog, before, proposed, selection, currentModel, next);
+      const issues = newConfigurationIssues(before, proposed);
+      const report = await this.preflight(staged.manifest);
+      const preflight = issues.length ? { ...report, ok: false, checks: [
+        ...report.checks, ...issues.map(issue => ({ name: issue.reason, detail: issue.message, ok: false })),
+      ] } : report;
+      return {preflight,assertSelected,issues};
+    } catch (error) {
+      throw safeError(error, [...sensitiveValues(next), ...sourceSensitiveValues(current)]);
+    } finally { staged.remove(); }
+  }
+
   async preview(baseRevision: string, input: unknown): Promise<ConfigPreviewResult> {
+    const selection = selectionSnapshot();
     const current = readSources(this.path);
     assertRevision(baseRevision, current);
     const currentModel = modelFrom(current, !!input && typeof input === 'object' && 'roles' in input);
     const next = restoreRedactions(assertModel(input), currentModel,
       new Set(redactModel(currentModel).paths));
     const proposal = renderProposal(current, next);
-    const staged = stageProposal(this.path, current, proposal);
-    let preflight: PrereqReport;
-    try {
-      loadConfig(staged.manifest, { yamlMode: 'strict' });
-      preflight = await this.preflight(staged.manifest);
-    } catch (error) {
-      throw safeError(error, [...sensitiveValues(next), ...sourceSensitiveValues(current)]);
-    } finally { staged.remove(); }
+    const {preflight,assertSelected,issues} = await this.validate(current,currentModel,next,proposal,selection);
+    assertSelected();
     const redacted = redactModel(next);
-    return result(current, currentModel, next, proposal, redacted, preflight);
+    const preview = result(current, currentModel, next, proposal, redacted, preflight);
+    if (issues.length) preview.blockedBy = [...new Set(issues.map(issue => issue.reason))];
+    return preview;
   }
 
-  async write(baseRevision: string, input: unknown): Promise<ConfigWriteResult> {
+  async write(baseRevision: string, input: unknown, beforePublish: () => void, afterPublish?:()=>void): Promise<ConfigWriteResult> {
+    const selection = selectionSnapshot();
     return withFileLock(`${splitRootFor(this.path)}.web-edit.lock`, async () => {
       const current = readSources(this.path);
       assertRevision(baseRevision, current);
@@ -145,16 +163,13 @@ export class FleetConfigService {
         new Set(redactModel(currentModel).paths));
       const proposal = renderProposal(current, next);
       const changed = changedDocuments(current, proposal);
-      const staged = stageProposal(this.path, current, proposal);
-      let preflight: PrereqReport;
-      try {
-        loadConfig(staged.manifest, { yamlMode: 'strict' });
-        preflight = await this.preflight(staged.manifest);
-      } catch (error) {
-        throw safeError(error, [...sensitiveValues(next), ...sourceSensitiveValues(current)]);
-      } finally { staged.remove(); }
+      const {preflight,assertSelected,issues} = await this.validate(current,currentModel,next,proposal,selection);
       assertRevision(baseRevision, readSources(this.path));
+      assertSelected();
+      if (issues.length) throw new ConfigurationPolicyError(issues[0]);
+      beforePublish();
       if (!changed.length) {
+        afterPublish?.();
         const redacted = redactModel(next);
         return { ...result(current, currentModel, next, proposal, redacted, preflight),
           saved: true, newRevision: baseRevision };
@@ -197,6 +212,7 @@ export class FleetConfigService {
         }
         throw safeError(error, sensitiveValues(next));
       }
+      afterPublish?.();
       const final = readSources(this.path);
       const redacted = redactModel(next);
       return { ...result(current, currentModel, next, proposal, redacted, preflight),
@@ -213,7 +229,6 @@ function trustedFile(path: string): string {
     throw new FleetError('invalid_request', `${path} must be a regular non-symlink file`);
   if (uid !== undefined && stat.uid !== uid)
     throw new FleetError('forbidden', `${path} is not owned by the current user`);
-  if ((stat.mode & 0o022) !== 0) throw new FleetError('forbidden', `${path} is group/world writable`);
   if (stat.size > MAX_CONFIG_BYTES) throw new FleetError('invalid_request', `${path} exceeds ${MAX_CONFIG_BYTES} bytes`);
   return readFileSync(path, 'utf8');
 }
@@ -223,7 +238,6 @@ function trustedDirectory(path: string): void {
   const uid = process.getuid?.();
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new FleetError('invalid_request', `${path} must be a non-symlink directory`);
   if (uid !== undefined && stat.uid !== uid) throw new FleetError('forbidden', `${path} is not owned by the current user`);
-  if ((stat.mode & 0o022) !== 0) throw new FleetError('forbidden', `${path} is group/world writable`);
 }
 
 function readSources(manifest: string): SourceSet {

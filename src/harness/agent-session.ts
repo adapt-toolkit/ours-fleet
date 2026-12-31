@@ -34,8 +34,11 @@ export interface AgentSessionStartOptions {
   mode: 'fresh' | 'resume';
   /** Durable task context must never silently fall back to a fresh session. */
   requireResume?: boolean;
+  evidence?: import('../session/types.js').LaunchEvidence;
   /** Hold recovered never-started prompts until AgentSession.activateRecoveredPrompts(). */
   deferRecoveredPrompts?: boolean;
+  /** Not a temporary mission agent: people's messages join its running turn after the current tool call. */
+  persistent?: boolean;
   permissions: CommonPermissions;
   permissionMode: { fleetMode: FleetPermissionMode; nativeMode: string };
   log(line: string): void;
@@ -52,6 +55,9 @@ export interface AgentSessionAdapter {
   /** Harness-owned environment channel used to pin/recover a model, if any. */
   modelEnvironmentVariable(): string | undefined;
   prepareLaunch(role: ResolvedRole, prep: SessionPrep): PreparedAgentSessionLaunch;
+  /** Runtime-specific keys that must survive role.env overrides. Fleet still
+   * owns managed routing and verifies the model after composing these keys. */
+  protectedLaunchEnvironment?(role: ResolvedRole, prepared: Readonly<Record<string, string>>): Record<string, string>;
   sessionConfigSelections(role: ResolvedRole): AgentSessionConfigSelection[];
   start(options: AgentSessionStartOptions): Promise<AgentSession>;
 }

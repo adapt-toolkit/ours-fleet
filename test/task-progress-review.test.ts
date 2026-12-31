@@ -547,7 +547,7 @@ describe('review revision', () => {
 describe('review clear', () => {
   const revisionOf = (taskId: string) => taskContributionSummary(getTask(taskId)).review.revision;
 
-  it('removes Markdown and every file in one fenced change that readers see as an update', async () => {
+  it('removes Markdown and every file in one fenced change that asks the Owner nothing', async () => {
     const t = task(), ws = t.workspace!.path;
     writeFileSync(join(ws, 'a.md'), 'a'); writeFileSync(join(ws, 'b.md'), 'b');
     setTaskReviewMarkdown(t.task_id, { markdown: 'Owner decision: choose A or B', expectedMarkdown: '', author: developer });
@@ -559,12 +559,31 @@ describe('review clear', () => {
     expect(getTaskReview(t.task_id)).toMatchObject({ revision: revision + 1, markdown: '', artifacts: [], updated_by: critic });
     expect(reviewStoreFiles(t.task_id)).toEqual([]);
     await expect(readTaskReviewArtifact(t.task_id, a.artifact.id)).rejects.toThrow(/not found/);
-    // Existing read and push semantics: a new revision is unread until seen and pushes once.
-    expect(taskContributionSummary(getTask(t.task_id))).toMatchObject({ review_unread: true });
-    expect(getTask(t.task_id).notification_events!.map(event => event.eventId)).toContain(`task:${t.task_id}:review:${revision + 1}`);
+    // The Owner already answered: the cleared revision is neither unread nor pushed. Attached files did not push either.
+    expect(taskContributionSummary(getTask(t.task_id))).toMatchObject({ review_unread: false });
+    expect(getTask(t.task_id).notification_events!.map(event => event.eventId).filter(id => id.includes(':review:'))).toEqual([`task:${t.task_id}:review:1`]);
+    expect(getTask(t.task_id).notification_events!.map(event => event.eventId)).not.toContain(`task:${t.task_id}:review:${revision + 1}`);
     // The next request writes from the empty package.
     setTaskReviewMarkdown(t.task_id, { markdown: 'Final acceptance', expectedMarkdown: '', author: developer });
     expect(getTaskReview(t.task_id)).toMatchObject({ revision: revision + 2, markdown: 'Final acceptance', artifacts: [] });
+  });
+
+  it('keeps a read package read while files change around the same text; new text makes it new again', async () => {
+    const t = task(), ws = t.workspace!.path;
+    writeFileSync(join(ws, 'a.md'), 'a');
+    const unread = () => taskContributionSummary(getTask(t.task_id)).review_unread;
+    setTaskReviewMarkdown(t.task_id, { markdown: 'Review this', expectedMarkdown: '', author: developer });
+    // Unread stays unread when a file arrives.
+    const first = await attachFile(t.task_id, join(ws, 'a.md'));
+    expect(unread()).toBe(true);
+    acknowledgeTaskReview(t.task_id, revisionOf(t.task_id));
+    detachTaskReviewArtifact(t.task_id, first.artifact.id, { author: developer });
+    expect(unread()).toBe(false);
+    await attachFile(t.task_id, join(ws, 'a.md'));
+    expect(unread()).toBe(false);
+    expect(revisionOf(t.task_id)).toBe(4);
+    setTaskReviewMarkdown(t.task_id, { markdown: 'Review this and the new file', expectedMarkdown: 'Review this', author: developer });
+    expect(unread()).toBe(true);
   });
 
   it('refuses a stale revision after any change, including an edit back to the same Markdown, and changes nothing', async () => {

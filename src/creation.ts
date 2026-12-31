@@ -1,12 +1,15 @@
+import { PreLaunchRefusal } from './application/team-authority.js';
+import { agentIdOf } from './ours-address.js';
+import { readChannelAddress } from './owner-channel/channel-identity.js';
 import { preparePermanentAssignment } from './agent-ours/service.js';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
   attachOursClient, type AttachOursClientOptions, type OursClient,
 } from '@ours.network/sdk/client';
 import { replaceFileAtomically, withFileLock, type LockDeps } from './atomic-file.js';
-import { stateRoot } from './paths.js';
+import { agentDir, stateRoot } from './paths.js';
 import { readClientProfile } from './client-profile.js';
 import { buildInfo, UNKNOWN_BUILD } from './provenance.js';
 import type { ResolvedRole } from './config.js';
@@ -58,12 +61,19 @@ export interface JournalEntry {
 
 export interface CreationDeps {
   lock?: LockDeps;
+  /** Watchdog recovery only. Never reclaim a reservation merely because it is old. */
+  recoverAbandonedReservations?: boolean;
   log?(line: string): void;
   /** Reserve the ours identity name. Injectable so tests need no daemon. */
   identityRegistry?: IdentityRegistry;
   /** Verify/create the ours identity. Injectable so tests need no daemon. */
   identityProvisioner?: IdentityProvisioner;
+  /** Recheck a reviewed identity decision before pinning an existing agent. */
+  beforeReuse?(): void;
   /** Descriptive progress around the existing transaction; never a second workflow. */
+  guard?(): void;
+  /** Report a definite veto before launcher entry to the originating operation. */
+  refuseBeforeLaunch?(cause: Error): never;
   onStage?(stage: CreationCoreStage, evidence?: Record<string, string | boolean>): void;
 }
 
@@ -110,6 +120,18 @@ export const hostLocalIdentityRegistry: IdentityRegistry = {
   },
 };
 
+function releaseDeadReservation(kind: ReservationKind, name: string) {
+  const path = reservationPath(kind, name);
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return;
+  const stamp = /^([1-9]\d*) (\S+)\n$/.exec(readFileSync(path, 'utf8'));
+  if (!stamp || !Number.isSafeInteger(Number(stamp[1])) || !Number.isFinite(Date.parse(stamp[2]!))) return;
+  if (new Date(stamp[2]!).toISOString() !== stamp[2]) return;
+  try { process.kill(Number(stamp[1]), 0); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') rmSync(path);
+  }
+}
+
 /** Is this role name already reserved by an in-flight transaction? */
 const roleReserved = (name: string) => existsSync(reservationPath('role', name));
 
@@ -150,6 +172,11 @@ export async function withCreationTransaction<T>(
   // Both names, one boundary. Reserving the role and then the identity without
   // a shared lock would let two spawns each win one.
   const held = await withFileLock(creationLock(), async () => {
+    deps.guard?.();
+    if (deps.recoverAbandonedReservations && registry === hostLocalIdentityRegistry) {
+      releaseDeadReservation('role', names.role);
+      releaseDeadReservation('identity', names.identity);
+    }
     if (roleReserved(names.role))
       throw new CreationConflictError(
         `role '${names.role}' is being created by another process right now`);
@@ -183,6 +210,8 @@ export async function withCreationTransaction<T>(
     if (rollbackFailures.length) {
       log(`creation rollback incomplete: ${rollbackFailures.join('; ')}`);
       original.message += ` (rollback also failed: ${rollbackFailures.join('; ')})`;
+      // Failed cleanup leaves local state to reconcile even if no process started.
+      if (original instanceof PreLaunchRefusal) throw new Error(original.message, { cause: original });
     }
     throw original;
   }
@@ -218,8 +247,11 @@ function readdirSyncSafe(dir: string): string[] {
  * Its absence is reported rather than papered over.
  */
 export interface IdentityProvisioner {
-  /** Does this identity exist? `unknown` when the daemon could not be asked. */
-  exists(name: string): Promise<boolean | 'unknown'>;
+  /**
+   * Does this identity exist? `unknown` when the daemon could not be asked. One created earlier is found by its
+   * saved address, whatever it is called now.
+   */
+  exists(name: string, savedAddress?: string): Promise<boolean | 'unknown'>;
   /** Create it, publishing bio/persona through the same path. Absent = cannot. */
   create?(name: string, profile: IdentityProvisionProfile): Promise<void>;
   /**
@@ -232,10 +264,6 @@ export interface IdentityProvisioner {
 export interface IdentityProvisionProfile {
   bio?: string;
   persona?: string;
-  /** Permanent role identities are locally discoverable; control identities opt out. */
-  exposeLocal?: boolean;
-  /** Permanent role identities accept sibling introductions; control identities opt out. */
-  localAutoAccept?: boolean;
 }
 
 export type IdentityGuarantee =
@@ -257,15 +285,15 @@ export async function reconcilePermanentRoleIdentities(
   provisioner: IdentityProvisioner = daemonIdentityProvisioner(),
   log: (line: string) => void = () => {},
   knownRoleGuarantee?: IdentityGuarantee['state'],
+  guard?:()=>void,
 ): Promise<'verified' | 'created' | 'unverified'> {
-  const guarantee = await preparePermanentAssignment(role);
+  const guarantee = await preparePermanentAssignment(role,guard);
+  guard?.();
   if (role.owner_channel) {
     const channelIdentity = role.owner_channel.identity;
     const channel = await ensureIdentity(channelIdentity, {
       bio: `Authenticated owner channel for the ours-fleet ${role.name} role.`,
-      exposeLocal: false,
-      localAutoAccept: false,
-    }, provisioner, log);
+    }, provisioner, log,guard, readChannelAddress(agentDir(role.name), channelIdentity));
     requireGuaranteedIdentity(role, channelIdentity, channel);
   }
   return guarantee;
@@ -284,6 +312,8 @@ export async function ensureIdentity(
   profile: IdentityProvisionProfile,
   provisioner: IdentityProvisioner | undefined,
   log: (line: string) => void = () => {},
+  guard?:()=>void,
+  savedAddress?: string,
 ): Promise<IdentityGuarantee> {
   if (!provisioner)
     return {
@@ -292,7 +322,7 @@ export async function ensureIdentity(
     };
 
   let present: boolean | 'unknown';
-  try { present = await provisioner.exists(name); }
+  try { present = await provisioner.exists(name, savedAddress); }
   catch (e) {
     present = 'unknown';
     log(`identity '${name}': could not be verified (${(e as Error).message})`);
@@ -318,6 +348,7 @@ export async function ensureIdentity(
       detail: 'it does not exist and cannot be created here',
     };
   }
+  guard?.();
   await provisioner.create(name, profile);
   return {
     state: 'created', evidence: 'missing',
@@ -363,12 +394,14 @@ export function daemonIdentityProvisioner(
     });
   };
   const provisioner: IdentityProvisioner = {
-    async exists(name: string) {
+    async exists(name: string, savedAddress?: string) {
       try {
         const client = await connect(`ours-fleet-identity-preflight-${process.pid}`);
         const identities = await client.identities();
         if (!Array.isArray(identities)) return 'unknown';
-        const existing = identities.find(identity => identity.name === name);
+        const savedId = agentIdOf(savedAddress);
+        const existing = (savedId && identities.find(identity => identity.id === savedId))
+          || identities.find(identity => identity.name === name);
         if (!existing) return false;
         // A session-owned temporary identity cannot satisfy a permanent role
         // invariant. Report it as absent so create() can reject the collision
@@ -391,31 +424,22 @@ export function daemonIdentityProvisioner(
       const before = await client.listIdentities();
       const existing = before.find(identity => identity.name === name);
       if (existing) {
-        if (!('kind' in existing))
-          throw new Error(`identity '${name}' is quarantined; refusing to replace it`);
-        if (existing.temp)
+        if (existing.temporary)
           throw new Error(`identity '${name}' exists but is temporary; refusing to convert or adopt it`);
         return; // another reconciler won the create race
       }
-      if (!before.some(identity => 'kind' in identity && identity.kind === 'root'))
-        throw new Error(
-          `cannot create role identity '${name}': this host has no Human identity; run ours onboarding first`);
 
       let createdHere = false;
       try {
-        await client.createIdentity({
-          name,
-          bio: profile.bio ?? '',
-          exposeLocal: profile.exposeLocal ?? true,
-          localAutoAccept: profile.localAutoAccept ?? true,
-        });
+        // Fleet identities are agents in the default principal (no `principal` argument).
+        await client.createIdentity({ name, type: 'agent', bio: profile.bio ?? '' });
         createdHere = true;
       } catch (error) {
         // Creation is daemon-atomic. If a concurrent reconciler won by name,
         // accept only the compatible permanent identity now visible.
         const after = await client.listIdentities();
         const raced = after.find(identity => identity.name === name);
-        if (!raced || !('kind' in raced) || raced.temp) throw error;
+        if (!raced || raced.temporary) throw error;
       }
       if (createdHere && profile.persona && client.setPersona)
         await client.setPersona({ persona: profile.persona });
@@ -442,15 +466,31 @@ export function daemonIdentityInventoryProvisioner(
 }
 
 /** Atomically write an owner-private Agent file, journalling it for rollback. */
-export function writeRoleFile(tx: CreationTransaction, file: string, contents: string): void {
-  const existed = existsSync(file);
-  replaceFileAtomically(file, contents, 0o600);
+export function writeRoleFile(tx: CreationTransaction, file: string, contents: string, editLock?:string) {
+  try {
+    replaceFileAtomically(file, contents, 0o600, {}, {exclusive:true});
+  } catch(error) {
+    if((error as NodeJS.ErrnoException).code==='EEXIST')
+      throw new CreationConflictError('Agent file already exists. Review the current configuration.');
+    throw error;
+  }
+  const created=lstatSync(file);
+  const assertUnchanged=()=>{
+    const now=lstatSync(file,{throwIfNoEntry:false});
+    if(!now?.isFile() || now.dev!==created.dev || now.ino!==created.ino ||
+       now.ctimeMs!==created.ctimeMs || readFileSync(file,'utf8')!==contents)
+      throw new CreationConflictError('Agent file changed during creation. Check the current configuration.');
+  };
+  const removeOwnFile=()=>{
+    if(!lstatSync(file,{throwIfNoEntry:false}))return;
+    assertUnchanged();
+    rmSync(file);
+  };
   tx.record({
-    stage: `Agent file ${file}`,
-    // Only remove what THIS transaction created; never delete a file the
-    // operator already had.
-    undo: () => { if (!existed) rmSync(file, { force: true }); },
+    stage: 'Agent file',
+    undo: () => editLock ? withFileLock(editLock,removeOwnFile) : removeOwnFile(),
   });
+  return assertUnchanged;
 }
 
 // ─── Creation provenance ───────────────────────────────────────────────
@@ -477,10 +517,12 @@ export interface CreationProvenance {
   createdAt: string;
   lifetime: 'permanent' | 'temporary';
   role: string;
+  /** Stable one-time introduction for new permanent personal agents. */
+  greetingId?: string;
   /** Additive correlation for non-CLI creation surfaces; never contains request data. */
   surface?: 'cli' | 'web' | 'agent';
   creationActionId?: string;
-  /** Managed role which requested creation through its supervisor proxy. */
+  /** Authenticated managed role that requested creation. */
   callerRole?: string;
   /** Effective settings, each tagged with where its value came from. */
   settings: Record<string, ProvenanceEntry>;

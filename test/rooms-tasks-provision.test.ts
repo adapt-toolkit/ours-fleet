@@ -1,3 +1,6 @@
+import { agentId } from './fixtures/agent-id.mjs';
+import { SessionCatalog } from '../src/application/session-catalog.js';
+import { TaskRoomApplicationService } from '../src/application/task-room-service.js';
 import { stateRoot } from '../src/paths.js';
 import { privateRuntimeRoot, storeRoomSecret } from '../src/agent-ours/service.js';
 import { atomicPrivateWrite, binderKey } from '../src/agent-ours/state.js';
@@ -9,18 +12,32 @@ import { join } from 'node:path';
 const mocks = vi.hoisted(() => ({
   spawnTemp: vi.fn(),
   controlRequest: vi.fn(),
+  launcher:vi.fn(() => {throw Error('Missing isolated test launcher');}),
   tempLiveness: vi.fn(),
   secureArchive: vi.fn(),
   archiveForAction: vi.fn(),
+  readDefaultPrincipalCid: vi.fn(),
+}));
+
+// Keep task-backed review and member recovery on the pre-upgrade room
+// protocol. Standalone rooms and direct provisionMembers calls are unchanged.
+vi.mock('../src/rooms-tasks/template-layout.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../src/rooms-tasks/template-layout.js')>()),
+  templateLayout: () => undefined,
 }));
 
 vi.mock('../src/spawn.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../src/spawn.js')>()),
   spawnTemp: mocks.spawnTemp,
 }));
+vi.mock('../src/agent-ours/service.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../src/agent-ours/service.js')>()),
+  readDefaultPrincipalCid: mocks.readDefaultPrincipalCid,
+}));
 vi.mock('../src/session/control.js', () => ({ controlRequest: mocks.controlRequest }));
 vi.mock('../src/temp-lifecycle.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../src/temp-lifecycle.js')>()),
+  makeTempSupervisorLauncher: () => mocks.launcher,
   tempSupervisorLiveness: mocks.tempLiveness,
   secureStoppedTempArchive: mocks.secureArchive,
   tempArchiveForCreationAction: mocks.archiveForAction,
@@ -55,6 +72,8 @@ let previousHome: string | undefined;
 let previousProxyStateDir: string | undefined;
 let previousProxyCaller: string | undefined;
 let acceptSpawn: ((opts: Record<string, any>) => void) | undefined;
+
+const ROOM_ADDRESS = agentId('cowork:room') + '@' + 'a'.repeat(64);
 
 const caller = {
   name: 'Coordinator', harness: 'codex', session: 'acp', identity: 'Coordinator',
@@ -91,7 +110,7 @@ function template(count = 2): TemplateSnapshot {
 
 function roomInfo(roomId: string, seats: CoworkSeatInfo[], anonymous = false): CoworkRoomInfo {
   return {
-    room_id: roomId, identity_name: 'Room', identity_cid: 'room-cid',
+    room_id: roomId, identity_name: 'Room', identity_cid: ROOM_ADDRESS,
     room_name: 'Room', state: seats.length ? 'active' : 'provisioning', anonymous,
     seats, role_briefings: {},
   };
@@ -131,7 +150,7 @@ function coworkHarness(options: { acceptOnSpawn?: boolean; failIssueAt?: number;
   const cowork: CoworkAdapter = {
     available: vi.fn().mockResolvedValue(true),
     createRoom: vi.fn().mockResolvedValue({
-      room_id: 'unused', identity_name: 'Room', identity_cid: 'room-cid',
+      room_id: 'unused', identity_name: 'Room', identity_cid: ROOM_ADDRESS,
     }),
     acceptInvite: vi.fn(),
     issueInvite,
@@ -187,6 +206,7 @@ beforeEach(() => {
   delete process.env[FLEET_PROXY_CALLER_ENV];
   acceptSpawn = undefined;
   vi.clearAllMocks();
+  mocks.readDefaultPrincipalCid.mockResolvedValue('b'.repeat(64));
   mocks.tempLiveness.mockResolvedValue('running');
   mocks.spawnTemp.mockImplementation(async (opts: Record<string, any>) => {
     const dir = join(root, '.ours-fleet', 'tmp', opts.name);
@@ -237,14 +257,292 @@ afterEach(() => {
 });
 
 describe('simple Cowork room member startup', () => {
+  function primaryRoom() {
+    const file = join(root, 'fleet.yaml');
+    writeV2Fixture(file, {
+      roles: {}, rooms: { owner: { role: 'Owner', expected_cid: agentId('owner') + '@' + 'a'.repeat(64) }, defaults: { attach_owner: false } },
+      room_templates: { simple: { version: 1, description: 'Room', members: template(1).members } },
+    });
+    const path = join(root, 'fleet', 'agent_templates', 'Developer.yaml');
+    const change = (model: string) => writeFileSync(path, [
+      'role: { inline: { mission: work } }',
+      'brain: { inline: { harness: codex, session: acp, model: ' + model + ' } }',
+      'permissions: { approval: ask, filesystem: workspace }',
+      'env: { PRIVATE_FIXTURE: never-print-this }', '',
+    ].join('\n'), { mode: 0o600 });
+    change('first-model');
+    const h = coworkHarness();
+    const app = new TaskRoomApplicationService(file, {
+      cowork: () => h.cowork, binPath: () => '/nonexistent',
+      associateRoomNotifications: async () => {},
+      liveReadiness: {
+        control: async () => ({ version: 1, id:'probe', ok:true, result:{alive:true,readiness:'idle'} }),
+      },
+    });
+    const actor = { kind: 'local_control', surface: 'cli' } as const;
+    const request = { name: 'Room', actor, template: 'simple', memberReview: {} };
+    return { h, app, request, change };
+  }
+
+  it('starts the selected room in one call without persisting an approval', async () => {
+    const { h, app, request } = primaryRoom();
+    const real = await vi.importActual<typeof import('../src/spawn.js')>('../src/spawn.js');
+    const launch = vi.fn();
+    const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockResolvedValue(undefined);
+    try {
+      mocks.spawnTemp.mockImplementationOnce(async (opts, bin, _, review) => {
+        expect(review.guard).toBeTypeOf('function');
+        return real.spawnTemp(opts, bin, () => { launch(); acceptSpawn?.(opts); }, review);
+      });
+      const room = await app.createRoom(request);
+      expect(room.member_seats[0].seat_state).toBe('active');
+      expect(check).toHaveBeenCalledOnce();
+      expect(launch).toHaveBeenCalledOnce();
+      expect(existsSync(join(stateRoot(), 'room-choices'))).toBe(false);
+      vi.mocked(h.cowork.createRoom).mockRejectedValueOnce(Error('next room creation reached'));
+      await expect(app.createRoom(request)).rejects.toThrow('next room creation reached');
+      expect(h.cowork.createRoom).toHaveBeenCalledTimes(2);
+      expect(launch).toHaveBeenCalledOnce();
+    } finally { check.mockRestore(); }
+  });
+
+  it.each([
+    ['allow', 'workspace'],
+    ['ask', 'read-only'],
+  ])('detects inherited permissions changing during launch to %s and %s', async (approval, filesystem) => {
+    const { h, app, request } = primaryRoom();
+    const template = join(root, 'fleet', 'agent_templates', 'Developer.yaml');
+    writeFileSync(template, readFileSync(template, 'utf8').replace(/^permissions:.*$/mu, ''));
+    const config = join(root, 'fleet.yaml');
+    const { parse, stringify } = await import('yaml');
+    const original = parse(readFileSync(config, 'utf8'));
+    const set = (approval: string, filesystem: string) => writeFileSync(config, stringify({
+      ...original, defaults: { ...original.defaults, permissions: { approval, filesystem } },
+    }));
+    set('ask', 'workspace');
+    const create = vi.mocked(h.cowork.createRoom).getMockImplementation()!;
+    vi.mocked(h.cowork.createRoom).mockImplementationOnce(async (...args) => {
+      set(approval, filesystem);
+      return create(...args);
+    });
+    await expect(app.createRoom(request)).rejects.toThrow();
+    expect(h.cowork.createRoom).toHaveBeenCalledOnce();
+    expect(mocks.spawnTemp).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('shares the effective team across task and room commands (loops=%s)', async loops => {
+    const { h, app, request } = primaryRoom();
+    const path = join(root, 'fleet', 'agent_templates', 'Developer.yaml');
+    const source = readFileSync(path, 'utf8');
+    const schedule = (interval: string) =>
+      'loops: { progress: { interval: ' + interval + ', prompt: private-loop-text } }\n';
+    if (loops) writeFileSync(path, source + schedule('1m'));
+    const create = () => app.createTask({
+      actor: request.actor, origin: { type: 'cli' }, title: 'A', template: 'simple',
+      memberReview: {},
+    });
+    vi.mocked(h.cowork.createRoom).mockRejectedValue(Error('reached Cowork'));
+    await expect(create()).rejects.toThrow('reached Cowork');
+    await expect(app.createRoom(request)).rejects.toThrow('reached Cowork');
+    writeFileSync(path, source + schedule('2m'));
+    await expect(app.createRoom({ ...request, name: 'Room two' })).rejects.toThrow('reached Cowork');
+    expect(h.cowork.createRoom).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries the selected task via Start after room creation failed', async () => {
+    const { h, app, request } = primaryRoom();
+    const { listTasks } = await import('../src/rooms-tasks/task-state.js');
+    const create = (title: string, brief = 'brief') => app.createTask({
+      actor: request.actor, origin: { type: 'cli' }, title, brief, template: 'simple',
+      memberReview: {},
+    });
+    vi.mocked(h.cowork.createRoom).mockRejectedValueOnce(Error('first room unavailable'))
+      .mockRejectedValueOnce(Error('second room unavailable'));
+    await expect(create('A')).rejects.toThrow('first room unavailable');
+    await expect(create('B')).rejects.toThrow('second room unavailable');
+    const a = listTasks().find(t => t.title === 'A')!;
+    expect(a.room_id).toBeUndefined();
+    const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockResolvedValue(undefined);
+    try {
+      await expect(app.startTask({ actor: request.actor, taskId: a.task_id, memberReview: {} }))
+        .resolves.toMatchObject({ state: 'active' });
+      expect(mocks.spawnTemp).toHaveBeenCalledOnce();
+      expect(h.cowork.createRoom).toHaveBeenCalledTimes(3);
+    } finally { check.mockRestore(); }
+  });
+
+  it.each([
+    ['first-model', 'new-model'],
+    ['second, third', 'third, second'],
+    ['effort: low', 'effort: high'],
+    ['approval: ask', 'approval: auto'],
+    ['mission: work', 'mission: updated'],
+  ])('stops a room launch on mid-flight changes to %s', async (before, after) => {
+    const { h, app, request } = primaryRoom();
+    const path = join(root, 'fleet', 'agent_templates', 'Developer.yaml');
+    const source = readFileSync(path, 'utf8').replace('model: first-model',
+      'model: first-model, model_chain: [first-model, second, third], effort: low');
+    writeFileSync(path, source);
+    const create = vi.mocked(h.cowork.createRoom).getMockImplementation()!;
+    vi.mocked(h.cowork.createRoom).mockImplementationOnce(async (...args) => {
+      writeFileSync(path, source.replaceAll(before, after));
+      return create(...args);
+    });
+    await expect(app.createRoom(request)).rejects.toThrow();
+    expect(h.cowork.createRoom).toHaveBeenCalledOnce();
+    expect(mocks.spawnTemp).not.toHaveBeenCalled();
+  });
+
+  it('rejects a worker or proxy originating a standalone room', async () => {
+    const { h, app, request } = primaryRoom();
+    await expect(app.createRoom({ ...request, actor: { kind: 'internal_worker', surface: 'cli' } })).rejects.toThrow();
+    process.env[FLEET_PROXY_STATE_DIR_ENV] = '/nonexistent';
+    await expect(app.createRoom(request)).rejects.toThrow();
+    expect(h.cowork.createRoom).not.toHaveBeenCalled();
+    expect(mocks.spawnTemp).not.toHaveBeenCalled();
+    expect(mocks.controlRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(['recover', 'issue'])('stops primary admission when the room changes during %s', async phase => {
+    const { h, app, request } = primaryRoom();
+    const { setRoomIdentity } = await import('../src/rooms-tasks/room-state.js');
+    const changed = agentId('room') + '@' + 'b'.repeat(64);
+    if (phase === 'recover') {
+      const recover = vi.mocked(h.cowork.recoverRoom).getMockImplementation()!;
+      vi.mocked(h.cowork.recoverRoom).mockImplementationOnce(async (...args) => {
+        setRoomIdentity(args[0], changed);
+        return recover(...args);
+      });
+    } else {
+      const issue = h.issueInvite.getMockImplementation()!;
+      h.issueInvite.mockImplementationOnce(async (...args) => {
+        setRoomIdentity(args[0], changed);
+        return issue(...args);
+      });
+    }
+    await expect(app.createRoom(request))
+      .rejects.toThrow('reservation changed');
+    expect(getRoomRecord('unused')?.room_identity_cid).toBe(changed);
+    expect(getRoomRecord('unused')?.member_seats[0].launch?.state).toBe('pending');
+    expect(h.issueInvite).toHaveBeenCalledTimes(phase === 'recover' ? 0 : 1);
+    expect(h.revokeInvite).not.toHaveBeenCalled();
+    expect(mocks.spawnTemp).not.toHaveBeenCalled();
+  });
+
+  it('requires a current authenticated Owner across admission and refuses a revoked session at the launcher', async () => {
+    const { h, app, request } = primaryRoom();
+    let owner = true;
+    const assertOwner = vi.fn(() => {
+      if (!owner) throw Error('revoked');
+    });
+    const direct = {
+      ...request, actor: {kind: 'authenticated_owner', surface: 'messenger', cid:agentId('owner') + '@'+'a'.repeat(64)} as const,
+      memberReview: {assertOwner},
+    };
+    await expect(app.createRoom({...direct,memberReview:undefined})).rejects.toThrow();
+    const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockImplementationOnce(async () => { owner = false; });
+    try {
+      await expect(app.createRoom(direct)).rejects.toThrow('member check failed');
+      expect(check).toHaveBeenCalledOnce();
+      expect(mocks.spawnTemp).not.toHaveBeenCalled();
+      expect(h.revokeInvite).toHaveBeenCalledOnce();
+      await expect(app.createRoom(direct)).rejects.toThrow('revoked');
+      expect(h.cowork.createRoom).toHaveBeenCalledOnce();
+    } finally { check.mockRestore(); }
+  });
+
+  it('binds a primary room review to a specific backlog task before transition', async () => {
+    const { h, app, request } = primaryRoom();
+    const make = async () => app.createTask({actor:request.actor, title:'Same name', template:'simple',
+      origin:{type:'cli'},backlog:true});
+    const a=await make(), b=await make();
+    expect(a.layout).toBeUndefined();
+    expect(b.layout).toBeUndefined();
+    const start = (taskId:string) => app.startTask({
+      taskId, actor:request.actor, memberReview:{},
+    });
+    expect(getTask(a.task_id).state).toBe('backlog');
+    expect(getTask(b.task_id).state).toBe('backlog');
+    expect(h.cowork.createRoom).not.toHaveBeenCalled();
+    const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockResolvedValue(undefined);
+    try {
+      await start(a.task_id);
+      expect(h.cowork.createRoom).toHaveBeenCalledOnce();
+      expect(check).toHaveBeenCalledOnce();
+      expect(mocks.spawnTemp).toHaveBeenCalledOnce();
+      expect(getTask(a.task_id).state).toBe('active');
+      expect(getTask(b.task_id).state).toBe('backlog');
+      vi.mocked(h.cowork.createRoom).mockRejectedValueOnce(Error('reached second room'));
+      await expect(start(b.task_id)).rejects.toThrow('reached second room');
+      expect(h.cowork.createRoom).toHaveBeenCalledTimes(2);
+    } finally { check.mockRestore(); }
+  });
+
+  it('continues a reviewed task after interrupted invite issuance only on an explicit Start', async () => {
+    const { h, app, request } = primaryRoom();
+    const create = () => app.createTask({
+      actor: request.actor, origin:{type:'cli'}, title:'Release', template:'simple',
+      memberReview:{},
+    });
+    expect(h.cowork.createRoom).not.toHaveBeenCalled();
+    h.issueInvite.mockRejectedValueOnce(Error('invite unavailable'));
+    const task = await create();
+    expect(task.state).toBe('provisioning');
+    expect(mocks.spawnTemp).not.toHaveBeenCalled();
+    await app.continueTaskProvisioning({taskId:task.task_id,actor:{kind:'internal_worker',surface:'cli'}});
+    expect(mocks.spawnTemp).not.toHaveBeenCalled();
+    const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockResolvedValue(undefined);
+    try {
+      const start = () => app.startTask({taskId:task.task_id,actor:request.actor,memberReview:{}});
+      await expect(start()).resolves.toMatchObject({state:'active'});
+      await expect(start()).resolves.toMatchObject({state:'active'});
+      expect(check).toHaveBeenCalledOnce();
+      expect(mocks.spawnTemp).toHaveBeenCalledOnce();
+      expect(h.cowork.createRoom).toHaveBeenCalledOnce();
+    } finally { check.mockRestore(); }
+  });
+
+  it.each([false,true])('rechecks an older task room without a launch snapshot (changed=%s)', async changed => {
+    const {app,h,request,change}=primaryRoom();
+    const {loadConfig}=await import('../src/config.js');
+    const {advanceSaga}=await import('../src/rooms-tasks/room-state.js');
+    const config=loadConfig(join(root,'fleet.yaml'));
+    const snapshot=snapshotTemplate(config.roomTemplates!.simple!,config.agentTemplates);
+    const task=createTask({title:'Legacy',origin:{type:'cli'},start:true,
+      template:{name:snapshot.name,version:snapshot.version,content_hash:snapshot.content_hash}});
+    const room=createRoomRecord({room_id:'legacy',room_name:'Legacy',room_identity_cid:ROOM_ADDRESS,
+      task_id:task.task_id,template_snapshot:snapshot});
+    updateTaskRoom(task.task_id,room.room_id,ROOM_ADDRESS);
+    advanceSaga(room.room_id,'create_members',3);
+    const start = () => app.startTask({
+      taskId:task.task_id,actor:request.actor,memberReview:{},
+    });
+    expect(h.issueInvite).not.toHaveBeenCalled();
+    const check = vi.spyOn(SessionCatalog.prototype,'inline').mockResolvedValue(undefined);
+    try {
+      if(changed) {
+        change('changed');
+        await expect(start()).rejects.toThrow('current room member definitions');
+        expect(mocks.spawnTemp).not.toHaveBeenCalled();
+        expect(h.issueInvite).not.toHaveBeenCalled();
+      } else {
+        await expect(start()).resolves.toMatchObject({state:'active'});
+        expect(check).toHaveBeenCalledOnce();
+        expect(mocks.spawnTemp).toHaveBeenCalledOnce();
+        await start();
+        expect(mocks.spawnTemp).toHaveBeenCalledOnce();
+      }
+    } finally {check.mockRestore();}
+  });
+
   it('names keyed task members KEY-Role[-n] from the selected Role and keeps them across re-provisioning', async () => {
     const task=createTask({title:'Team',origin:{type:'cli'}});
     const team:TemplateSnapshot={...template(1),members:[
       {slot:'local_coordinator',role:'LocalCoordinator',count:1,agent_template:'Developer',role_label:'LocalCoordinator'},
       {slot:'developer',role:'Developer',count:2,agent_template:'Developer',role_label:'Developer'},
       {slot:'reviewer',role:'Developer',count:1,agent_template:'Developer',role_preset:{id:'Critic',hash:'h'}}]};
-    createRoomRecord({room_id:'room-team',room_name:'Room',room_identity_cid:'room-cid',task_id:task.task_id,template_snapshot:team});
-    updateTaskRoom(task.task_id,'room-team','room-cid');const h=coworkHarness();
+    createRoomRecord({room_id:'room-team',room_name:'Room',room_identity_cid:ROOM_ADDRESS,task_id:task.task_id,template_snapshot:team});
+    updateTaskRoom(task.task_id,'room-team',ROOM_ADDRESS);const h=coworkHarness();
     const input={cfg:cfg(),cowork:h.cowork,roomId:'room-team',taskId:task.task_id,template:team,binPath:'/fleet'};
     await provisionMembers(input);
     const names=getRoomRecord('room-team')!.member_seats.map(seat=>seat.role_name);
@@ -258,8 +556,8 @@ describe('simple Cowork room member startup', () => {
   });
   it('appends a member without replacing or relaunching existing task members', async () => {
     const task=createTask({title:'Append',origin:{type:'cli'}});
-    createRoomRecord({room_id:'room-add',room_name:'Room',room_identity_cid:'room-cid',task_id:task.task_id,template_snapshot:template(1)});
-    updateTaskRoom(task.task_id,'room-add','room-cid');const h=coworkHarness();
+    createRoomRecord({room_id:'room-add',room_name:'Room',room_identity_cid:ROOM_ADDRESS,task_id:task.task_id,template_snapshot:template(1)});
+    updateTaskRoom(task.task_id,'room-add',ROOM_ADDRESS);const h=coworkHarness();
     const input={cfg:cfg(),cowork:h.cowork,roomId:'room-add',taskId:task.task_id,template:template(1),binPath:'/fleet'};
     await provisionMembers(input);
     const before=structuredClone(getRoomRecord('room-add')!.member_seats[0]);
@@ -275,16 +573,270 @@ describe('simple Cowork room member startup', () => {
     beginTaskTerminalIntent(task.task_id,{kind:'cancelled',roomId:'room-add'});
     await expect(provisionMembers({...input,template:{...extra,members:[{...extra.members[0],slot:'another'}]},append:true})).rejects.toThrow('terminal intent');
   });
+  it.each([
+    'approved',
+    'revoked',
+    'selection',
+    'receipt',
+    'seat',
+    'after',
+    'pending',
+    'late',
+    'expired',
+    'blocked',
+    'cleanup',
+    'proxy',
+    'profile',
+    'lost',
+  ] as const)(
+    'dispatches a reviewed addition through the real temporary role boundary (%s)',
+    async (mode) => {
+      const { TaskRoomApplicationService } =
+        await import('../src/application/task-room-service.js');
+      const { FleetConfigService } = await import('../src/web/fleet-config-service.js');
+      const { SessionCatalog } = await import('../src/application/session-catalog.js');
+      const { updateMemberSeats } = await import('../src/rooms-tasks/room-state.js');
+      const real = await vi.importActual<typeof import('../src/spawn.js')>('../src/spawn.js');
+      const config = join(root, 'fleet.yaml');
+      const path = join(root, 'fleet', 'roles');
+      mkdirSync(path, { recursive: true, mode: 0o700 });
+      writeFileSync(join(path, 'Reviewer.yaml'), 'mission: Review the implementation.\n', {
+        mode: 0o600,
+      });
+      const task = createTask({ title: 'Manual approval', origin: { type: 'cli' } });
+      const taskId = task.task_id,
+        roomId = 'room-reviewed';
+      createRoomRecord({
+        room_id: roomId,
+        room_name: 'Reviewed',
+        room_identity_cid: ROOM_ADDRESS,
+        task_id: taskId,
+        template_snapshot: template(1),
+      });
+      updateTaskRoom(taskId, roomId, ROOM_ADDRESS);
+      const h = coworkHarness();
+      await provisionMembers({
+        cfg: cfg(),
+        cowork: h.cowork,
+        roomId,
+        taskId,
+        template: template(1),
+        binPath: '/fleet',
+      });
+      const service = new TaskRoomApplicationService(config, {
+        cowork: () => h.cowork,
+        binPath: () => '/nonexistent',
+      });
+      if (mode === 'blocked') blockTask(taskId, 'external dependency unavailable');
+      const priorBlock = getTask(taskId).blocked;
+      const replaceSeat = () => {
+        const room = getRoomRecord(roomId)!;
+        updateMemberSeats(
+          roomId,
+          room.member_seats.map((seat) =>
+            seat.slot === 'Review'
+              ? { ...seat, slot: 'Changed', launch: { ...seat.launch!, action_id: 'reassigned' } }
+              : seat,
+          ),
+        );
+      };
+      if (mode === 'pending') {
+        const issue = vi.mocked(h.issueInvite).getMockImplementation()!;
+        vi.mocked(h.issueInvite).mockImplementationOnce(async (...args) => {
+          replaceSeat();
+          return issue(...args);
+        });
+      }
+      if (mode === 'cleanup') h.revokeInvite.mockRejectedValueOnce(Error('failed cleanup'));
+      const selection = {
+        slot: 'Review',
+        role: 'Reviewer',
+        agentTemplate: 'Agent',
+        configurationRevision: new FleetConfigService({ configPath: config }).read().revision,
+      };
+      let authorized = true;
+      const guard = () => {
+        if (!authorized) throw Error('revoked');
+      };
+      const preview = await service.previewMember(taskId, selection, guard);
+      const request = {
+        ...selection,
+        requestId: 'approved-request',
+        previewHash: preview.previewHash,
+      };
+      const launcher = vi.fn();
+      let retry = false;
+      const check = vi.spyOn(SessionCatalog.prototype, 'inline').mockImplementation(async () => {
+        if (retry) return;
+        if (['revoked', 'blocked', 'cleanup'].includes(mode)) authorized = false;
+        if (mode === 'proxy') process.env[FLEET_PROXY_STATE_DIR_ENV] = '/nonexistent';
+        if (mode === 'profile') {
+          const { updateSubscriptionState } = await import('../src/subscriptions/store.js');
+          await updateSubscriptionState((s) => {
+            s.providers.claude.profiles.push({ id: 'another', label: 'Another', createdAt: '' });
+            s.providers.claude.activeProfileId = 'another';
+          });
+        }
+        if (mode === 'selection')
+          writeFileSync(join(path, 'Reviewer.yaml'), 'mission: Different.\n');
+        if (mode === 'receipt') {
+          const receiptPath = join(
+            stateRoot(),
+            'member-additions',
+            taskId,
+            request.requestId + '.json',
+          );
+          const row = JSON.parse(readFileSync(receiptPath, 'utf8'));
+          writeFileSync(receiptPath, JSON.stringify({ ...row, hash: 'changed' }));
+        }
+        if (mode === 'seat') {
+          const room = getRoomRecord(roomId)!;
+          updateMemberSeats(
+            roomId,
+            room.member_seats.map((seat) =>
+              seat.slot === 'Review' ? { ...seat, slot: 'Changed' } : seat,
+            ),
+          );
+        }
+      });
+      const spawn = real.spawnTemp;
+      const dispatch = vi
+        .spyOn(real, 'spawnTemp')
+        .mockImplementation(async (opts, bin, _launch, deps) =>
+          spawn(
+            opts,
+            bin,
+            () => {
+              launcher(opts);
+              if (mode === 'after') replaceSeat();
+              if (mode === 'lost')
+                vi.mocked(h.cowork.recoverRoom).mockRejectedValueOnce(Error('lost after launch'));
+              acceptSpawn?.(opts);
+            },
+            {
+              ...deps,
+              onStage(stage) {
+                if (retry || stage !== 'starting_temp') return;
+                if (mode === 'late') authorized = false;
+                if (mode === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 16000);
+              },
+            },
+          ),
+        );
+      mocks.spawnTemp.mockImplementation(dispatch);
+      try {
+        const accepted = await service.addMember(taskId, request, undefined, guard);
+        await expect
+          .poll(async () => (await service.memberAddition(taskId, request.requestId)).state, {
+            timeout: 4000,
+          })
+          .not.toBe('running');
+        const result = await service.memberAddition(taskId, request.requestId);
+        if (mode === 'after' || mode === 'pending') {
+          expect(getRoomRecord(roomId)?.member_seats.at(-1)).toMatchObject({
+            slot: 'Changed',
+            launch: { action_id: 'reassigned' },
+          });
+          expect(result.state).toBe('attention');
+          expect(result.retryable).toBeUndefined();
+          expect(launcher).toHaveBeenCalledTimes(mode === 'after' ? 1 : 0);
+          expect(h.revokeInvite).toHaveBeenCalledTimes(mode === 'pending' ? 1 : 0);
+          return;
+        }
+        if (mode === 'lost') {
+          expect(result.state).toBe('attention');
+          expect(launcher).toHaveBeenCalledOnce();
+        } else if (mode === 'approved') {
+          expect(result.state, JSON.stringify(getRoomRecord(roomId)?.saga)).toBe('succeeded');
+          expect(launcher).toHaveBeenCalledOnce();
+          expect(launcher.mock.calls[0][0]).toMatchObject({
+            name: accepted.roleId,
+            surface: 'web',
+            roomMemberStartup: { task_id: taskId, room_id: roomId },
+          });
+        } else {
+          expect(result.state).not.toBe('succeeded');
+          expect(launcher).not.toHaveBeenCalled();
+          const name = accepted.roleId;
+          expect(
+            existsSync(
+              join(privateRuntimeRoot(), 'launches', binderKey('temporary', name) + '.json'),
+            ),
+          ).toBe(false);
+          const invite = getRoomRecord(roomId)?.member_seats.find(
+            (s) => s.role_name === name,
+          )?.invite_id;
+          expect(
+            existsSync(
+              join(
+                privateRuntimeRoot(),
+                'room-inputs',
+                binderKey(ROOM_ADDRESS, JSON.stringify([name, invite])) + '.json',
+              ),
+            ),
+          ).toBe(false);
+          expect(existsSync(join(root, '.ours-fleet', 'tmp', name))).toBe(false);
+        }
+        expect(check).toHaveBeenCalled();
+        if (mode === 'late') expect(authorized).toBe(false);
+        if (mode === 'receipt') {
+          await expect(service.addMember(taskId, request, undefined, guard)).rejects.toThrow(
+            'different settings',
+          );
+        } else if (mode !== 'proxy') await service.addMember(taskId, request, undefined, () => {});
+        expect(launcher).toHaveBeenCalledTimes(mode === 'approved' || mode === 'lost' ? 1 : 0);
+        if (mode === 'seat') {
+          expect(getRoomRecord(roomId)?.member_seats.at(-1)).toMatchObject({
+            slot: 'Changed',
+            launch: { state: 'intent' },
+          });
+        }
+        if (mode === 'cleanup') {
+          expect(result.state).toBe('attention');
+          expect(result.retryable).toBeUndefined();
+          expect(getRoomRecord(roomId)?.member_seats).toHaveLength(2);
+        }
+        if (['revoked', 'late', 'expired', 'profile', 'selection', 'blocked'].includes(mode)) {
+          if (vi.isMockFunction(Date.now)) vi.mocked(Date.now).mockRestore();
+          expect(result).toMatchObject({ state: 'failed', retryable: true });
+          expect(getRoomRecord(roomId)?.member_seats).toHaveLength(1);
+          expect(getRoomRecord(roomId)?.additional_member_templates ?? []).toHaveLength(0);
+          expect(getTask(taskId).blocked).toEqual(priorBlock);
+          expect(h.revokeInvite).toHaveBeenCalledOnce();
+          retry = true;
+          authorized = true;
+          const fresh = {
+            ...selection,
+            configurationRevision: new FleetConfigService({ configPath: config }).read().revision,
+          };
+          const shown = await service.previewMember(taskId, fresh, guard);
+          const again = { ...fresh, requestId: 'retry-request', previewHash: shown.previewHash };
+          await service.addMember(taskId, again, undefined, guard);
+          await expect
+            .poll(async () => (await service.memberAddition(taskId, again.requestId)).state)
+            .not.toBe('running');
+          expect((await service.memberAddition(taskId, again.requestId)).state).toBe('succeeded');
+          expect(launcher).toHaveBeenCalledOnce();
+          expect(getTask(taskId).blocked).toEqual(priorBlock);
+        }
+      } finally {
+        if (mode === 'expired' && vi.isMockFunction(Date.now)) vi.mocked(Date.now).mockRestore();
+        check.mockRestore();
+        dispatch.mockRestore();
+      }
+    },
+  );
+
   it('adds to a blocked task without clearing its blocker and deduplicates durable requests', async () => {
     const {requestMemberAddition,memberAddition}=await import('../src/rooms-tasks/add-member.js');
     const task=createTask({title:'Addition receipt',origin:{type:'cli'}});
-    createRoomRecord({room_id:'room-receipt',room_name:'Room',room_identity_cid:'room-cid',task_id:task.task_id,template_snapshot:template(1)});
-    updateTaskRoom(task.task_id,'room-receipt','room-cid');const h=coworkHarness();
+    createRoomRecord({room_id:'room-receipt',room_name:'Room',room_identity_cid:ROOM_ADDRESS,task_id:task.task_id,template_snapshot:template(1)});
+    updateTaskRoom(task.task_id,'room-receipt',ROOM_ADDRESS);const h=coworkHarness();
     await provisionMembers({cfg:cfg(),cowork:h.cowork,roomId:'room-receipt',taskId:task.task_id,template:template(1),binPath:'/fleet'});
     blockTask(task.task_id,'external dependency unavailable');
     const blocker=getTask(task.task_id).blocked;
     const configuration=cfg({rolePresets:{Critic:{mission:'Review'}},brainPresets:{test:{harness:'codex'}},resolveAgentDefinition:()=>caller});
-    const input={taskId:task.task_id,request:{requestId:'test-request-123',slot:'Review',role:'Critic',brain:'test',agentTemplate:'Critic'},cfg:configuration,cowork:h.cowork,binPath:'/fleet'};
+    const input={taskId:task.task_id,request:{requestId:'test-request-123',slot:'Review',role:'Critic',brain:'test',agentTemplate:'Critic'},prepare:async()=>({cfg:configuration,cowork:h.cowork}),binPath:'/fleet'};
     const results=await Promise.allSettled([requestMemberAddition(input),requestMemberAddition({...input,request:{...input.request,requestId:'second-request-123'}})]);
     expect(results[0].status).toBe('fulfilled');
     await requestMemberAddition(input);
@@ -321,15 +873,15 @@ describe('simple Cowork room member startup', () => {
   it('names added Constructor, ToString and ValueOf roles from their own counters, never Object.prototype', async () => {
     const {requestMemberAddition,memberAddition}=await import('../src/rooms-tasks/add-member.js');
     const task=createTask({title:'Prototype roles',origin:{type:'cli'}});
-    createRoomRecord({room_id:'room-proto',room_name:'Room',room_identity_cid:'room-cid',task_id:task.task_id,template_snapshot:template(1)});
-    updateTaskRoom(task.task_id,'room-proto','room-cid');const h=coworkHarness();
+    createRoomRecord({room_id:'room-proto',room_name:'Room',room_identity_cid:ROOM_ADDRESS,task_id:task.task_id,template_snapshot:template(1)});
+    updateTaskRoom(task.task_id,'room-proto',ROOM_ADDRESS);const h=coworkHarness();
     await provisionMembers({cfg:cfg(),cowork:h.cowork,roomId:'room-proto',taskId:task.task_id,template:template(1),binPath:'/fleet'});
     const roles=['Constructor','ToString','ValueOf'];
     const configuration=cfg({rolePresets:Object.fromEntries(roles.map(role=>[role,{mission:'Review'}])),brainPresets:{test:{harness:'codex'}},resolveAgentDefinition:()=>caller});
     const names:string[]=[];
     for(const [i,role] of [...roles,'Constructor'].entries()){
       const requestId=`proto-request-${i}00`;
-      const accepted=await requestMemberAddition({taskId:task.task_id,request:{requestId,slot:`Slot${i}`,role,brain:'test',agentTemplate:'Critic'},cfg:configuration,cowork:h.cowork,binPath:'/fleet'});
+      const accepted=await requestMemberAddition({taskId:task.task_id,request:{requestId,slot:`Slot${i}`,role,brain:'test',agentTemplate:'Critic'},prepare:async()=>({cfg:configuration,cowork:h.cowork}),binPath:'/fleet'});
       await expect.poll(()=>memberAddition(task.task_id,requestId).state).toBe('succeeded');
       names.push(accepted.roleId);
     }
@@ -340,39 +892,39 @@ describe('simple Cowork room member startup', () => {
   it('checks a manual Brain only for a new request, never for a retry of an accepted one', async () => {
     const {requestMemberAddition,memberAddition}=await import('../src/rooms-tasks/add-member.js');
     const task=createTask({title:'Manual Brain receipt',origin:{type:'cli'}});
-    createRoomRecord({room_id:'room-manual',room_name:'Room',room_identity_cid:'room-cid',task_id:task.task_id,template_snapshot:template(1)});
-    updateTaskRoom(task.task_id,'room-manual','room-cid');const h=coworkHarness();
+    createRoomRecord({room_id:'room-manual',room_name:'Room',room_identity_cid:ROOM_ADDRESS,task_id:task.task_id,template_snapshot:template(1)});
+    updateTaskRoom(task.task_id,'room-manual',ROOM_ADDRESS);const h=coworkHarness();
     await provisionMembers({cfg:cfg(),cowork:h.cowork,roomId:'room-manual',taskId:task.task_id,template:template(1),binPath:'/fleet'});
     const configuration=cfg({rolePresets:{Critic:{mission:'Review'}},resolveAgentDefinition:()=>caller});
     const request={requestId:'manual-request-123',slot:'Review',role:'Critic',brain:{inline:{harness:'codex',model:'gpt-6-luna',effort:'xhigh'}},agentTemplate:'Critic'};
     const checked:unknown[]=[];
-    const accept=async(value:unknown)=>{checked.push(value);};
+    const accept=async(value:unknown)=>{checked.push(value);return {cfg:configuration,cowork:h.cowork};};
     const refuse=async()=>{throw new Error('Brain: The active Codex account does not offer this model.');};
-    const input={taskId:task.task_id,request,cfg:configuration,cowork:h.cowork,binPath:'/fleet'};
-    await requestMemberAddition({...input,checkNewRequest:accept});
+    const input={taskId:task.task_id,request,binPath:'/fleet'};
+    await requestMemberAddition({...input,prepare:accept});
     expect(checked).toEqual([request]);
     await expect.poll(()=>memberAddition(task.task_id,request.requestId).state).toBe('succeeded');
     const launches=mocks.spawnTemp.mock.calls.length;
     // The account's models changed after acceptance: the identical retry still returns its receipt.
-    expect((await requestMemberAddition({...input,checkNewRequest:refuse})).state).toBe('succeeded');
-    await expect(requestMemberAddition({...input,request:{...request,brain:{inline:{...request.brain.inline,effort:'low'}}},checkNewRequest:refuse}))
+    expect((await requestMemberAddition({...input,prepare:refuse})).state).toBe('succeeded');
+    await expect(requestMemberAddition({...input,request:{...request,brain:{inline:{...request.brain.inline,effort:'low'}}},prepare:refuse}))
       .rejects.toThrow('different settings');
     // A new request with a choice that is no longer offered is refused before any receipt or launch.
-    await expect(requestMemberAddition({...input,request:{...request,requestId:'manual-request-456',slot:'Second'},checkNewRequest:refuse}))
+    await expect(requestMemberAddition({...input,request:{...request,requestId:'manual-request-456',slot:'Second'},prepare:refuse}))
       .rejects.toThrow('does not offer this model');
     expect(existsSync(join(stateRoot(),'member-additions',task.task_id,'manual-request-456.json'))).toBe(false);
     expect(mocks.spawnTemp.mock.calls.length).toBe(launches);
     // No Brain in the request: the member keeps its Agent Template's own Brain.
     const {brain:_omitted,...templateDefault}=request;
-    await requestMemberAddition({...input,request:{...templateDefault,requestId:'template-brain-789',slot:'Third'},checkNewRequest:accept});
+    await requestMemberAddition({...input,request:{...templateDefault,requestId:'template-brain-789',slot:'Third'},prepare:accept});
     await expect.poll(()=>memberAddition(task.task_id,'template-brain-789').state).toBe('succeeded');
     expect(mocks.spawnTemp.mock.calls.length).toBe(launches+1);
   });
 
   it.each([['room',false],['task',false],['room',true],['task',true]] as const)('rechecks terminal ownership after waiting for %s lock (append=%s)', async (boundary,append) => {
     const task = createTask({ title: 'Waiting launch', origin: { type: 'cli' } });
-    createRoomRecord({ room_id: 'room-lock-race', room_name: 'Room', room_identity_cid: 'room-cid', task_id: task.task_id });
-    updateTaskRoom(task.task_id, 'room-lock-race', 'room-cid');
+    createRoomRecord({ room_id: 'room-lock-race', room_name: 'Room', room_identity_cid: ROOM_ADDRESS, task_id: task.task_id });
+    updateTaskRoom(task.task_id, 'room-lock-race', ROOM_ADDRESS);
     const h = coworkHarness();
     let locked!: () => void, unlock!: () => void;
     const ready = new Promise<void>(resolve => { locked = resolve; });
@@ -396,8 +948,8 @@ describe('simple Cowork room member startup', () => {
 
   it.each(['room-close', 'task-cancel'])('never launches after %s is accepted while issuing an invite', async mode => {
     const task = createTask({ title: 'Cancel race', origin: { type: 'cli' } });
-    createRoomRecord({ room_id: 'room-cancel-race', room_name: 'Room', room_identity_cid: 'room-cid', task_id: task.task_id });
-    updateTaskRoom(task.task_id, 'room-cancel-race', 'room-cid');
+    createRoomRecord({ room_id: 'room-cancel-race', room_name: 'Room', room_identity_cid: ROOM_ADDRESS, task_id: task.task_id });
+    updateTaskRoom(task.task_id, 'room-cancel-race', ROOM_ADDRESS);
     const h = coworkHarness();
     const issue = h.issueInvite.getMockImplementation()!;
     h.issueInvite.mockImplementation(async (...args) => {
@@ -413,7 +965,7 @@ describe('simple Cowork room member startup', () => {
   });
 
   it('does not become ready until the configured Owner seat is active', async () => {
-    createRoomRecord({ room_id: 'room-owner-gate', room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: 'room-owner-gate', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     setOwnerSeat('room-owner-gate', 'owner-cid', 'fingerprint');
     let ownerActive = false;
     const seats = (): CoworkSeatInfo[] => [{
@@ -432,10 +984,10 @@ describe('simple Cowork room member startup', () => {
     expect((await provisionMembers(input)).state).toBe('active');
   });
 
-  it('issues one one-time invite per temporary agent and activates from authenticated seats', async () => {
+  it('issues one one-time invite per cross-Principal temporary agent and activates from authenticated seats', async () => {
     const task = createTask({ title: 'Ship', origin: { type: 'cli' } });
     createRoomRecord({
-      room_id: 'room-1', room_name: 'Room', room_identity_cid: 'room-cid', task_id: task.task_id,
+      room_id: 'room-1', room_name: 'Room', room_identity_cid: ROOM_ADDRESS, task_id: task.task_id,
     });
     const h = coworkHarness();
     beginFleetAuditCollection();
@@ -466,8 +1018,22 @@ describe('simple Cowork room member startup', () => {
     expect(consumeFleetAuditCollection().presentations ?? []).toEqual([]);
   });
 
+  it('starts a same-Principal member without issuing or persisting an invite', async () => {
+    createRoomRecord({ room_id: 'room-local', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
+    const h = coworkHarness();
+    mocks.readDefaultPrincipalCid.mockResolvedValue('a'.repeat(64));
+    const result = await provisionMembers({
+      cfg: cfg(), cowork: h.cowork, roomId: 'room-local', template: template(1), binPath: '/fleet',
+    });
+    expect(result.state).toBe('active');
+    expect(h.issueInvite).not.toHaveBeenCalled();
+    expect(mocks.spawnTemp.mock.calls[0][0].roomMemberStartup).toMatchObject({
+      invite_id: expect.stringMatching(/^local:/), invite: '',
+    });
+  });
+
   it('puts identity name, invite, role, and full task in the agent-owned startup payload', async () => {
-    createRoomRecord({ room_id: 'room-payload', room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: 'room-payload', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness();
     await provisionMembers({
       cfg: cfg(), cowork: h.cowork, roomId: 'room-payload', template: template(1),
@@ -487,7 +1053,7 @@ describe('simple Cowork room member startup', () => {
 
   it('carries the durable anonymous-room flag into the temporary identity startup payload', async () => {
     createRoomRecord({
-      room_id: 'room-anonymous', room_name: 'Room', room_identity_cid: 'room-cid',
+      room_id: 'room-anonymous', room_name: 'Room', room_identity_cid: ROOM_ADDRESS,
       room_policy: { anonymous: true },
     });
     const h = coworkHarness({ anonymous: true });
@@ -500,7 +1066,7 @@ describe('simple Cowork room member startup', () => {
   });
 
   it('waits for seat acceptance without reissuing or relaunching a live member', async () => {
-    createRoomRecord({ room_id: 'room-wait', room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: 'room-wait', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness({ acceptOnSpawn: false });
     const input = {
       cfg: cfg(), cowork: h.cowork, roomId: 'room-wait', template: template(1),
@@ -533,7 +1099,7 @@ describe('simple Cowork room member startup', () => {
       ...member, loop_source: 'agent-template' as const,
     })) }, launchCfg.agentTemplates!);
     createRoomRecord({
-      room_id: 'room-loop-retry', room_name: 'Room', room_identity_cid: 'room-cid',
+      room_id: 'room-loop-retry', room_name: 'Room', room_identity_cid: ROOM_ADDRESS,
       template_snapshot: sealed,
     });
     const h = coworkHarness({ acceptOnSpawn: false });
@@ -559,7 +1125,7 @@ describe('simple Cowork room member startup', () => {
   });
 
   it('fails safely when a pending seat Agent definition drifts before recovery', async () => {
-    createRoomRecord({ room_id: 'room-drift', room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: 'room-drift', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness({ acceptOnSpawn: false });
     const input = { cfg: cfg(), cowork: h.cowork, roomId: 'room-drift', template: template(1),
       binPath: '/usr/bin/ours-fleet', startupWait: { timeoutMs: 0, now: () => 1 } };
@@ -573,15 +1139,18 @@ describe('simple Cowork room member startup', () => {
     expect(mocks.spawnTemp).toHaveBeenCalledTimes(1);
   });
 
-  it('matches the seat by exact identity name, role, and invite id', async () => {
-    createRoomRecord({ room_id: 'room-spoof', room_name: 'Room', room_identity_cid: 'room-cid' });
+  it('validates the role of the authenticated seat independently of the display name', async () => {
+    createRoomRecord({ room_id: 'room-spoof', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness();
     acceptSpawn = (spawn: Record<string, any>) => {
       const startup = spawn.roomMemberStartup;
-    const readyRoot=join(privateRuntimeRoot(),'room-inputs');mkdirSync(readyRoot,{recursive:true});
-    atomicPrivateWrite(join(readyRoot,binderKey(startup.room_identity_cid,spawn.name)+'.ready.json'),{room:startup.room_id,invite:startup.invite_id,cid:`cid-${startup.identity_name}`,generation:1});
+      const readyRoot = join(privateRuntimeRoot(), 'room-inputs');
+      const address = `${agentId(startup.identity_name)}@${'b'.repeat(64)}`;
+      mkdirSync(readyRoot, { recursive: true });
+      atomicPrivateWrite(join(readyRoot, binderKey(startup.room_identity_cid, spawn.name) + '.ready.json'),
+        { room: startup.room_id, invite: startup.invite_id, cid: address, generation: 1 });
       const info = roomInfo('room-spoof', [{
-        identity_cid: 'attacker', display_name: startup.identity_name,
+        identity_cid: address, display_name: 'Display alias',
         invite_id: startup.invite_id, role: 'Owner', seat_state: 'active',
       }]);
       vi.mocked(h.cowork.recoverRoom).mockResolvedValue(info);
@@ -593,7 +1162,7 @@ describe('simple Cowork room member startup', () => {
   });
 
   it('revokes a freshly issued invite when its member launch fails', async () => {
-    createRoomRecord({ room_id: 'room-fail', room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: 'room-fail', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness();
     mocks.spawnTemp.mockRejectedValueOnce(new Error('launch failed'));
     await expect(provisionMembers({
@@ -605,7 +1174,7 @@ describe('simple Cowork room member startup', () => {
   });
 
   it('retries a failed launch with a new invite without colliding with its retained secret', async () => {
-    createRoomRecord({ room_id: 'room-retry-secret', room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: 'room-retry-secret', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness();
     const spawn = mocks.spawnTemp.getMockImplementation()!;
     let attempt = 0;
@@ -627,7 +1196,7 @@ describe('simple Cowork room member startup', () => {
   it('does not activate Fleet from admitted seats while Cowork still has unmet requirements', async () => {
     const task = createTask({ title: 'Wait for activation', origin: { type: 'cli' } });
     const roomId = 'room-cowork-provisioning';
-    createRoomRecord({ room_id: roomId, room_name: 'Room', room_identity_cid: 'room-cid', task_id: task.task_id });
+    createRoomRecord({ room_id: roomId, room_name: 'Room', room_identity_cid: ROOM_ADDRESS, task_id: task.task_id });
     const h = coworkHarness();
     const recover = vi.mocked(h.cowork.recoverRoom).getMockImplementation()!;
     vi.mocked(h.cowork.recoverRoom).mockImplementation(async id => ({ ...await recover(id), state: 'provisioning' }));
@@ -646,7 +1215,7 @@ describe('simple Cowork room member startup', () => {
 
   it.each(['pending', 'active'] as const)('refuses to revoke or replace a failed invite with an admitted %s seat', async seatState => {
     const roomId = 'room-admitted-cleanup';
-    createRoomRecord({ room_id: roomId, room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: roomId, room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness();
     mocks.spawnTemp.mockRejectedValueOnce(new Error('launch failed'));
     h.revokeInvite.mockRejectedValueOnce(new Error('cleanup failed'));
@@ -661,6 +1230,7 @@ describe('simple Cowork room member startup', () => {
       role: before.cowork_role, seat_state: seatState,
     }]));
     vi.clearAllMocks();
+  mocks.readDefaultPrincipalCid.mockResolvedValue('b'.repeat(64));
     await expect(provisionMembers(input)).rejects.toThrow(/admitted seat/);
     expect(h.revokeInvite).not.toHaveBeenCalled();
     expect(h.issueInvite).not.toHaveBeenCalled();
@@ -670,7 +1240,7 @@ describe('simple Cowork room member startup', () => {
 
   it('revokes the retained invite after asynchronous supervisor failure before replacement', async () => {
     const roomId = 'room-async-failure';
-    createRoomRecord({ room_id: roomId, room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: roomId, room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness({ acceptOnSpawn: false });
     const input = { cfg: cfg(), cowork: h.cowork, roomId, template: template(1),
       binPath: '/fleet', startupWait: { timeoutMs: 0 } };
@@ -692,7 +1262,7 @@ describe('simple Cowork room member startup', () => {
   });
 
   it('does not overwrite a failed attempt invite until revocation succeeds on retry', async () => {
-    createRoomRecord({ room_id: 'room-revoke-retry', room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: 'room-revoke-retry', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness();
     mocks.spawnTemp.mockRejectedValueOnce(new Error('launch failed'));
     h.revokeInvite.mockRejectedValueOnce(new Error('revoke transport unavailable'));
@@ -713,7 +1283,7 @@ describe('simple Cowork room member startup', () => {
   });
 
   it('does not persist invite secrets in Fleet room orchestration state', async () => {
-    createRoomRecord({ room_id: 'room-secret', room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: 'room-secret', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness();
     await provisionMembers({
       cfg: cfg(), cowork: h.cowork, roomId: 'room-secret', template: template(1),
@@ -725,7 +1295,7 @@ describe('simple Cowork room member startup', () => {
   });
 
   it('persists only a structural Agent projection, never secret-capable values', async () => {
-    createRoomRecord({ room_id: 'room-redact', room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: 'room-redact', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const base = template(1);
     const redactedDefinition = {
       brain: { inline: { harness: 'codex', harness_options: { endpoint: 'brain-sentinel' } } },
@@ -748,7 +1318,7 @@ describe('simple Cowork room member startup', () => {
   });
 
   it('serializes concurrent member provisioning into one workspace and one launch per member', async () => {
-    const room = createRoomRecord({ room_id: 'room-concurrent', room_name: 'r', room_identity_cid: 'room-cid' });
+    const room = createRoomRecord({ room_id: 'room-concurrent', room_name: 'r', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness();
     const input = { cfg: cfg(), cowork: h.cowork, roomId: room.room_id, template: template(2), binPath: '/fleet' };
     await Promise.all([provisionMembers(input), provisionMembers(input)]);
@@ -762,7 +1332,7 @@ describe('simple Cowork room member startup', () => {
   });
 
   it('preserves the canonical room Agent definition', async () => {
-    createRoomRecord({ room_id: 'room-override', room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: 'room-override', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness();
     const tpl = template(1);
     const exactDefinition = {
@@ -809,7 +1379,7 @@ describe('simple Cowork room member startup', () => {
       prepared.snapshot, configuration.agentTemplates!, prepared.launchDefinitions,
     );
     createRoomRecord({
-      room_id: 'room-sealed-override', room_name: 'Room', room_identity_cid: 'room-cid',
+      room_id: 'room-sealed-override', room_name: 'Room', room_identity_cid: ROOM_ADDRESS,
       template_snapshot: sealed,
     });
 
@@ -877,7 +1447,7 @@ describe('simple Cowork room member startup', () => {
         ...member, loop_source: 'agent-template' as const,
       })) };
       createRoomRecord({
-        room_id: `room-${templateName}`, room_name: 'Room', room_identity_cid: 'room-cid',
+        room_id: `room-${templateName}`, room_name: 'Room', room_identity_cid: ROOM_ADDRESS,
       });
       const h = coworkHarness();
       mockManagedSpawns();
@@ -924,7 +1494,7 @@ describe('simple Cowork room member startup', () => {
       loop_source: member.role === 'LocalCoordinator'
         ? 'agent-template' as const : 'omitted' as const,
     })) };
-    createRoomRecord({ room_id: 'room-team-continuity', room_name: 'Room', room_identity_cid: 'room-cid' });
+    createRoomRecord({ room_id: 'room-team-continuity', room_name: 'Room', room_identity_cid: ROOM_ADDRESS });
     const h = coworkHarness();
     mockManagedSpawns();
 
@@ -947,7 +1517,7 @@ describe('simple Cowork room member startup', () => {
 
   it('uses direct temporary spawn safely when authenticated caller context is absent', async () => {
     createRoomRecord({
-      room_id: 'room-standalone', room_name: 'Room', room_identity_cid: 'room-cid',
+      room_id: 'room-standalone', room_name: 'Room', room_identity_cid: ROOM_ADDRESS,
     });
     const h = coworkHarness();
     const singleCfg = cfg();
@@ -988,7 +1558,7 @@ describe('simple Cowork room member startup', () => {
       permissions: { approval: 'ask', filesystem: 'workspace' },
     };
     createRoomRecord({
-      room_id: 'room-explicit', room_name: 'Room', room_identity_cid: 'room-cid',
+      room_id: 'room-explicit', room_name: 'Room', room_identity_cid: ROOM_ADDRESS,
     });
     const h = coworkHarness();
     mockManagedSpawns();
@@ -1010,7 +1580,7 @@ describe('simple Cowork room member startup', () => {
     process.env[FLEET_PROXY_STATE_DIR_ENV] = '/state/Coordinator';
     process.env[FLEET_PROXY_CALLER_ENV] = 'Coordinator';
     createRoomRecord({
-      room_id: 'room-crash', room_name: 'Room', room_identity_cid: 'room-cid',
+      room_id: 'room-crash', room_name: 'Room', room_identity_cid: ROOM_ADDRESS,
     });
     const h = coworkHarness({ acceptOnSpawn: false });
     let supervisorAction = '';
@@ -1061,8 +1631,8 @@ describe('existing-member reconciliation without launch effects', () => {
   async function pending() {
     const task = createTask({ title: 'Recover', origin: { type: 'cli' } });
     const roomId = 'room-existing-only';
-    createRoomRecord({ room_id: roomId, room_name: 'Room', room_identity_cid: 'room-cid', task_id: task.task_id });
-    updateTaskRoom(task.task_id, roomId, 'room-cid');
+    createRoomRecord({ room_id: roomId, room_name: 'Room', room_identity_cid: ROOM_ADDRESS, task_id: task.task_id });
+    updateTaskRoom(task.task_id, roomId, ROOM_ADDRESS);
     const h = coworkHarness({ acceptOnSpawn: false });
     await provisionMembers({ cfg: cfg(), cowork: h.cowork, roomId, taskId: task.task_id,
       template: template(2), binPath: '/fleet', startupWait: { timeoutMs: 0 } });
@@ -1071,6 +1641,7 @@ describe('existing-member reconciliation without launch effects', () => {
       role_name: seat.role_name, launch_id: seat.launch!.launch_id!, identity_cid: `cid-${seat.role_name}`,
     }));
     vi.clearAllMocks();
+  mocks.readDefaultPrincipalCid.mockResolvedValue('b'.repeat(64));
     return { h, roomId, task, input: { taskId: task.task_id, cowork: h.cowork, expectedLaunches } };
   }
   function noLifecycle(h: ReturnType<typeof coworkHarness>) {

@@ -37,7 +37,7 @@ const run = (args: string[]) =>
 const validInitSettings = () => {
   const selected = { harness: 'codex', session: 'acp', model: 'gpt-5.6-sol',
     efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] };
-  return { subscriptions: ['codex'], assignmentStrategy: 'one-model', reasoning: 'balanced',
+  return { assistantName: 'Max', subscriptions: ['codex'], assignmentStrategy: 'one-model', reasoning: 'balanced',
     models: { development: selected, review: selected, coordination: selected } };
 };
 
@@ -219,7 +219,7 @@ describe('ours-fleet CLI', () => {
     chmodSync(join(example, 'fleet'), 0o700);
     const r = await run(['config', '-c', join(example, 'fleet.yaml')]);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('● FleetCoordinator');
+    expect(r.stdout).toContain('● Assistant');
     expect(r.stdout).toContain('● Alice');
     expect(r.stdout).toContain('harness:     claude-code');
     expect(r.stdout).toContain('monitor:     fleet (interrupt=false)');
@@ -275,6 +275,21 @@ describe('ours-fleet CLI', () => {
     }
   });
 
+  it.each(['OURS_FLEET_PROXY_STATE_DIR', 'OURS_FLEET_PROXY_CALLER'])(
+    'rejects web serve before first access setup when %s is inherited',
+    async marker => {
+      const result = await realExec('node', [CLI,'web','serve','--port','0','--no-open'], {
+        env: { ...process.env, OURS_FLEET_HOME: dir, OURS_FLEET_PROXY_STATE_DIR:'',
+          OURS_FLEET_PROXY_CALLER:'', [marker]:'test-marker' },
+      });
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('Run web serve from an owner shell outside the managed agent session');
+      expect(result.stderr).not.toContain('test-marker');
+      expect(existsSync(join(dir,'.ours-fleet/web/access.json'))).toBe(false);
+    }, 15_000,
+  );
+
   it('requires an explicit protected or unprotected access choice on first web setup', async () => {
     const omitted = await run(['web', 'serve', '--port', '0', '--no-open']);
     expect(omitted.code).toBe(1);
@@ -297,7 +312,7 @@ describe('ours-fleet CLI', () => {
         new Promise<void>(resolve => paired.stdout.on('data', () => {
           if (/ours-fleet web listening on http:\/\/127\.0\.0\.1:\d+/.test(stdout)) resolve();
         })),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('paired web serve did not listen')), 5_000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('paired web serve did not listen')), 15_000)),
       ]);
       expect(stdout).toContain('Access mode: trusted-browser pairing.');
       const { readFileSync } = await import('node:fs');
@@ -307,7 +322,7 @@ describe('ours-fleet CLI', () => {
       paired.kill('SIGTERM');
       await once(paired, 'exit');
     }
-  });
+  }, 30_000); // Two separate cold CLI boots, pairing setup and shutdown.
 
   it('docs and man print the AI-friendly configuration reference', async () => {
     for (const command of ['docs', 'man']) {
@@ -349,11 +364,11 @@ describe('ours-fleet CLI', () => {
     writeV2Fixture(join(dir, 'fleet.yaml'),
       'roles:\n  Alice: {}\n  Docs: {}\n'
       + 'watchdogs:\n'
-      + '  nightwatch: { coordinator: FleetCoordinator, isolation: { network: deny } }\n'
+      + '  nightwatch: { coordinator: Assistant, isolation: { network: deny } }\n'
       + '  slowlane: { coordinator: Owner, interval: 2h, watch: [Docs], enabled: false }\n');
     const human = await run(['config']);
     expect(human.stdout).toContain('watchdogs:');
-    expect(human.stdout).toMatch(/nightwatch.*every 10m.*-> FleetCoordinator/s);
+    expect(human.stdout).toMatch(/nightwatch.*every 10m.*-> Assistant/s);
     expect(human.stdout).toContain('isolation: {"network":"deny"}');
     expect(human.stdout).toMatch(/slowlane.*disabled/s);
     const json = await run(['config', '--json']);
@@ -361,7 +376,7 @@ describe('ours-fleet CLI', () => {
     expect(plan.watchdogs).toHaveLength(2);
     expect(plan.watchdogs[0]).toMatchObject({
       name: 'nightwatch', enabled: true, intervalMs: 600000,
-      coordinator: 'FleetCoordinator', watch: ['Alice', 'Docs'],
+      coordinator: 'Assistant', watch: ['Alice', 'Docs'],
       identity: 'Watchdog-nightwatch', model: null, promptFile: null,
       isolation: { network: 'deny' },
     });
@@ -483,6 +498,27 @@ describe('ours-fleet CLI', () => {
     expect(r.stdout).toContain('boom line');
   });
 
+  it('cancels the exact pending replacement via CLI with no live supervisor',async()=>{
+    writeV2Fixture(join(dir,'fleet.yaml'),{roles:{A:{harness:'codex',session:'acp'}}} as never);
+    const state=join(dir,'.ours-fleet','agents','A');
+    mkdirSync(state,{recursive:true});
+    const {pendingReplacement,requestFreshSession}=await import('../src/assistant-chat/session-binding.js');
+    const role={harness:'codex',session:'acp'};
+    const id=requestFreshSession(state,role);
+    const report=await run(['continuation-check']);
+    expect(report.stdout).toContain('cancel-fresh A '+id);
+    expect((await run(['cancel-fresh','A','other'])).code).not.toBe(0);
+    expect(pendingReplacement(state)).toBe(id);
+    const args=['cancel-fresh','A',id,'--action-id','cancel-once'];
+    const first=await run(args);
+    expect(first.code,first.stderr).toBe(0);
+    expect(first.stdout).toContain('succeeded');
+    expect(pendingReplacement(state)).toBeUndefined();
+    const newer=requestFreshSession(state,role);
+    expect((await run(args)).code).toBe(0);
+    expect(pendingReplacement(state)).toBe(newer);
+  },20000);
+
   it('restart <watchdog> releases a held-down watchdog', async () => {
     const { writeFileSync, readFileSync } = await import('node:fs');
     writeV2Fixture(join(dir, 'fleet.yaml'), 'roles:\n  A: {}\nwatchdogs:\n  w: { coordinator: C }\n');
@@ -539,7 +575,7 @@ describe('ours-fleet CLI', () => {
   it('docs describe sealed temporary Agent Template loops and CLI precedence', async () => {
     const r = await run(['docs']);
     expect(r.code).toBe(0);
-    for (const text of ['--loops-file', '--no-loops', 'skip-if-busy', 'Agent Template', 'SHA-256'])
+    for (const text of ['--loops-file', '--no-loops', 'coalesce-on-idle', 'Agent Template', 'SHA-256'])
       expect(r.stdout).toContain(text);
   });
 
@@ -559,13 +595,14 @@ describe('ours-fleet CLI', () => {
     expect(r.stdout).not.toContain('CLI_LOOP_CANARY');
   });
 
-  it('docs describe binary room deletion and legacy config semantics', async () => {
+  it('docs distinguish archiving from explicit deletion and explain legacy flags', async () => {
     const r = await run(['docs']);
     expect(r.code).toBe(0);
-    expect(r.stdout).toContain('room delete <id> <id>');
+    expect(r.stdout).toContain('room delete <id>');
     expect(r.stdout).toContain('deprecated alias');
-    expect(r.stdout).toContain('close-then-delete behavior');
-    expect(r.stdout).toContain('not retained as an inspectable archive');
+    expect(r.stdout).toContain('Room history remains available');
+    expect(r.stdout).toContain('accepted for compatibility and have no effect');
+    expect(r.stdout).not.toContain('close-then-delete behavior');
   });
 
   it('config prints an isolation summary for a role that declares it', async () => {

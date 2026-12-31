@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createInterface } from 'node:readline';
@@ -326,6 +327,22 @@ function sandboxMode(policy: unknown): string | undefined {
  * Fleet keeps the preset's sandbox policy, but restores the independently
  * configured approval policy on the request Codex actually executes.
  */
+// This proxy is also deployed as a standalone file. Keep its checks local.
+export const replyTool = 'fleet_agent_reply_text';
+export function canAddCodexReply(server: JsonObject) {
+  const { enabled, disabled_tools, enabled_tools, default_tools_approval_mode, tools } = server;
+  if ((enabled !== undefined && enabled !== true) || default_tools_approval_mode !== undefined)
+    return false;
+  if (disabled_tools !== undefined && (!Array.isArray(disabled_tools) || disabled_tools.includes(replyTool)))
+    return false;
+  if (enabled_tools !== undefined && (!Array.isArray(enabled_tools) || !enabled_tools.includes(replyTool)))
+    return false;
+  if (tools === undefined) return true;
+  if (!isObject(tools)) return false;
+  const policy = tools[replyTool];
+  return policy === undefined || (isObject(policy) && policy.approval_mode === undefined && policy.enabled !== false);
+}
+
 function rewriteMessage(
   value: unknown, approval: string, expectedSandbox: string, disableInheritedMcp: boolean,
   managedOursTools?: JsonObject,
@@ -355,6 +372,7 @@ function rewriteMessage(
     if (!isObject(ours) || ours.enabled === false) return value;
     const tools = isObject(ours.tools) ? { ...ours.tools } : {};
     for (const [name, policy] of Object.entries(managedOursTools)) {
+      if (name === replyTool && !canAddCodexReply(ours)) continue;
       if (isObject(policy)) tools[name] = {
         ...(isObject(tools[name]) ? tools[name] : {}), ...policy,
       };
@@ -400,18 +418,123 @@ function requiredChoice(name: string, allowed: Set<string>): string {
   throw new Error(`${name} must be one of: ${[...allowed].join(', ')}`);
 }
 
+export const CODEX_RESUME_PROVIDER_ERROR =
+  'This chat uses a different provider. Switch back to the original provider or start a new chat.';
+export const CODEX_RESUME_RETRY =
+  'Could not verify this chat’s provider. Check the configuration and retry.';
+type ReadResult = (result?: JsonObject, error?: JsonObject) => void;
+
+// ACP supplies the provider even when resuming with no model selection.
+// Only a redundant override can safely be omitted to retain the saved model
+// and effort. Keep the metadata queries private to this proxy instance.
+export class ResumeProviderCheck {
+  private readonly prefix = 'fleet-resume-' + randomUUID() + '-';
+  private sequence = 0;
+  private readonly pending = new Map<string, {
+    timer: NodeJS.Timeout;
+    complete: ReadResult;
+  }>();
+
+  constructor(
+    private readonly send: (line: string) => void,
+    private readonly reply: (line: string) => void,
+    private readonly forward: (line: string) => void,
+    private readonly onIdle: () => void,
+  ) {}
+
+  get busy(): boolean { return this.pending.size !== 0; }
+
+  private read(method: string, params: JsonObject, complete: ReadResult): void {
+    const id = this.prefix + ++this.sequence;
+    const timer = setTimeout(() => this.resolve(id), 30_000);
+    this.pending.set(id, { timer, complete });
+    this.send(JSON.stringify({ id, method, params }));
+  }
+
+  private resolve(id: string, result?: JsonObject, error?: JsonObject): void {
+    const request = this.pending.get(id);
+    if (!request) return;
+    this.pending.delete(id);
+    clearTimeout(request.timer);
+    request.complete(result, error);
+    if (!this.busy) this.onIdle();
+  }
+
+  consume(line: string): boolean {
+    if (!line.includes(this.prefix)) return false;
+    let message: unknown;
+    try { message = JSON.parse(line); } catch { return false; }
+    if (!isObject(message) || typeof message.id !== 'string'
+        || !message.id.startsWith(this.prefix) || 'method' in message) return false;
+    this.resolve(message.id, !message.error && isObject(message.result) ? message.result : undefined,
+      isObject(message.error) ? message.error : undefined);
+    return true; // Also suppress replies that arrive after timeout.
+  }
+
+  close(): void {
+    for (const { timer } of this.pending.values()) clearTimeout(timer);
+    this.pending.clear();
+  }
+
+  handle(line: string): void {
+    let request: unknown;
+    try { request = JSON.parse(line); } catch { return this.forward(line); }
+    if (!isObject(request) || request.method !== 'thread/resume' || !isObject(request.params))
+      return this.forward(line);
+    const { params, id } = request;
+    const config = isObject(params.config) ? params.config : {};
+    const threadId = stringField(params, 'threadId');
+    const reject = (error: JsonObject = { code: -32600, message: CODEX_RESUME_RETRY }) =>
+      this.reply(JSON.stringify({ id, error }));
+    if (!threadId || params.path != null || params.history != null || jsonRpcId(id) == null)
+      return reject();
+    const verify = (provider: unknown) => {
+      if (typeof provider !== 'string' || !provider.trim()) return reject();
+      this.read('thread/read', { threadId, includeTurns: false }, (result, error) => {
+        // Preserve the server's missing-rollout error for ACP's live-thread fallback.
+        if (error) return reject(error);
+        const saved = stringField(result?.thread, 'modelProvider');
+        if (stringField(result?.thread, 'id') !== threadId || !saved?.trim()) return reject();
+        if (saved !== provider) return reject({ code: -32600, message: CODEX_RESUME_PROVIDER_ERROR });
+        if (params.model != null || config.model != null || config.model_reasoning_effort != null
+            || params.reasoningEffort != null || params.effort != null) return this.forward(line);
+        delete params.modelProvider;
+        delete config.model_provider;
+        this.forward(JSON.stringify(request));
+      });
+    };
+    if (params.modelProvider != null && config.model_provider != null
+        && params.modelProvider !== config.model_provider) return reject();
+    const selected = params.modelProvider ?? config.model_provider;
+    if (selected != null) return verify(selected);
+    // A raw caller may rely entirely on -c or config.toml. Let Codex resolve
+    // startup precedence instead of parsing TOML or command-line syntax here.
+    this.read('config/read', { includeLayers: false }, (result, error) => {
+      if (error) return reject(error);
+      if (!isObject(result?.config)) return reject();
+      const provider = result.config.model_provider;
+      if (provider == null) return this.forward(line);
+      verify(provider);
+    });
+  }
+}
+
 function realCodexLaunch(): { command: string; args: string[]; shell?: boolean } {
   const configured = process.env[REAL_CODEX_ENV];
-  if (configured) return {
-    command: configured,
-    args: ['app-server'],
-    ...(process.platform === 'win32' ? { shell: true } : {}),
-  };
+  const args = process.argv.slice(2);
+  if (configured) {
+    // Never interpolate caller-provided config overrides into cmd.exe.
+    if (process.platform === 'win32' && !/\.exe$/i.test(configured)) {
+      if (args.length > 1) throw new Error('Use a Codex executable for startup overrides on Windows');
+      return { command: configured, args, shell: true };
+    }
+    return { command: configured, args };
+  }
   const manifest = process.env[ACP_MANIFEST_ENV];
   if (!manifest)
     throw new Error(`${ACP_MANIFEST_ENV} is required when ${REAL_CODEX_ENV} is unset`);
   const entry = createRequire(manifest).resolve('@openai/codex/bin/codex.js');
-  return { command: process.execPath, args: [entry, 'app-server'] };
+  return { command: process.execPath, args: [entry, ...args] };
 }
 
 export function runCodexAppServerProxy(): void {
@@ -469,6 +592,7 @@ export function runCodexAppServerProxy(): void {
           if (!child.stdin.write(pending + '\n')) childBackpressured = true;
         }
         if (!finished && !childBackpressured) input.resume();
+        endIfDrained();
       });
     }
   };
@@ -480,6 +604,7 @@ export function runCodexAppServerProxy(): void {
   const finish = (code: number) => {
     if (finished) return;
     finished = true;
+    resumes.close();
     recovery.close();
     input.close();
     process.stdin.destroy();
@@ -509,21 +634,25 @@ export function runCodexAppServerProxy(): void {
   // A child can close its input before Node delivers its exit event. Its exit
   // status is the authoritative failure; do not let the resulting EPIPE race it.
   child.stdin.on('error', () => {});
-  input.on('line', line => {
+  let inputClosed = false;
+  const endIfDrained = () => {
+    if (inputClosed && !resumes.busy && !childBackpressured && !child.stdin.destroyed)
+      child.stdin.end();
+  };
+  const resumes = new ResumeProviderCheck(writeToChild, writeToClient, line => {
     if (finished) return;
     const rewritten = rewriteCodexAppServerRequest(
       line, approval, expectedSandbox, disableInheritedMcp, managedOursTools);
     recovery.observeClientLine(rewritten);
     writeToChild(rewritten);
-  });
+  }, endIfDrained);
+  input.on('line', line => { if (!finished) resumes.handle(line); });
   output.on('line', line => {
-    if (!finished && recovery.observeServerLine(line)) writeToClient(line);
+    if (!finished && !resumes.consume(line) && recovery.observeServerLine(line)) writeToClient(line);
   });
   input.once('close', () => {
-    if (!child.stdin.destroyed) child.stdin.end();
-  });
-  process.stdin.once('end', () => {
-    if (!child.stdin.destroyed) child.stdin.end();
+    inputClosed = true;
+    endIfDrained();
   });
   for (const signal of ['SIGINT', 'SIGTERM'] as const)
     process.once(signal, () => child.kill(signal));

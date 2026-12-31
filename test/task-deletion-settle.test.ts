@@ -1,4 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { agentId } from './fixtures/agent-id.mjs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,8 +40,15 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+// The deletion race injects createRoom during publication of a pre-upgrade
+// room_id. The deletion worker must adopt that room after the lock releases.
+vi.mock('../src/rooms-tasks/template-layout.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../src/rooms-tasks/template-layout.js')>()),
+  templateLayout: () => undefined,
+}));
+
 const CLI_ACTOR: TaskDeletionActor = { kind: 'local_control', surface: 'cli' };
-const CID = 'd'.repeat(64);
+const CID = agentId('dev-1') + '@' + 'd'.repeat(64);
 
 function taskFile(id: string): string { return join(tasksDir(), `${id}.json`); }
 
@@ -383,7 +391,7 @@ describe('deletion vs provisioning linearization', () => {
     let created = 0;
     const app = new TaskRoomApplicationService(undefined, {
       loadConfiguration: () => ({
-        rooms: { owner: { provider: 'p', expected_cid: 'c'.repeat(64), role: 'Owner' }, defaults: { attach_owner: false } },
+        rooms: { owner: { provider: 'p', expected_cid: agentId('owner') + '@' + 'c'.repeat(64), role: 'Owner' }, defaults: { attach_owner: false } },
         roomTemplates: { solo: { name: 'solo', version: 1, description: 'solo', members: [] } },
       }) as never,
       cowork: () => ({
@@ -404,7 +412,7 @@ describe('deletion vs provisioning linearization', () => {
     let acceptance: Promise<unknown> | undefined;
     const app = new TaskRoomApplicationService(undefined, {
       loadConfiguration: () => ({
-        rooms: { owner: { provider: 'p', expected_cid: 'c'.repeat(64), role: 'Owner' }, defaults: { attach_owner: false } },
+        rooms: { owner: { provider: 'p', expected_cid: agentId('owner') + '@' + 'c'.repeat(64), role: 'Owner' }, defaults: { attach_owner: false } },
         roomTemplates: { solo: { name: 'solo', version: 1, description: 'solo', members: [] } },
       }) as never,
       cowork: () => ({
@@ -419,6 +427,7 @@ describe('deletion vs provisioning linearization', () => {
       }) as never,
     });
     await app.startTask({ actor: { kind: 'local_control', surface: 'cli' }, taskId: t.task_id, template: 'solo' });
+    expect(getTask(t.task_id).layout).toBeUndefined();
     expect(getTask(t.task_id).room_id).toBe('r-race'); // publication won the window
     await acceptance!;
     expect(taskDeletionState(t.task_id)).toBe('pending');
@@ -675,15 +684,41 @@ describe('gated concurrency and stranger safety', () => {
 });
 
 describe('launchTaskDeletionWorker (service)', () => {
+  it('does not launch a deletion worker without an accepted intent',async()=>{
+    const task = makeNoRoomTask();
+    let launches=0;
+    const app = new TaskRoomApplicationService(undefined, {
+      workers: { settleTaskDeletion: async () => { launches++; } },
+    });
+    await expect(app.launchTaskDeletionWorker({taskId:task.task_id,waitMs:0})).rejects.toThrow(/deletion/i);
+    expect(launches).toBe(0);
+  });
+
+  it('observes a completed deletion even without a wait and never launches again',async()=>{
+    const task = makeNoRoomTask();
+    beginTaskDeletionIntent(task.task_id, CLI_ACTOR);
+    let launches=0;
+    const app = new TaskRoomApplicationService(undefined,{
+      workers: { settleTaskDeletion: async taskId => {
+        launches++;
+        await settleTaskDeletion({taskId,cowork:coworkThatMustNotBeReached});
+      } },
+    });
+    for(const waitMs of [0,1000]){
+      expect(await app.launchTaskDeletionWorker({taskId:task.task_id,waitMs})).toEqual({deleted:true,pending:false});
+    }
+    expect(launches).toBe(1);
+  });
+
   it('launches with the exact task ID and reports settlement as deleted', async () => {
     const t = makeNoRoomTask();
     beginTaskDeletionIntent(t.task_id, CLI_ACTOR);
     let launchedWith: string | undefined;
     const app = new TaskRoomApplicationService(undefined, {
-      launchDeletionWorker: async taskId => {
+      workers: { settleTaskDeletion: async taskId => {
         launchedWith = taskId;
         await settleTaskDeletion({ taskId, cowork: coworkThatMustNotBeReached });
-      },
+      } },
     });
     const result = await app.launchTaskDeletionWorker({ taskId: t.task_id, waitMs: 1_000 });
     expect(launchedWith).toBe(t.task_id);
@@ -696,7 +731,7 @@ describe('launchTaskDeletionWorker (service)', () => {
     // Another worker already removed the record before this launch waits.
     await settleTaskDeletion({ taskId: t.task_id, cowork: coworkThatMustNotBeReached });
     const app = new TaskRoomApplicationService(undefined, {
-      launchDeletionWorker: async () => {},
+      workers: { settleTaskDeletion: async () => {} },
     });
     const result = await app.launchTaskDeletionWorker({ taskId: t.task_id, waitMs: 1_000 });
     expect(result).toEqual({ deleted: true, pending: false });
@@ -708,7 +743,7 @@ describe('launchTaskDeletionWorker (service)', () => {
     let clock = 0;
     let sleeps = 0;
     const app = new TaskRoomApplicationService(undefined, {
-      launchDeletionWorker: async () => { /* worker never completes */ },
+      workers: { settleTaskDeletion: async () => { /* worker never completes */ } },
       now: () => clock,
       sleep: async () => { sleeps += 1; clock += 100; },
     });
@@ -722,7 +757,7 @@ describe('launchTaskDeletionWorker (service)', () => {
     const t = makeNoRoomTask();
     beginTaskDeletionIntent(t.task_id, CLI_ACTOR);
     const app = new TaskRoomApplicationService(undefined, {
-      launchDeletionWorker: async () => { throw new Error('systemd unavailable'); },
+      workers: { settleTaskDeletion: async () => { throw new Error('systemd unavailable'); } },
     });
     const result = await app.launchTaskDeletionWorker({ taskId: t.task_id, waitMs: 1_000 });
     expect(result).toMatchObject({ deleted: false, pending: true, error: 'systemd unavailable' });
@@ -737,9 +772,9 @@ describe('launchTaskDeletionWorker (service)', () => {
     const { setTaskDeletionError } = await import('../src/rooms-tasks/task-state.js');
     let clock = 0;
     const app = new TaskRoomApplicationService(undefined, {
-      launchDeletionWorker: async taskId => {
+      workers: { settleTaskDeletion: async taskId => {
         setTaskDeletionError(taskId, 'member ownership evidence missing', `retry ${taskId}`);
-      },
+      } },
       now: () => clock,
       sleep: async () => { clock += 100; },
     });

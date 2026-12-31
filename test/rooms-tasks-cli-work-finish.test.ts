@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { ensureFleetParent } from '../src/supervisor/fleet.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -29,6 +30,14 @@ const mocks = vi.hoisted(() => ({
   getSeats: vi.fn(),
   listRooms: vi.fn(),
   markdownRender: vi.fn(),
+}));
+
+// This suite follows pre-upgrade task start/work through detached retries,
+// finish and room cleanup. Both creation and a later template choice must
+// save a classic plan so the CLI exercises the mocked provisionMembers.
+vi.mock('../src/rooms-tasks/template-layout.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../src/rooms-tasks/template-layout.js')>()),
+  templateLayout: () => undefined,
 }));
 
 // CLI lifecycle fixtures intentionally stub member provisioning. Live probes are
@@ -175,7 +184,7 @@ function writeCustomTemplate(include = true, anonymous = false): void {
   writeV2Fixture(cfgPath,
     'roles: {}\n'
     + 'rooms:\n'
-    + '  owner:\n    expected_cid: ' + 'a'.repeat(64) + '\n'
+    + '  owner:\n    expected_cid: ' + agentId('owner') + '@' + 'a'.repeat(64) + '\n'
     + '  defaults:\n    attach_owner: false\n'
     + (include ? [
       'room_templates:',
@@ -201,7 +210,7 @@ beforeEach(() => {
   writeV2Fixture(cfgPath,
     'roles: {}\n'
     + 'rooms:\n'
-    + '  owner:\n    expected_cid: ' + 'a'.repeat(64) + '\n'
+    + '  owner:\n    expected_cid: ' + agentId('owner') + '@' + 'a'.repeat(64) + '\n'
     + '  defaults:\n    attach_owner: false\n'
     + STANDARD_TEMPLATES_YAML);
   out = [];
@@ -209,6 +218,8 @@ beforeEach(() => {
   vi.spyOn(process.stderr, 'write').mockImplementation((line: unknown) => { out.push(String(line)); return true; });
   exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => { throw new ExitError(); }) as never);
 
+  // The lifecycle fixtures model a user who accepts the displayed selection.
+  // Exercise the real preview and consume its real code before mocked Cowork.
   mocks.liveReadiness.mockReset().mockResolvedValue(undefined);
   mocks.createRoom.mockReset().mockResolvedValue({ room_id: ROOM_ID, identity_cid: 'c'.repeat(64) });
   mocks.acceptInvite.mockReset().mockResolvedValue({ seat_cid: 'a'.repeat(64) });
@@ -294,16 +305,31 @@ describe('room delete', () => {
     return room;
   }
 
-  it('requires the room ID twice', async () => {
+  it.each([false,true])('dispatches deletion of a Cowork-only room without claiming success (launch failure %s)', async failure=>{
+    expect(getRoomRecord(ROOM_ID)).toBeUndefined();
+    mocks.launchFleetWorker.mockImplementationOnce(async()=>{if(failure) throw Error('failed to start')});
+    const result=runRoom('delete',ROOM_ID,ROOM_ID);
+    if(failure)await expect(result).rejects.toThrow(ExitError);
+    else {
+      await result;
+      expect(out.join(' ')).toContain('accepted');
+      expect(out.join(' ')).toContain('ours-fleet room list');
+      expect(out.join(' ')).not.toContain('Run ours-fleet room delete');
+    }
+    expect(mocks.launchFleetWorker).toHaveBeenCalledOnce();
+    expect(out.join(' ')).not.toContain('Room deleted');
+  });
+
+  it('rejects conflicting room IDs', async () => {
     await activeRoom();
-    await expect(runRoom('delete', ROOM_ID)).rejects.toThrow("missing required argument 'confirm-id'");
+    await expect(runRoom('delete', ROOM_ID, 'other-room')).rejects.toThrow(ExitError);
     expect(getRoomRecord(ROOM_ID)).toBeDefined();
     expect(mocks.deleteManagedRoom).not.toHaveBeenCalled();
   });
 
   it('deletes the room and reports binary deletion', async () => {
     await activeRoom();
-    await runRoom('delete', ROOM_ID, ROOM_ID);
+    await runRoom('delete', ROOM_ID);
     expect(getRoomRecord(ROOM_ID)).toBeUndefined();
     expect(mocks.deleteManagedRoom).toHaveBeenCalledWith(expect.objectContaining({ roomId: ROOM_ID }));
     expect(out.join('\n')).toContain('## 🗑️ Room deleted');
@@ -318,7 +344,7 @@ describe('room delete', () => {
     expect(JSON.parse(out.join('\n'))).toMatchObject({ room_id: ROOM_ID, deleted: true });
   });
 
-  it('room list migrates legacy closed state without touching an active room', async () => {
+  it('room list preserves legacy closed state without touching an active room', async () => {
     const active = await activeRoom();
     const legacyId = '01hzyk8m0000000000000000bb';
     const { createRoomRecord, closeRoom } = await import('../src/rooms-tasks/room-state.js');
@@ -341,8 +367,8 @@ describe('room delete', () => {
 
     await runRoom('list');
 
-    expect(mocks.deleteRoom).toHaveBeenCalledWith(legacyId);
-    expect(getRoomRecord(legacyId)).toBeUndefined();
+    expect(mocks.deleteRoom).not.toHaveBeenCalled();
+    expect(getRoomRecord(legacyId)?.state).toBe('closed');
     expect(getRoomRecord(active.room_id)?.state).toBe('active');
     expect(out.join('\n')).toContain(active.room_id);
     expect(out.join('\n')).not.toContain(legacyId);
@@ -362,7 +388,7 @@ describe('public task/room failure presentation', () => {
       out = [];
       await expect(run(command, 'task-a', 'task-b')).rejects.toThrow(ExitError);
       expectMarkdownFailure(out.join('\n'));
-      expect(out.join('\n')).toContain('Repeat the same task ID twice.');
+      expect(out.join('\n')).toContain('Provide one task ID.');
     }
   });
 
@@ -371,7 +397,7 @@ describe('public task/room failure presentation', () => {
       out = [];
       await expect(runRoom(command, 'room-a', 'room-b')).rejects.toThrow(ExitError);
       expectMarkdownFailure(out.join('\n'));
-      expect(out.join('\n')).toContain('Repeat the same room ID twice.');
+      expect(out.join('\n')).toContain('Provide one room ID.');
     }
   });
 
@@ -518,7 +544,7 @@ describe('canonical proxied Task/Room audit metadata', () => {
   it.each([false, true])('captures cancellation and truthful task deletion (json=%s)', async json => {
     const cancellable = backlogTask();
     beginFleetAuditCollection();
-    await runLocalTask('cancel', cancellable.task_id, cancellable.task_id, ...(json ? ['--json'] : []));
+    await runLocalTask('cancel', cancellable.task_id, ...(json ? ['--json'] : []));
     expect(consumeFleetAuditCollection().presentations?.[0]).toMatchObject({ kind: 'task',
       operation: 'cancel', id: cancellable.task_id, previousState: 'backlog', newState: 'cancelled' });
 
@@ -661,7 +687,7 @@ describe('task provisioning command outcomes', () => {
     writeV2Fixture(cfgPath,
       'roles: {}\n'
       + 'rooms:\n'
-      + '  owner:\n    expected_cid: ' + 'a'.repeat(64) + '\n'
+      + '  owner:\n    expected_cid: ' + agentId('owner') + '@' + 'a'.repeat(64) + '\n'
       + '    public_invite: repaired-invite\n'
       + '  defaults:\n    attach_owner: true\n'
       + [
@@ -716,6 +742,21 @@ afterEach(() => {
 });
 
 // ── task work ────────────────────────────────────────────────────────────
+
+describe('manual room selection at the CLI', () => {
+  it.each(['start','work','create','room'])('starts the selected members directly on %s', async mode => {
+    const task = backlogTask();
+    const command = (...extra:string[]) => mode==='room'
+      ? runRoom('create','--name','Selection','--template','single',...extra)
+      : mode==='create' ? run('create','--title','Selection','--template','single',...extra)
+      : run(mode,task.task_id,'--template','single',...extra);
+    await command();
+    expect(mocks.createRoom).toHaveBeenCalledOnce();
+    expect(mocks.provisionMembers).toHaveBeenCalledOnce();
+    const admission = mocks.provisionMembers.mock.calls[0][0].primaryLaunch;
+    expect(admission).toEqual({ checkRoom: expect.any(Function), launch: expect.any(Function) });
+  });
+});
 
 describe('task title to Cowork room naming', () => {
   const unicodeTitle = 'Fix inconsistent local/UTC chat timestamps in messenger-server';
@@ -828,6 +869,7 @@ describe('task work', () => {
     await run('work', t.task_id);
     const after = getTask(t.task_id);
     expect(after.state).toBe('active');
+    expect(after.layout).toBeUndefined();
     expect(after.room_id).toBe(ROOM_ID);
     expect(getRoomRecord(ROOM_ID)!.task_id).toBe(t.task_id);
     expect(out.join('\n')).toContain(`**Room:** \`${ROOM_ID}\``);
@@ -1095,11 +1137,12 @@ describe('task finish', () => {
     return getTask(t.task_id);
   }
 
-  it('takes an active task through review to done and deletes its room', async () => {
+  it.each(['finish', 'done'])('%s takes an active task through review and archives its room', async action => {
     const t = await activeTask();
-    await run('finish', t.task_id);
+    await run(action, t.task_id);
     expect(getTask(t.task_id).state).toBe('done');
-    expect(mocks.deleteManagedRoom).toHaveBeenCalledWith(
+    expect(mocks.deleteManagedRoom).not.toHaveBeenCalled();
+    expect(mocks.closeManagedRoom).toHaveBeenCalledWith(
       expect.objectContaining({ roomId: ROOM_ID }));
   });
 
@@ -1124,12 +1167,17 @@ describe('task finish', () => {
     expect(getTask(t.task_id).outcome?.summary).toBe('summary from file');
   });
 
-  it('refuses a task already in a terminal state', async () => {
+  it('does not close the same archived room twice', async () => {
     const t = await activeTask();
+    mocks.closeManagedRoom.mockImplementationOnce(async () => {
+      const { closeRoom } = await import('../src/rooms-tasks/room-state.js');
+      return closeRoom(ROOM_ID);
+    });
     await run('finish', t.task_id);
-    await expect(run('finish', t.task_id)).rejects.toThrow(ExitError);
-    expect(out.join('\n')).toContain('## ⚠️ Action not allowed');
-    expect(out.join('\n')).toContain('already in a terminal state');
+    const first = getTask(t.task_id);
+    await run('finish', t.task_id);
+    expect(getTask(t.task_id)).toEqual(first);
+    expect(mocks.closeManagedRoom).toHaveBeenCalledOnce();
   });
 
   it('refuses a backlog task: nothing to finish', async () => {
@@ -1139,20 +1187,23 @@ describe('task finish', () => {
   });
 
   it('does not report successful finish when deterministic room close fails', async () => {
-    mocks.deleteManagedRoom.mockRejectedValue(new Error('room delete failed'));
+    mocks.closeManagedRoom.mockRejectedValue(new Error('room close failed'));
     const t = await activeTask();
     await expect(run('finish', t.task_id)).rejects.toThrow(ExitError);
     expect(getTask(t.task_id)).toMatchObject({
-      state: 'review', terminal_intent: { status: 'pending', error: 'room delete failed' },
+      state: 'review', terminal_intent: { status: 'pending', error: 'room close failed' },
     });
     expect(out.join('\n')).toContain('## ⚠️ Command failed');
-    expect(out.join('\n')).not.toContain('room delete failed');
+    expect(out.join('\n')).not.toContain('room close failed');
   });
 
   it('the hidden worker durably records failures after terminal acceptance', async () => {
-    mocks.deleteManagedRoom.mockRejectedValue(new Error('hidden worker failed'));
+    mocks.closeManagedRoom.mockRejectedValue(new Error('hidden worker failed'));
     const t = await activeTask();
+    beginFleetAuditCollection();
     await expect(run('finish', t.task_id)).rejects.toThrow(ExitError);
+    const events=consumeFleetAuditCollection().presentations ?? [];
+    expect(events.filter(event=>event.kind==='lifecycle_failure' && event.category==='settlement_failed')).toHaveLength(1);
     out = [];
     await expect(run('_settle', t.task_id)).rejects.toThrow(ExitError);
     expect(getTask(t.task_id)).toMatchObject({
@@ -1187,25 +1238,20 @@ describe('task finish', () => {
     expect(getTask(t.task_id)).toMatchObject({
       terminal_intent: {
         status: 'pending', error: 'worker spawn failed',
-        recovery_hint: `External settle worker failed to start. Retry ours-fleet task cancel ${t.task_id} ${t.task_id}.`,
+        recovery_hint: `External settle worker failed to start. Retry ours-fleet task cancel ${t.task_id}.`,
       },
     });
   });
 
   it('repeating task finish resumes a pending terminal intent to convergence', async () => {
-    mocks.deleteManagedRoom.mockRejectedValueOnce(new Error('room delete failed'));
+    mocks.closeManagedRoom.mockRejectedValueOnce(new Error('room close failed'));
     const t = await activeTask();
     await expect(run('finish', t.task_id)).rejects.toThrow(ExitError);
-    mocks.deleteManagedRoom.mockImplementation(async ({ roomId }: { roomId: string }) => {
-      const { deleteRoomRecord } = await import('../src/rooms-tasks/room-state.js');
-      deleteRoomRecord(roomId);
-      return { room_id: roomId, deleted: true };
-    });
     out = [];
     await run('finish', t.task_id);
     expect(getTask(t.task_id)).toMatchObject({
       state: 'done', terminal_intent: {
-        status: 'settled', first_failure: 'room delete failed',
+        status: 'settled', first_failure: 'room close failed',
         first_recovery_hint: `Retry 'ours-fleet task done ${t.task_id}'.`,
       },
     });
@@ -1235,14 +1281,14 @@ describe('task delete', () => {
     return completeTask(t.task_id);
   }
 
-  it('requires the exact task ID twice before looking up the task', async () => {
+  it('rejects conflicting task IDs before looking up the task', async () => {
     await expect(run('delete', 'missing-task', 'different-id')).rejects.toThrow(ExitError);
     expect(out.join('\n')).toContain('The two task IDs must match.');
   });
 
   it('deletes a done task and retires its room through the managed saga', async () => {
     const t = doneTask();
-    await run('delete', t.task_id, t.task_id);
+    await run('delete', t.task_id);
     expect(() => getTask(t.task_id)).toThrow(/not found/);
     expect(out.join('\n')).toContain('## 🗑️ Task deleted');
     expect(out.join('\n')).toContain(t.task_id);
@@ -1301,7 +1347,7 @@ describe('task delete', () => {
     } finally { vi.useRealTimers(); }
     const text = out.join('\n');
     expect(text).toContain('deletion was accepted and cleanup is still settling');
-    expect(text).toContain(`task delete ${t.task_id} ${t.task_id}`);
+    expect(text).toContain(`task delete ${t.task_id}`);
     expect(text).not.toContain('## 🗑️ Task deleted');
     expect(getTask(t.task_id).deletion?.status).toBe('pending');
   });
@@ -1329,7 +1375,7 @@ describe('internal room deletion workers', () => {
     expect(record).toHaveBeenCalledWith(expect.objectContaining({
       actor: { kind: 'internal_worker', surface: 'cli' }, roomId: ROOM_ID,
       error: 'remote delete unavailable',
-      recoveryHint: `External delete worker failed. Retry room delete ${ROOM_ID} ${ROOM_ID}.`,
+      recoveryHint: `External delete worker failed. Retry room delete ${ROOM_ID}.`,
     }));
     settle.mockRestore();
     record.mockRestore();
@@ -1347,7 +1393,7 @@ describe('live task readiness CLI failures', () => {
     await expect(run(command, task.task_id)).rejects.toBeInstanceOf(ExitError);
     expect(out.join('\n')).toContain('unknown');
     expect(out.join('\n')).toContain('control\\_unavailable');
-    expect(out.join('\n')).toContain('Fleet Coordinator');
+    expect(out.join('\n')).toContain('Ask your agent');
     expect(out.join('\n')).not.toContain('already active');
     expect(out.join('\n')).not.toContain('provisioning complete');
     expect(mocks.provisionMembers).not.toHaveBeenCalled();
@@ -1406,7 +1452,7 @@ describe('pending task deletion status', () => {
     await runLocalTask('show', t.task_id);
     expect(out.join('\n')).toContain('cleanup is not complete');
     expect(out.join('\n')).toContain('EACCES during cleanup');
-    expect(out.join('\n')).toContain(`ours-fleet task delete ${t.task_id} ${t.task_id}`);
+    expect(out.join('\n')).toContain(`ours-fleet task delete ${t.task_id}`);
     expect(mocks.liveReadiness).not.toHaveBeenCalled();
     expect(mocks.launchFleetWorker).not.toHaveBeenCalled();
     expect(getTask(t.task_id)).toEqual(before);

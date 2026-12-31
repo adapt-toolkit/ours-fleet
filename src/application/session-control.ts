@@ -1,13 +1,13 @@
 import type { FileReferenceRequest, FileReferenceBytes } from '../file-delivery/reference.js';
 import { MAX_FILE_BYTES } from '../file-delivery/reader.js';
 import type { ConversationRoleObservation, ConversationRoleState, ObserveConversationRole } from './conversation-role-observer.js';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {conversationTailPage,resumedConversationPage,type ConversationTailPage} from './conversation-history.js';
+import { isDurableSession, readTempSupervisor, tempSupervisorLiveness } from '../temp-lifecycle.js';
+import { isSessionBackend, sessionTransport } from '../session/backends.js';
+import {verifiedHistoryBinding,stoppedHistory,forwardHistory,conversationTailPage,resumedConversationPage,type ConversationTailPage} from './conversation-history.js';
 import type { AgentHistoryQuery } from '../agent-ours/correspondence.js';
 import { controlRequest, followConversation } from '../session/control.js';
 import type {
-  ConversationEventV1, ConversationSnapshot, ConversationObservationState, PromptReceipt,
+  ConversationEventV1, ConversationSnapshot, ConversationObservationState, FeedReplyOrigin, LocalPromptCommand, PromptReceipt,
 } from '../session/conversation-types.js';
 import type { SessionEvent, SessionSnapshot } from '../session/types.js';
 import type { PassiveConversationFollowRequest, ConversationReplayPage, ConversationReplayReady } from '../session/conversation-replay.js';
@@ -53,16 +53,19 @@ export interface PassiveConversationFollow extends PassiveConversationFollowRequ
  */
 export interface InterruptReceipt {
   accepted: true;
-  state: 'settled' | 'forced';
+  /** `requested`: handed to a native session's own channel; the turn ends there (observed in its conversation). */
+  state: 'settled' | 'forced' | 'requested';
   reasonCode?: string;
 }
 
 export interface RoleSessionControl {
+  configureModel?(change?:import('../session/model-settings.js').Change,deps?:import('./harness-capabilities.js').HarnessCapabilityDeps,guard?:()=>void):Promise<import('../session/model-settings.js').Settings>;
   readFileReference?(request: FileReferenceRequest, signal?: AbortSignal): Promise<FileReferenceBytes>;
   /** Standalone owner for role-only observation; dispose with that connection. */
   observeRole?: ObserveConversationRole;
   agentContacts?():Promise<unknown>;
-  agentHistory?(request:AgentHistoryQuery):Promise<unknown>;
+  channelContacts?(signal?: AbortSignal):Promise<unknown>;
+  agentHistory?(request:AgentHistoryQuery,signal?:AbortSignal):Promise<unknown>;
   describe(roleObservation?: ConversationRoleObservation): Promise<SessionDescriptor>;
   snapshot(): Promise<SessionSnapshot>;
   recentOutput(request?: { since?: number; limit?: number }): Promise<OutputPage>;
@@ -73,17 +76,38 @@ export interface RoleSessionControl {
   conversationPage?(request: { after?: string; limit?: number }): Promise<ConversationPageView>;
   /** The newest visible events (or those before `before`), read backwards from the ledger. */
   conversationTail?(request: { before?: string; limit?: number; signal?: AbortSignal }): Promise<ConversationTailPage>;
+  /** A Fleet configuration notice, admitted with a technical (`fleet_monitor`) origin, never as human input. */
+  fleetNotice?(notice: 'owner_channel', text: string): Promise<{ state: 'queued'; promptId: string }>;
+  sendLocalText?(text: string): Promise<SendReceipt>;
+  submitLocalPrompt?(request: LocalPromptCommand): Promise<PromptReceipt>;
   submitPromptV2?(request: {
     commandId: string; text: string; actorBrowserSession: string; expectedSessionGeneration?: string; requireIdle?: boolean;
     /** Admit only into a session bound to this identity; refused by supervisors without `identity_bound_prompts`. */
     expectedIdentityCid?: string;
+    feedReply?: FeedReplyOrigin;
     source: 'owner_admin_console';
-  }): Promise<PromptReceipt>;
-  interruptPromptV2?(request: { commandId: string; expectedSessionGeneration: string; promptId: string }): Promise<InterruptReceipt>;
-  interruptV2?(commandId: string): Promise<InterruptReceipt & { commandId: string }>;
+  }, guard?: () => void): Promise<PromptReceipt>;
+  interruptPromptV2?(request: { commandId: string; expectedSessionGeneration: string; promptId: string }, guard?:()=>void): Promise<InterruptReceipt>;
+  interruptV2?(commandId: string, guard?: () => void): Promise<InterruptReceipt & { commandId: string }>;
   respondPermissionV2?(request: {
-    commandId: string; permissionId: string; optionId: string; sessionGeneration: string;
+    commandId: string; permissionId: string; optionId: string; sessionGeneration: string; feedback?: string;
   }): Promise<{ accepted: true; commandId: string }>;
+  /**
+   * Native Claude sessions only: the Owner's one fixed action that reloads the session's Ours plugin into the installed
+   * release once the session is idle. Not a command endpoint.
+   */
+  applyIntegrationUpdate?(request: { commandId: string; sessionGeneration: string }, guard?: () => void): Promise<NonNullable<ConversationObservationState['integrationUpdate']>>;
+  /**
+   * Native sessions only: run one slash command the session lists as runnable from the App, through the session's own
+   * command path (never as a prompt). Idempotent per commandId; the outcome follows in `nativeCommandRuns`.
+   */
+  /**
+   * Native sessions only: change the session's own model or effort for this session (Codex `thread/settings/update`),
+   * settled only by the session's reported settings (`nativeSettingsChange`).
+   */
+  nativeSettingsStatus?(commandId: string): Promise<Pick<ConversationObservationState,'nativeSettings'|'nativeSettingsChange'> & {sessionGeneration:string;known:boolean}>;
+  changeNativeSettings?(request: { commandId: string; sessionGeneration: string; model?: string; effort?: string; access?: string }, guard?:()=>void): Promise<NonNullable<ConversationObservationState['nativeSettingsChange']>>;
+  runNativeCommand?(request: { commandId: string; sessionGeneration: string; command: string; args?: string }, guard?:()=>void, deps?:import('./harness-capabilities.js').HarnessCapabilityDeps): Promise<NonNullable<ConversationObservationState['nativeCommandRuns']>[number]>;
   /**
    * Open a live follow on the role's ledger. `onPage` receives the initial
    * replay page; `onEvent` every subsequent durable event; `onClose` fires
@@ -127,22 +151,35 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     return result;
   }
 
+  async channelContacts(signal?:AbortSignal):Promise<unknown> {
+    const { features } = await this.describe(undefined,signal);
+    if (!features.includes('agent_correspondence') || !features.includes('channel_contacts'))
+      throw new FleetError('prerequisite_unavailable', 'Channel directory requires a current supervisor.');
+    return this.call('channel_contacts',{},signal);
+  }
   async agentContacts():Promise<unknown> {await this.requireCorrespondence();return this.call('agent_contacts');}
-  async agentHistory(request:AgentHistoryQuery):Promise<unknown> {await this.requireCorrespondence();return this.call('agent_history',{agentHistory:request});}
-  private async requireCorrespondence(){if(!(await this.describe()).features.includes('agent_correspondence'))throw new FleetError('capability_unavailable','This session needs an updated supervisor to show contacts and history.');}
+  async agentHistory(request:AgentHistoryQuery,signal?:AbortSignal):Promise<unknown> {await this.requireCorrespondence(signal);return this.call('agent_history',{agentHistory:request},signal);}
+  private async requireCorrespondence(signal?:AbortSignal){if(!(await this.describe(undefined,signal)).features.includes('agent_correspondence'))throw new FleetError('capability_unavailable','This session needs an updated supervisor to show contacts and history.');}
 
-  async describe(roleObservation?: ConversationRoleObservation): Promise<SessionDescriptor> {
+  async describe(roleObservation?: ConversationRoleObservation, signal?:AbortSignal): Promise<SessionDescriptor> {
     // A describe probe owns and always disposes its temporary watcher. Follow uses
     // a separate connection-owned observer and publishes updates via onRole.
     const role = roleObservation ?? this.observeRole?.(() => {});
     try {
-      const response = await this.call('snapshot');
+      const response = await this.call('snapshot',{},signal);
       const result = response as SessionSnapshot & { protocolVersion?: number; features?: string[] };
       const features = (result.features ?? []).filter(feature => feature !== 'conversation_live_complete');
       if (this.controlHealthy && role?.snapshot().health === 'healthy' && role.snapshot().availability === 'available'
           && features.includes('conversation_observation') && features.includes('control_heartbeat')) features.push('conversation_live_complete');
       return { backend: result.backend, protocolVersion: result.protocolVersion ?? 1, features, snapshot: result };
     } finally { if (!roleObservation) role?.dispose(); }
+  }
+
+  async configureModel(change?:import('../session/model-settings.js').Change,_deps?:import('./harness-capabilities.js').HarnessCapabilityDeps,guard?:()=>void){
+    if(!(await this.describe()).features.includes('model_settings_v1'))
+      throw new FleetError('capability_unavailable','This session does not provide model settings.');
+    guard?.();
+    return await this.call('model_settings',{change}) as import('../session/model-settings.js').Settings;
   }
 
   async snapshot(): Promise<SessionSnapshot> {
@@ -193,48 +230,136 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
     };
   }
 
+  // The generation and barrier are independent of the requested cursor. Request no
+  // events so a snapshot never parses the first segment or walks old replay rows.
+  private async historySnapshot(): Promise<ConversationPageView> {
+    return await this.call('conversation_page', { after: String(Number.MAX_SAFE_INTEGER), limit: 1 }) as ConversationPageView;
+  }
+
+  private async stoppedPage<T>(error:unknown,read:()=>Promise<T>):Promise<T> {
+    if (!(error instanceof FleetError) || !['offline','control_unavailable'].includes(error.code)
+        || !isDurableSession(this.stateDir)) throw error;
+    const worker=readTempSupervisor(this.stateDir);
+    if (!worker || worker.taskOwner || await tempSupervisorLiveness(this.stateDir)!=='stopped') throw error;
+    const page=await read();
+    if (readTempSupervisor(this.stateDir)?.launchId!==worker.launchId ||
+        await tempSupervisorLiveness(this.stateDir)!=='stopped') throw error;
+    return page;
+  }
+
   async conversationPage(request: { after?: string; limit?: number } = {}): Promise<ConversationPageView> {
-    const live = await this.call('conversation_page', {
-      after: request.after, limit: request.limit,
-    }) as ConversationPageView;
+    let live:ConversationPageView;
+    try {
+      live = await this.call('conversation_page', {
+        after: request.after, limit: request.limit,
+      }) as ConversationPageView;
+    } catch (error) {
+      return this.stoppedPage(error, async()=>{
+        const {snapshot,sessionId,files}=await stoppedHistory(this.stateDir);
+        return forwardHistory(this.stateDir,request,{events:[],hasMore:false,snapshot},files,sessionId);
+      });
+    }
     const snapshot = await this.snapshot();
-    if(snapshot.backend!=='acp'||!snapshot.sessionId)return live;
-    try{
-      const history=await resumedConversationPage(this.stateDir,request,live,snapshot.sessionId);
-      const check=await this.call('conversation_page',{limit:1}) as ConversationPageView;
-      return check.snapshot.sessionGeneration===live.snapshot.sessionGeneration?history:await this.call('conversation_page',request) as ConversationPageView;
-    }catch{return live;}
+    if (!isSessionBackend(snapshot.backend) || !snapshot.sessionId ||
+        !sessionTransport(snapshot.backend).resumeHistory) return live;
+    const history = await resumedConversationPage(
+      this.stateDir, request, live, snapshot.sessionId, snapshot.backend,
+    ).catch(() => live);
+    const check = await this.historySnapshot();
+    if (check.snapshot.sessionGeneration === live.snapshot.sessionGeneration &&
+        (history === live || await verifiedHistoryBinding(this.stateDir, snapshot.backend, snapshot.sessionId)))
+      return history;
+    // The original page is stale. A failed retry must not return it as a success.
+    return await this.call('conversation_page', request) as ConversationPageView;
   }
 
   async conversationTail(request: { before?: string; limit?: number; signal?: AbortSignal } = {}): Promise<ConversationTailPage> {
     // A replacement while reading disk invalidates both the tail and its snapshot.
     for (let attempt = 0; attempt < 3; attempt++) {
       request.signal?.throwIfAborted();
-      const live = await this.call('conversation_page', { limit: 1 }) as ConversationPageView;
+      let live:ConversationPageView;
+      try { live = await this.historySnapshot(); }
+      catch (error) {
+        return this.stoppedPage(error,async()=>{
+          const {snapshot,sessionId}=await stoppedHistory(this.stateDir,request.signal);
+          return conversationTailPage(this.stateDir,request,snapshot,sessionId,request.signal);
+        });
+      }
       request.signal?.throwIfAborted();
       const snapshot = await this.snapshot();
-      let resumed: string | undefined;
-      if (snapshot.backend === 'acp' && snapshot.sessionId) {
-        try {
-          if ((await readFile(join(this.stateDir, '.acp-session-id'), 'utf8')).trim() === snapshot.sessionId) resumed = snapshot.sessionId;
-        } catch { /* no resumed history: live generation only */ }
-      }
+      const resumed=await verifiedHistoryBinding(this.stateDir,snapshot.backend,snapshot.sessionId);
       let page: ConversationTailPage;
       try { page = await conversationTailPage(this.stateDir, request, live.snapshot, resumed, request.signal); }
       catch (error) { request.signal?.throwIfAborted(); throw new FleetError('invalid_request', (error as Error).message); }
       request.signal?.throwIfAborted();
-      const check = await this.call('conversation_page', { limit: 1 }) as ConversationPageView;
+      const check = await this.historySnapshot();
       request.signal?.throwIfAborted();
-      if (check.snapshot.sessionGeneration === live.snapshot.sessionGeneration) return page;
+      if(check.snapshot.sessionGeneration!==live.snapshot.sessionGeneration)continue;
+      if(resumed && !(await verifiedHistoryBinding(this.stateDir,snapshot.backend,resumed)))continue;
+      request.signal?.throwIfAborted();
+      return page;
     }
     throw new FleetError('stale_state', 'Session generation changed during conversation baseline; explicit recovery required.');
+  }
+
+  /**
+   * Deliver a Fleet configuration notice to the running agent as a supervisor notice (`fleet_monitor`, no retained
+   * body): never recorded as owner or human input. Refused by supervisors without `fleet_notice_v1`.
+   */
+  async fleetNotice(notice: 'owner_channel', text: string): Promise<{ state: 'queued'; promptId: string }> {
+    if (!(await this.describe()).features.includes('fleet_notice_v1'))
+      throw new FleetError('capability_unavailable', 'This agent\'s supervisor cannot take Fleet notices; it learns at its next start.');
+    return await this.call('fleet_notice', { notice, text }) as { state: 'queued'; promptId: string };
+  }
+
+  /** Narrow this control to the negotiated console protocol. A failed
+   * mutation is never evidence that a different protocol should be tried. */
+  localControl(generation?: string): Partial<RoleSessionControl> {
+    if (!generation) return {
+      sendLocalText: text => this.sendText(text),
+      interrupt: () => this.interrupt(),
+      respondPermission: request => this.respondPermission(request),
+    };
+    const call = async (command: 'submit_local_prompt' | 'respond_local_permission' | 'interrupt_local',
+      commandId: string, fields: Record<string, unknown>) => {
+      try {
+        const receipt = await this.call(command, { commandId, ...fields }) as
+          Partial<Omit<PromptReceipt, 'state'>> & { accepted?: boolean; state?: string };
+        if (receipt?.commandId !== commandId || !receipt.sessionGeneration ||
+            (command === 'submit_local_prompt'
+              ? !receipt.promptId || !receipt.eventCursor || !Number.isSafeInteger(receipt.queuedBehind)
+                || !receipt.acceptedAt || !['starting', 'queued'].includes(receipt.state ?? '')
+              : receipt.accepted !== true || receipt.sessionGeneration !== generation ||
+                (command === 'interrupt_local' && !['forced', 'settled'].includes(receipt.state ?? ''))))
+          throw new FleetError('backend_failure', 'Missing or invalid console receipt.');
+        return receipt;
+      } catch (error) {
+        const failure = normalizeError(error);
+        if (/^(session_changed|stale_state):/.test(failure.message))
+          throw new FleetError('stale_state', failure.message);
+        if (failure.message.includes('idempotency_conflict'))
+          throw new FleetError('idempotency_conflict', failure.message);
+        throw failure;
+      }
+    };
+    return {
+      submitLocalPrompt: async ({ commandId, text, expectedSessionGeneration }) =>
+        await call('submit_local_prompt', commandId, { text, expectedSessionGeneration }) as PromptReceipt,
+      respondPermissionV2: async ({ commandId, permissionId, optionId, sessionGeneration }) =>
+        await call('respond_local_permission', commandId, { permissionId, optionId, sessionGeneration }) as
+          { accepted: true; commandId: string },
+      interruptV2: async commandId =>
+        await call('interrupt_local', commandId, { sessionGeneration: generation }) as
+          InterruptReceipt & { commandId: string },
+    };
   }
 
   async submitPromptV2(request: {
     commandId: string; text: string; actorBrowserSession: string; expectedSessionGeneration?: string; requireIdle?: boolean;
     expectedIdentityCid?: string;
+    feedReply?: FeedReplyOrigin;
     source: 'owner_admin_console';
-  }): Promise<PromptReceipt> {
+  }, guard?: () => void): Promise<PromptReceipt> {
     if (!request.text.trim()) throw new FleetError('invalid_request', 'text is required');
     if (Buffer.byteLength(request.text) > 32 * 1024)
       throw new FleetError('invalid_request', 'text exceeds 32 KiB');
@@ -246,6 +371,8 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
       throw new FleetError('capability_unavailable', 'Live voice requires an updated supervisor.');
     if (request.expectedIdentityCid !== undefined && !(await this.describe()).features.includes('identity_bound_prompts'))
       throw new FleetError('capability_unavailable', 'This agent\'s supervisor cannot verify its identity at admission; update it.');
+    if (request.feedReply && !(await this.describe()).features.includes('feed_reply_origin_v1'))
+      throw new FleetError('capability_unavailable', 'Feed replies require an updated supervisor.');
     let command: 'submit_voice_prompt' | 'submit_prompt_v2' = 'submit_prompt_v2';
     if (request.expectedSessionGeneration) {
       if ((await this.describe()).features.includes('generation_bound_prompts')) command = 'submit_voice_prompt';
@@ -255,11 +382,13 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
           throw new FleetError('stale_state', 'Agent session changed. Record a new voice message.');
       }
     }
+    guard?.();
     try {
       return await this.call(command, {
         commandId: request.commandId, text: request.text, actor: request.actorBrowserSession,
         source: request.source, expectedSessionGeneration: request.expectedSessionGeneration, requireIdle: request.requireIdle,
         ...(request.expectedIdentityCid === undefined ? {} : { expectedIdentityCid: request.expectedIdentityCid }),
+        ...(request.feedReply ? { feedReply: request.feedReply } : {}),
       }) as PromptReceipt;
     } catch (error) {
       const fleetError = normalizeError(error);
@@ -269,14 +398,15 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
       if (fleetError.message.includes('identity_mismatch:')) throw new FleetError('forbidden', 'identity_mismatch: the agent session is bound to a different identity');
       if (fleetError.message.includes('idempotency_conflict'))
         throw new FleetError('idempotency_conflict',
-          'this command id was already used with a different prompt body');
+          'this command id was already used for a different prompt');
       throw fleetError;
     }
   }
 
-  async interruptPromptV2(request: { commandId: string; expectedSessionGeneration: string; promptId: string }): Promise<InterruptReceipt> {
+  async interruptPromptV2(request: { commandId: string; expectedSessionGeneration: string; promptId: string }, guard?:()=>void): Promise<InterruptReceipt> {
     if (!(await this.describe()).features.includes('targeted_voice_interrupt'))
       throw new FleetError('capability_unavailable', 'Live voice requires an updated supervisor.');
+    guard?.();
     try { return await this.call('interrupt_voice_v2', request) as InterruptReceipt; }
     catch (error) {
       const failure = normalizeError(error);
@@ -297,7 +427,7 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
   }
 
   async respondPermissionV2(request: {
-    commandId: string; permissionId: string; optionId: string; sessionGeneration: string;
+    commandId: string; permissionId: string; optionId: string; sessionGeneration: string; feedback?: string;
   }): Promise<{ accepted: true; commandId: string }> {
     try {
       return await this.call('respond_permission_v2', request) as {
@@ -410,10 +540,11 @@ export class RoleSessionControlAdapter implements RoleSessionControl {
   private async call(
     command: Parameters<typeof controlRequest>[1]['command'],
     fields: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<unknown> {
     try {
       const response = await this.request(
-        this.stateDir, { command, ...fields } as Parameters<typeof controlRequest>[1], 5_000);
+        this.stateDir, { command, ...fields } as Parameters<typeof controlRequest>[1], 5_000,...(signal?[signal]:[]));
       if (!response.ok)
         throw new FleetError(
           response.kind === 'offline' ? 'offline'

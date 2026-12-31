@@ -3,15 +3,16 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { Exec } from '../exec.js';
 import { realExec } from '../exec.js';
-import { logsRoot } from '../paths.js';
+import { agentDir, logsRoot } from '../paths.js';
 import type { SupervisorBackend } from '../supervisor/types.js';
 import { ROLE_NAME_RE } from '../config.js';
 import { FleetError } from './errors.js';
 import type { LogPage, LogRecord } from './types.js';
 
 const STANDARD_REDACTIONS: RegExp[] = [
+  /("(?:authorization|(?:[\w-]*[_-])?(?:api[_-]?key|token|secret|password)|botToken|accessToken|refreshToken|capability)"\s*:\s*")(?:[^"\\]|\\.)*(?="|$)/gi,
   /\b(authorization\s*:\s*(?:bearer|basic)\s+)[^\s]+/gi,
-  /\b((?:api[_-]?key|token|secret|password)\s*[=:]\s*)[^\s,;]+/gi,
+  /\b((?:(?:[\w-]*[_-])?(?:api[_-]?key|token|secret|password)|botToken|accessToken|refreshToken|capability)\s*[=:]\s*)[^\s,;]+/gi,
   /-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----/g,
   /\bours_[A-Za-z0-9_-]{16,}\b/g,
 ];
@@ -22,7 +23,7 @@ export function redactLogLine(input: string, patterns: RegExp[] = []): {
   let text = input.replace(/[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '').slice(0, 16 * 1024);
   const before = text;
   for (const pattern of [...STANDARD_REDACTIONS, ...patterns.slice(0, 20)])
-    text = text.replace(pattern, (_match, prefix?: string) => `${prefix ?? ''}[REDACTED]`);
+    text = text.replace(pattern, (_match, prefix?: unknown) => `${typeof prefix === 'string' ? prefix : ''}[REDACTED]`);
   return { text, redactionApplied: text !== before };
 }
 
@@ -72,6 +73,16 @@ export function compactMonitorStreamHiccups(records: LogRecord[]): LogRecord[] {
   return result;
 }
 
+export function roleLogArgs(backend: SupervisorBackend, roleId: string, follow: boolean, temporary = false) {
+  if (!ROLE_NAME_RE.test(roleId)) throw new FleetError('invalid_request', 'invalid role id');
+  // Both the Fleet parent and the detached temporary runner write this file.
+  // Backend logsArgs addresses a permanent role (or its tmux pane).
+  if (temporary) return {
+    cmd: 'tail', args: [...(follow ? ['-f'] : ['-n', '200']), join(agentDir(roleId, true), 'supervisor.log')],
+  };
+  return backend.logsArgs(roleId, follow);
+}
+
 export class StructuredLogService {
   private readonly cursorKey = randomBytes(32);
   constructor(
@@ -79,14 +90,14 @@ export class StructuredLogService {
     private readonly exec: Exec = realExec,
   ) {}
 
-  source(roleId: string): RoleLogSource {
+  source(roleId: string, temporary = false): RoleLogSource {
     if (!ROLE_NAME_RE.test(roleId)) throw new FleetError('invalid_request', 'invalid role id');
-    return { tail: (limit, cursor) => this.tail(roleId, limit, cursor) };
+    return { tail: (limit, cursor) => this.tail(roleId, temporary, limit, cursor) };
   }
 
-  private async tail(roleId: string, requested: number, cursor?: string): Promise<LogPage> {
+  private async tail(roleId: string, temporary: boolean, requested: number, cursor?: string): Promise<LogPage> {
     const limit = Math.min(Math.max(requested, 1), 1_000);
-    const source = this.backend.logsArgs(roleId, false);
+    const source = roleLogArgs(this.backend, roleId, false, temporary);
     const args = { cmd: source.cmd, args: [...source.args] };
     const count = args.args.indexOf('-n');
     if (count >= 0) args.args[count + 1] = String(limit);

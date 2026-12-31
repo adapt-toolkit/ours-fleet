@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { fleetHostBackend } from '../../src/supervisor/fleet.js';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,26 +46,150 @@ describe('safe web role removal', () => {
     expect(existsSync(join(state, '.temp-stop-request.json'))).toBe(false);
     expect(existsSync(join(root, '.ours-fleet', 'recovery'))).toBe(false);
   });
-  it('preserves direct CLI removal policy without web preview, archive, or coordinator gates', async () => {
+  it.each(['cli','sdk'] as const)('reports coordinator dependents and preserves recovery evidence through %s', async surface => {
     const { root, calls, service } = fixture(
       '  Coordinator: {}\n  Worker: { coordinator: Coordinator }\n');
     mkdirSync(agentDir('Coordinator'), { recursive: true });
     writeFileSync(join(agentDir('Coordinator'), 'WORKLOG.md'), 'direct evidence');
-    await service.removeDirect({ actor: { kind: 'local_control', surface: 'cli' },
-      role: 'Coordinator' });
+    const input={actor:{kind:'local_control' as const,surface},role:'Coordinator'};
+    expect(await service.removeDirect(input)).toMatchObject({dependents:['Worker']});
     expect(calls).toEqual(['Coordinator']);
     expect(existsSync(agentDir('Coordinator'))).toBe(false);
     expect(existsSync(join(root, 'fleet.yaml'))).toBe(true);
-    expect(existsSync(join(root, '.ours-fleet', 'recovery', 'removed'))).toBe(false);
+    const archive=join(stateRoot(),'recovery','removed');
+    expect(readdirSync(archive)).toHaveLength(1);
+    expect(readFileSync(join(archive,readdirSync(archive)[0],'state','WORKLOG.md'),'utf8')).toBe('direct evidence');
   });
-  it('requires exact-case typed confirmation and preserves hand-written configuration with recovery', async () => {
+  it('never sends a second remove of a hidden session to temporary-role deletion', async()=>{
+    const {calls,service}=fixture('  Stable: {}\n');
+    const {hideSession,roleSessionKey}=await import('../../src/session-hidden.js');
+    const {DURABLE_SESSION_FILE}=await import('../../src/temp-lifecycle.js');
+    const dir=agentDir('Saved',true);
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,DURABLE_SESSION_FILE),'{}');
+    hideSession({key:roleSessionKey('Saved'),origin:'ours',roleId:'Saved',name:'Saved',harness:'codex'});
+    await expect(service.removeDirect({actor:{kind:'local_control',surface:'cli'},role:'Saved'}))
+      .rejects.toMatchObject({code:'stale_state'});
+    expect(existsSync(join(dir,DURABLE_SESSION_FILE))).toBe(true);
+    expect(calls).toEqual([]);
+  });
+  it('routes agent.delete of a saved session through the reversible operation and its command id', async()=>{
+    const {root}=fixture('  Stable: {}\n');
+    const {agentAction}=await import('../../src/web/owner-agents.js');
+    const {activateChat}=await import('../../src/assistant-chat/binding.js');
+    const {workScope}=await import('../../src/application/owner-operations.js');
+    const {SessionRemovalService}=await import('../../src/application/session-removal.js');
+    const {isRoleHidden}=await import('../../src/session-hidden.js');
+    const dir=agentDir('Assistant'),cid=agentId('Assistant') + '@'+'a'.repeat(64);
+    mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
+    writeFileSync(join(dir,'.ours-bridge','descriptor.json'),JSON.stringify({role:'Assistant',cid,generation:1,capability:'local'}));
+    const {scope}=activateChat({role:'Assistant',dir,cid,generation:1,task:false,capability:'local',promptIds:()=>[]});
+    const ids:string[]=[];
+    const sessionRemoval=new SessionRemovalService({
+      rows:async()=>[{role:{id:'Saved',durableSession:true},status:{supervisor:{liveness:ids.length?'stopped':'running'}}}] as never,
+      finish:async(_,id,guard)=>{guard?.(); ids.push(id);return {state:'succeeded'}},
+    });
+    let changes=0;
+    const saved=agentDir('Saved',true);
+    mkdirSync(saved,{recursive:true});
+    const {markDurableSession}=await import('../../src/temp-lifecycle.js');
+    markDurableSession(saved);
+    const removal=new RoleRemovalService({configPath:join(root,'fleet.yaml'),sessions:sessionRemoval,
+      ops:{backend:{uninstall(){throw Error('wrong operation')}} as any,binPath:'/bin/true',log(){}}});
+    const run=(key='remove-saved')=>agentAction({sessionRemoval,removal} as any,
+      {...workScope('Assistant',false,cid,true),cid,generation:1,actor:{role:'Assistant',task:false,temporary:false,workspaceOwner:true},input:{
+        action:'agent.delete',target:'Saved',params:{},requestId:key}},
+      key,()=>{changes++});
+    expect(await run()).toMatchObject({state:'succeeded',roleId:'Saved',restorable:true});
+    expect(ids).toEqual(['remove-saved']);
+    expect(changes).toBe(1);
+    expect(isRoleHidden('Saved')).toBe(true);
+    await expect(run('second-id')).rejects.toMatchObject({code:'stale_state'});
+    expect(existsSync(saved)).toBe(true);
+    expect(ids).toEqual(['remove-saved']);
+    await sessionRemoval.restore((await import('../../src/session-hidden.js')).roleSessionKey('Saved'));
+    expect(isRoleHidden('Saved')).toBe(false);
+  });
+  it('refuses ambiguous targets and a missing reversible service without stopping anything', async () => {
+    const {service,calls}=fixture('  Stable: {}\n');
+    const {markDurableSession}=await import('../../src/temp-lifecycle.js');
+    for (const role of ['Stable','Saved']) {
+      const dir=agentDir(role,true);
+      mkdirSync(dir,{recursive:true});
+      markDurableSession(dir);
+      await expect(service.removeWeb({role,confirmation:role,confirmed:true}))
+        .rejects.toMatchObject({code:role==='Stable'?'conflict':'capability_unavailable'});
+      expect(existsSync(dir)).toBe(true);
+    }
+    expect(calls).toEqual([]);
+  });
+  it('does not stop or uninstall when the recovery copy cannot be written',async()=>{
+    const {service,calls}=fixture('  Stable: {}\n');
+    mkdirSync(agentDir('Stable'),{recursive:true});
+    writeFileSync(join(stateRoot(),'recovery'),'blocked');
+    await expect(service.removeDirect({actor:{kind:'local_control',surface:'cli'},role:'Stable'})).rejects.toThrow();
+    expect(calls).toEqual([]);
+    expect(existsSync(agentDir('Stable'))).toBe(true);
+  });
+  it('does not use a saved-session retry id to delete a permanent replacement', async () => {
+    const {service,calls}=fixture('  Stable: {}\n');
+    await expect(service.removeDirect({
+      actor:{kind:'local_control',surface:'cli'},role:'Stable',actionId:'saved-retry',
+    })).rejects.toMatchObject({code:'stale_state'});
+    expect(calls).toEqual([]);
+  });
+
+  it('observes an unconfirmed Finish on retry and never submits it twice', async () => {
+    const {root,calls}=fixture('  Stable: {}\n');
+    const {markDurableSession}=await import('../../src/temp-lifecycle.js');
+    const {SessionRemovalService}=await import('../../src/application/session-removal.js');
+    const {isRoleHidden}=await import('../../src/session-hidden.js');
+    const dir=agentDir('Saved',true);
+    mkdirSync(dir,{recursive:true});
+    markDurableSession(dir);
+    const sessions=new SessionRemovalService({
+      rows:async()=>[{role:{id:'Saved',durableSession:true},status:{supervisor:{liveness:'running'}}}] as never,
+      finish:async(_,id)=>{calls.push('finish '+id);return {state:'uncertain'}},
+      observeFinish:async(_,id)=>{calls.push('observe '+id);return {state:'uncertain'}},
+    });
+    const service=new RoleRemovalService({configPath:join(root,'fleet.yaml'),sessions,
+      ops:{backend:{uninstall(){throw Error('wrong operation')}} as any,binPath:'/bin/true',log(){}}});
+    for (let i=0;i<2;++i){
+      await expect(service.removeDirect({actor:{kind:'local_control',surface:'sdk'},role:'Saved',actionId:'removal-retry'}))
+        .rejects.toMatchObject({details:{finish:'uncertain'}});
+      expect(isRoleHidden('Saved')).toBe(false);
+      expect(existsSync(dir)).toBe(true);
+    }
+    expect(calls).toEqual(['finish removal-retry','observe removal-retry']);
+  });
+  it('archives ordinary files while a control socket is listening',async()=>{
+    const {service,calls}=fixture('  Worker: {}\n');
+    const {createServer}=await import('node:net');
+    const {once}=await import('node:events');
+    const dir=agentDir('Worker');
+    mkdirSync(join(dir,'.ours-bridge'),{recursive:true});
+    const socket=join(dir,'.ours-bridge','g5.sock');
+    const server=createServer();
+    try {
+      server.listen(socket);
+      await once(server,'listening');
+      writeFileSync(join(dir,'WORKLOG.md'),'evidence');
+      const result=await service.removeDirect({actor:{kind:'local_control',surface:'cli'},role:'Worker'});
+      expect(calls).toEqual(['Worker']);
+      if(!('recoveryPath' in result))throw Error('missing copy');
+      const state=join(result.recoveryPath,'state');
+      expect(readFileSync(join(state,'WORKLOG.md'),'utf8')).toBe('evidence');
+      expect(existsSync(join(state,'.ours-bridge','g5.sock'))).toBe(false);
+    } finally {server.close();}
+  });
+  it('rejects a conflicting legacy role name and preserves hand-written configuration with recovery', async () => {
     const { root, calls, service } = fixture('  Worker: { harness: codex }\n');
     mkdirSync(agentDir('Worker'), { recursive: true });
     writeFileSync(join(agentDir('Worker'), 'WORKLOG.md'), 'recover me');
     writeFileSync(join(agentDir('Worker'), '.self-reminders.json'), '{"private":"reminder"}', { mode: 0o600 });
     expect(() => service.previewWeb('worker')).toThrow(/case-sensitive.*Worker/);
     await expect(service.removeWeb({ role: 'Worker', confirmation: 'worker' })).rejects.toMatchObject({ code: 'invalid_request' });
-    const result = await service.removeWeb({ role: 'Worker', confirmation: 'Worker' });
+    const result = await service.removeWeb({ role: 'Worker' });
     expect(calls).toEqual(['Worker']);
     expect(result.recoveryPath).toContain('-Worker');
     expect(existsSync(join(result.recoveryPath, 'state', 'WORKLOG.md'))).toBe(true);
@@ -80,7 +205,7 @@ describe('safe web role removal', () => {
     const source = join(root, 'fleet', 'agents', 'Worker.yaml');
     recordGeneratedAgentSource(state, join(root, 'fleet.yaml'), source);
 
-    const result = await service.removeWeb({ role: 'Worker', confirmation: 'Worker' });
+    const result = await service.removeWeb({ role: 'Worker', confirmation: 'Worker',confirmed:false });
 
     expect(existsSync(source)).toBe(false);
     expect(existsSync(join(result.recoveryPath, 'state', GENERATED_AGENT_SOURCE_MARKER))).toBe(true);
@@ -102,13 +227,13 @@ describe('safe web role removal', () => {
     expect(existsSync(join(result.recoveryPath, 'orphan-state', '.self-reminders.json'))).toBe(false);
   });
 
-  it('protects the current control role and requires coordinator impact acknowledgement', async () => {
+  it('protects the current control role and reports affected agents', async () => {
     const { root, service } = fixture('  Coordinator: {}\n  Worker: { coordinator: Coordinator }\n');
     const self = new RoleRemovalService({ configPath: join(root, 'fleet.yaml'), ops: (service as any).options.ops, currentControlRole: 'Coordinator' });
     await expect(self.removeWeb({ role: 'Coordinator', confirmation: 'Coordinator', coordinatorAcknowledged: true }))
       .rejects.toMatchObject({ code: 'forbidden' });
-    await expect(service.removeWeb({ role: 'Coordinator', confirmation: 'Coordinator' }))
-      .rejects.toMatchObject({ code: 'prerequisite_unavailable' });
+    await expect(service.removeWeb({ role: 'Coordinator' }))
+      .resolves.toMatchObject({dependents:['Worker']});
   });
 
   it('stops and archives a state-backed temporary role through the exact temp lifecycle', async () => {

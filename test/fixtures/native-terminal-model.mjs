@@ -17,7 +17,7 @@ function locateTool(tools, suffix) {
 
 /**
  * fleet: optional script for the Fleet native tools. A prompt containing `fleet.trigger` makes the model call, one per
- * turn step, fleet_coordinator, then fleet_status_publish, then the Ours send_message to the coordinator CID it was told.
+ * turn step, fleet_assistant, then fleet_status_publish, then the Ours send_message to the coordinator CID it was told.
  */
 export function nativeTerminalModel({ replyTo, fleet } = {}) {
   const fleetSteps = [];
@@ -55,12 +55,12 @@ export function nativeTerminalModel({ replyTo, fleet } = {}) {
       || (fleetSteps.length === 3 && fleet.wakesBeforeReply !== undefined && wakes > fleet.wakesBeforeReply));
     if (fleetSteps.length === 3 && fleet && fleet.wakesBeforeReply === undefined) fleet.wakesBeforeReply = wakes;
     if (fleetTurn) {
-      const step = ['fleet_coordinator', 'fleet_status_publish', 'send_message', 'get_messages'][fleetSteps.length];
+      const step = ['fleet_assistant', 'fleet_status_publish', 'send_message', 'get_messages'][fleetSteps.length];
       const located = (step === 'send_message' || step === 'get_messages'
         ? locateTool((body.tools ?? []).filter(tool => !String(tool?.name).includes('fleet')), step) : locateTool(body.tools, step))
         // Claude Code defers MCP tool schemas (tool search), so the request may not list them; its canonical names still call.
         ?? (req.url.startsWith('/v1/messages') ? { name: `mcp__${step.startsWith('fleet_') ? 'ours-fleet' : 'ours'}__${step}`, deferred: true } : undefined);
-      const input = step === 'fleet_coordinator' || step === 'get_messages' ? {} : step === 'fleet_status_publish'
+      const input = step === 'fleet_assistant' || step === 'get_messages' ? {} : step === 'fleet_status_publish'
         ? { kind: 'update', title: fleet.title, body: 'Published by the native terminal itself.', request_key: 'native-fixture-1' }
         : { contact: fleet.coordinatorCid, text: fleet.message };
       fleetSteps.push({ step, located });

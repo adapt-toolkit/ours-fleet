@@ -1,6 +1,7 @@
+import { bindRunDirectory, claimRunDirectory } from './run-directory.js';
 import { preparePermanentAssignment, releaseManagedAgent } from '../agent-ours/service.js';
 import {
-  closeSync, existsSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync,
+  closeSync, existsSync, openSync, readFileSync, readdirSync, statSync, writeFileSync,
 } from 'node:fs';
 import { spawn as spawnChild } from 'node:child_process';
 import { join } from 'node:path';
@@ -24,6 +25,7 @@ import {
 import { getAdapter } from '../harness/registry.js';
 import { redactLogLine } from '../application/log-service.js';
 import { controlRequest, controlSocketPath } from '../session/control.js';
+import { assertFleetAdmission } from '../external-worker-fence.js';
 
 
 /** How often the deadline loop polls for a completed report or a dead child. */
@@ -177,13 +179,11 @@ export async function executeWatchdogRun(
   const runId = formatRunId(start);
   const startedAt = start.toISOString();
   const roleName = wd.identity;
-  const runDir = agentDir(roleName, true);
   // Read once, before the manifest is written: the same snapshot both seeds the
   // digest the agent sees and is the base the post-run reconcile folds into.
   const ledger = readLedger(wd.name);
 
-  // A crashed previous run can leave the temp dir behind; start clean.
-  if (existsSync(runDir)) rmSync(runDir, { recursive: true, force: true });
+  const claim = await claimRunDirectory(wd.name, roleName);
 
   let report: WatchdogReport;
   try {
@@ -198,6 +198,7 @@ export async function executeWatchdogRun(
     const runWd = { ...wd, watch };
     const role = buildWatchdogRole(runWd, cfg);
 
+    claim.verify();
     const dir = applyRole(role, { temp: true, identityGuarantee: guarantee.state });
     const reportPath = join(dir, 'report.json');
     const manifestPath = join(dir, 'watch.json');
@@ -220,6 +221,7 @@ export async function executeWatchdogRun(
       })),
       digest: computeDigest(ledger, wd.alertCooldownMs, now()),
     };
+    claim.authorizeInspection(manifest.roles);
     writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
     // Snapshot the fleet start-stagger so the detached run (no config path
     // threaded through `_run-watchdog`) honors the same host-wide launch gate
@@ -264,7 +266,7 @@ export async function executeWatchdogRun(
     if (existsSync(join(dir, '.isolation-degraded')))
       (report as WatchdogReport & { isolation?: string }).isolation = 'degraded';
   } finally {
-    rmSync(runDir, { recursive: true, force: true });
+    claim.cleanup();
   }
 
   const storedPath = writeReport(wd.name, report);
@@ -320,17 +322,16 @@ export async function executeNotifierRun(
   }
 
   const roleName = wd.identity;
-  const runDir = agentDir(roleName, true);
-
+  let claim: Awaited<ReturnType<typeof claimRunDirectory>> | undefined;
   try {
-    // A crashed previous run can leave the temp dir behind; start clean.
-    if (existsSync(runDir)) rmSync(runDir, { recursive: true, force: true });
+    claim = await claimRunDirectory(wd.name, roleName);
 
     const guarantee = { state: 'unverified' as const }; // The child supervisor provisions before its harness starts.
 
     const cfg = deps.cfg ?? loadConfig();
     const role = buildWatchdogRole(wd, cfg);
 
+    claim.verify();
     const dir = applyRole(role, { temp: true, identityGuarantee: guarantee.state });
     const sentinelPath = join(dir, 'sent.json');
 
@@ -358,14 +359,18 @@ export async function executeNotifierRun(
   } finally {
     // Same "never escape" rule as the lock acquire above: cleanup and release are each
     // guarded individually so neither can turn a handled failure into an unhandled one.
-    try { rmSync(runDir, { recursive: true, force: true }); } catch (e) { fail(e); }
+    try { claim?.cleanup(); } catch (e) { fail(e); }
     try { releaseRunLock(wd.name); } catch (e) { fail(e); }
   }
 }
 
 /** What `_run-watchdog` calls: one supervised session, no cleanup — the parent harvests. */
 export async function runWatchdogAgent(name: string): Promise<void> {
+  assertFleetAdmission(`watchdog Agent ${name}`);
+  bindRunDirectory(name);
   const role=loadTempRole(name);
+  if (role.sourceFile !== '(watchdog)' || role.name !== name || role.identity !== name)
+    throw Error('Watchdog snapshot does not match the run');
   await preparePermanentAssignment(role);
   let stopping=false;const stop=()=>{stopping=true;};
   process.on('SIGTERM',stop);process.on('SIGINT',stop);

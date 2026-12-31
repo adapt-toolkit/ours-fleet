@@ -21,8 +21,19 @@ export interface PendingPrompt {
   command?: boolean;
   /** Set when a release takes this prompt; every member of that turn shares it. */
   released?: Promise<TurnResult>;
-  /** Last-moment validity check for an internal prompt; see `refuseAtRelease`. */
+  /** Last-moment validity check for an isolated prompt; see `refuseAtRelease`. */
   releaseGuard?: () => boolean;
+  verifyInput?: () => void;
+  /** Admission order, so a message given back by a running turn regains its exact place. */
+  order: number;
+  /** A person's message: it joins a running turn at the next tool boundary (see HumanDelivery). */
+  afterTool?: boolean;
+  /** Whose conversation the answer belongs to; see `audienceOf`. */
+  audience?: string;
+  /** Set while a running turn holds this prompt; resolves without a result if it was given back. */
+  joining?: Promise<TurnResult | undefined>;
+  /** Reports the result of a joined turn without waiting for this prompt's own queue step. */
+  finish?: (result: TurnResult) => void;
 }
 
 /**
@@ -44,13 +55,13 @@ const INVENTORY_TEXT_CHARS = 200;
  *    adapter as the entire prompt, so it is its own turn and a boundary
  *    between the messages before and after it. The session decides this at
  *    admission; text that merely starts with a slash is an ordinary message.
- *  - `internal`: startup, scheduled-loop, self-reminder and stall-watchdog prompts. They own
+ *  - `internal`: startup, self-reminder and stall-watchdog prompts. They own
  *    their turn's lifecycle (and, for a loop, the redaction of its whole
  *    transcript), run alone, and never split the messages around them.
  */
 export type PromptClass = 'message' | 'command' | 'internal';
 
-const INTERNAL = new Set<string>(['startup', 'scheduled-loop', 'stall-watchdog', 'self-reminder']);
+const INTERNAL = new Set<string>(['startup', 'stall-watchdog', 'self-reminder']);
 
 export function promptClass(prompt: Pick<PendingPrompt, 'origin' | 'command'>): PromptClass {
   if (INTERNAL.has(prompt.origin?.kind ?? 'local-console')) return 'internal';
@@ -62,19 +73,57 @@ export function commandName(text: string): string | undefined {
   return /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.exec(text.trim())?.[1];
 }
 
+export function feedReplyFields(origin?: PromptOrigin) {
+  return origin?.kind === 'owner-admin-console' && origin.feedReply ? { feedReply: origin.feedReply } : {};
+}
+
 /**
- * Detach, in admission order, every pending prompt that is delivered with
- * `head`. Synchronous on purpose: this is the snapshot boundary, and a prompt
- * admitted after it returns belongs to the next release.
+ * Where a prompt's answer goes. One turn has one output, which no harness
+ * divides by question, so a turn only takes in messages that may share it.
+ * Undefined: a wake or startup turn, whose output is owed to nobody.
+ */
+export function audienceOf(origin: PromptOrigin | undefined, sender?: string): string | undefined {
+  switch (origin?.kind) {
+    // The whole output is sent to this one external recipient.
+    case 'owner': return `messenger:${sender ?? origin.requestId}`;
+    // Answered through a tool; the output itself stays private.
+    case 'owner-admin-console': return origin.personalApp ? 'personal' : 'app';
+    // The output is withheld from the conversation.
+    case 'self-reminder': return 'reminder';
+    case 'startup': case 'stall-watchdog': case 'fleet-monitor': return undefined;
+    default: return 'app';
+  }
+}
+
+export function canShare(a: string, b: string): boolean {
+  if (a === b) return true;
+  if (a.startsWith('messenger:') || b.startsWith('messenger:')) return false;
+  return !((a === 'reminder' && b === 'app') || (a === 'app' && b === 'reminder'));
+}
+
+/**
+ * Detach the turn's messages in admission order. A Feed reply owns its
+ * turn so its outputs cannot overlap with a direct chat admission.
+ * A prompt admitted after this synchronous release belongs to the next turn.
  */
 export function takeBatch(pending: PendingPrompt[], head: PendingPrompt): PendingPrompt[] {
   const members: PendingPrompt[] = [];
-  if (promptClass(head) !== 'message') members.push(head);
+  // A person's message that could not join a turn for the sake of its output
+  // must not end up sharing one here; the wakes around it are not held back.
+  const isolated = (prompt: PendingPrompt) => members.some(member => (prompt.afterTool || member.afterTool)
+    && prompt.audience && member.audience && !canShare(prompt.audience, member.audience));
+  if (promptClass(head) !== 'message' || feedReplyFields(head.origin).feedReply) members.push(head);
   else {
     for (const prompt of pending) {
       const kind = promptClass(prompt);
-      if (kind === 'command') break;
-      if (kind === 'message') members.push(prompt);
+      if (kind === 'command' || (kind === 'message' && prompt.releaseGuard) ||
+          feedReplyFields(prompt.origin).feedReply) break;
+      // Leave a revoked owner request for its own refusal, without losing
+      // any unrelated inputs that would have shared its turn.
+      if (prompt !== head && prompt.verifyInput) {
+        try { prompt.verifyInput(); } catch { break; }
+      }
+      if (kind === 'message' && !isolated(prompt)) members.push(prompt);
     }
     if (!members.includes(head)) members.unshift(head);
   }
@@ -86,7 +135,7 @@ export function takeBatch(pending: PendingPrompt[], head: PendingPrompt): Pendin
 }
 
 /**
- * The release-time fence for a guarded internal prompt. A prompt can wait in
+ * The release-time fence for a guarded prompt. A prompt can wait in
  * the queue long after it was admitted; whatever it was about may have been
  * cancelled, revised or expired meanwhile, or the role may be stopping. The
  * guard answers at the one moment that matters — the prompt is about to reach
@@ -100,12 +149,20 @@ export function takeBatch(pending: PendingPrompt[], head: PendingPrompt): Pendin
 export function refuseAtRelease(
   pending: PendingPrompt[], entry: PendingPrompt, online: boolean,
 ): TurnResult | undefined {
-  if (!entry.releaseGuard || !online) return undefined;
-  // Only an internal prompt is guaranteed to be its own release; any other
-  // class could be carried by another prompt's batch past this fence, so a
-  // guarded prompt of that kind is refused rather than sent unchecked.
+  if (!online) return undefined;
+  if (entry.verifyInput) {
+    try { entry.verifyInput(); } catch {
+      const index = pending.indexOf(entry);
+      if (index >= 0) pending.splice(index, 1);
+      return { accepted: false, outcome: 'cancelled', succeeded: false, detail: RELEASE_GUARD_REFUSED };
+    }
+  }
+  if (!entry.releaseGuard) return undefined;
+  // Guarded turns must have their own release. Never run a guard on
+  // behalf of an ordinary batched message.
   let allowed = false;
-  if (promptClass(entry) === 'internal')
+  const kind = promptClass(entry);
+  if (kind === 'internal' || (kind === 'command' && entry.origin?.kind === 'owner'))
     try { allowed = entry.releaseGuard() === true; } catch { allowed = false; }
   if (allowed) return undefined;
   const at = pending.indexOf(entry);
@@ -170,4 +227,12 @@ export function pendingInventory(pending: readonly PendingPrompt[]): {
       };
     }),
   };
+}
+
+// Routing metadata only. Never prepend text to Owner bytes or grant authority
+// by inspecting the contents of a prompt.
+export function personalRoute(origin:PromptOrigin|undefined){
+ return origin?.kind==='owner-admin-console'&&/^assistant:ap1_[0-9a-f]{32}$/.test(origin.commandId)
+  ? ' · Personal chat. For text use fleet_agent_reply_text when available. Otherwise, or with attachments, use fleet_assistant_publish. Final output is private.'
+  : '';
 }

@@ -1,0 +1,10 @@
+{
+  "description": "Default skills of the Assistant agent written in this repository (ours-fleet) and shipped with the Fleet package.",
+  "repository": "https://github.com/adapt-toolkit/ours-fleet",
+  "commit": "ours-fleet package",
+  "pathPrefix": "presets/fleet-skills",
+  "license": "The ours-fleet license (LICENSE in this directory)",
+  "files": {
+    "ours-onboarding-tour/SKILL.md": "930c982c2972bcac2e33dcf34878eb4f8181d6cbf8a3af4a2566095852444a38"
+  }
+}

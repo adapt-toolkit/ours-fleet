@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically } from './atomic-file.js';
 import type { ResolvedRole } from './config.js';
@@ -42,6 +42,8 @@ export type RecoveryAction =
 
 const fingerprint = (chain: string[]): string =>
   createHash('sha256').update(JSON.stringify(chain)).digest('hex');
+const invalidRecovery = (part: string) => new Error('Invalid model recovery ' + part +
+  '. Stop the agent, review the configured model chain, move .model-recovery.json aside in the agent state directory, then restart to use the first model.');
 const pathOf = (dir: string) => join(dir, '.model-recovery.json');
 
 export function classifyFailureText(
@@ -79,16 +81,28 @@ export function reconcileModelRecovery(
   now = new Date().toISOString(),
 ): ModelRecoveryLedger | undefined {
   const chain = role.model_chain;
-  if (!chain) return undefined;
-  const fp = fingerprint(chain);
-  let existing: ModelRecoveryLedger | undefined;
-  try { existing = JSON.parse(readFileSync(pathOf(dir), 'utf8')) as ModelRecoveryLedger; }
-  catch { existing = undefined; }
-  if (existing?.schemaVersion === 1 && existing.chainFingerprint === fp
-      && chain[existing.index] === existing.effectiveModel) return existing;
+  // Removing the chain returns to the configured model. A later re-add
+  // must not inherit a stale fallback or hold.
+  if (!chain) {
+    for (const path of [pathOf(dir), join(dir, '.model-status')])
+      if (existsSync(path)) rmSync(path, { force: true });
+    return;
+  }
+  const existing = readRecovery(dir);
+  if (existing?.chainFingerprint === fingerprint(chain)) {
+    if (existing.declaredModel !== chain[0] || chain[existing.index] !== existing.effectiveModel)
+      throw invalidRecovery('selection');
+    return existing;
+  }
+  return resetModelRecovery(dir, role, now);
+}
+
+export function resetModelRecovery(dir: string, role: ResolvedRole, now = new Date().toISOString()): ModelRecoveryLedger | undefined {
+  const chain = role.model_chain;
+  if (!chain) return reconcileModelRecovery(dir, role, now);
   const ledger: ModelRecoveryLedger = {
     schemaVersion: 1,
-    chainFingerprint: fp,
+    chainFingerprint: fingerprint(chain),
     declaredModel: chain[0],
     effectiveModel: chain[0],
     index: 0,
@@ -97,6 +111,7 @@ export function reconcileModelRecovery(
     reconciledAt: now,
   };
   writeModelRecovery(dir, ledger);
+  rmSync(join(dir, '.model-status'), { force: true });
   return ledger;
 }
 
@@ -108,10 +123,10 @@ export function recordModelFailure(
 ): RecoveryAction {
   const ledger = reconcileModelRecovery(dir, role, evidence.observedAt);
   if (!ledger) throw new Error('model recovery requires model_chain');
-  if (ledger.heldDown || evidence.class !== 'model-entitlement-or-quota'
-      || evidence.confidence !== 'high'
-      || (evidence.model !== undefined && evidence.model !== ledger.effectiveModel))
+  if (ledger.heldDown || (evidence.model !== undefined && evidence.model !== ledger.effectiveModel))
     return { kind: 'none', ledger };
+  if (evidence.class !== 'model-entitlement-or-quota' || evidence.confidence !== 'high')
+    return { kind: 'none', ledger: clearEvidence(dir, ledger) };
   const next = {
     ...ledger,
     evidenceCount: ledger.evidenceCount + 1,
@@ -145,15 +160,41 @@ export function effectiveModelForRole(dir: string, role: ResolvedRole): string |
 }
 
 export function modelRecoveryHeld(dir: string): boolean {
-  if (!existsSync(pathOf(dir))) return false;
-  try { return (JSON.parse(readFileSync(pathOf(dir), 'utf8')) as ModelRecoveryLedger).heldDown === true; }
-  catch { return true; } // fail closed on corrupt authorization state
+  try { return readRecovery(dir)?.heldDown === true; }
+  catch { return true; }
 }
 
-export function resetModelRecovery(dir: string, role: ResolvedRole): ModelRecoveryLedger | undefined {
-  const path = pathOf(dir);
-  if (existsSync(path)) replaceFileAtomically(path, '');
-  return reconcileModelRecovery(dir, role);
+function readRecovery(dir: string): ModelRecoveryLedger | undefined {
+  let raw: string;
+  try { raw = readFileSync(pathOf(dir), 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  const invalid = invalidRecovery('ledger');
+  let value: ModelRecoveryLedger;
+  try { value = JSON.parse(raw); } catch { throw invalid; }
+  if (value?.schemaVersion !== 1 || typeof value.heldDown !== 'boolean'
+      || typeof value.chainFingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(value.chainFingerprint)
+      || typeof value.declaredModel !== 'string' || typeof value.effectiveModel !== 'string'
+      || !Number.isSafeInteger(value.index) || value.index < 0
+      || !Number.isSafeInteger(value.evidenceCount) || value.evidenceCount < 0) throw invalid;
+  return value;
+}
+
+// A completed turn breaks the streak but must never reverse a transition.
+export function recordModelSuccess(dir: string, role: ResolvedRole): void {
+  if (!role.model_chain) return;
+  const ledger = readRecovery(dir);
+  if (ledger && !ledger.heldDown && ledger.chainFingerprint === fingerprint(role.model_chain)
+      && ledger.effectiveModel === role.model) clearEvidence(dir, ledger);
+}
+
+function clearEvidence(dir: string, ledger: ModelRecoveryLedger): ModelRecoveryLedger {
+  if (!ledger.evidenceCount) return ledger;
+  const updated = { ...ledger, evidenceCount: 0 };
+  writeModelRecovery(dir, updated);
+  return updated;
 }
 
 const writeModelRecovery = (dir: string, ledger: ModelRecoveryLedger) =>
@@ -161,6 +202,7 @@ const writeModelRecovery = (dir: string, ledger: ModelRecoveryLedger) =>
 const writeStatus = (dir: string, ledger: ModelRecoveryLedger) =>
   replaceFileAtomically(join(dir, '.model-status'), `${JSON.stringify({
     schemaVersion: 1,
+    reason: 'model-entitlement-or-quota',
     declaredModel: ledger.declaredModel,
     effectiveModel: ledger.effectiveModel,
     heldDown: ledger.heldDown,

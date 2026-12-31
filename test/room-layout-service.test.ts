@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -51,7 +52,7 @@ it('gives scoped keys safe distinct native agent names across rooms and runs', a
 });
 it('keeps retained snapshots and cleanup independent of source layout/template edits', async () => {
   const config = join(root, 'fleet.yaml');
-  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: '0'.repeat(64) }, defaults: { attach_owner: false } } });
+  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) }, defaults: { attach_owner: false } } });
   const layouts = join(root, 'fleet', 'room_layouts'); mkdirSync(layouts, { mode: 0o700 });
   const source = join(layouts, 'work.yaml');
   writeFileSync(source, stringify({ version: 1, participants: { worker: { agent_template: 'Agent' } },
@@ -117,7 +118,7 @@ it('routes a borrowed instance through the owner HTTP port without opening forei
 });
 it('seals template Role labels at run creation; a later first launch ignores edited or removed config', async () => {
   const config = join(root, 'fleet.yaml');
-  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: '0'.repeat(64) }, defaults: { attach_owner: false } } });
+  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) }, defaults: { attach_owner: false } } });
   const fleetDir = join(root, 'fleet');
   mkdirSync(join(fleetDir, 'roles'), { mode: 0o700 });
   writeFileSync(join(fleetDir, 'roles', 'Architect.yaml'), 'mission: Shape the design\n', { mode: 0o600 });
@@ -156,4 +157,38 @@ it('seals template Role labels at run creation; a later first launch ignores edi
   writeFileSync(config, 'invalid: [');
   expect(await launch('second')).toBe(`${task.key}-Architect-2`);
   expect(new RoomLayoutService(config).open(runId, true).snapshot().role_labels).toEqual({ Agent: 'Architect' });
+});
+
+it('hands the layout recheck to the actual reservation and launch path',async()=>{
+ const supervisor=new NativeLayoutSupervisor(undefined,'review',{Agent:{brain:{inline:{harness:'codex'}},role:{inline:{}}}});
+ const recheck=vi.fn();
+ vi.mocked(spawnTemp).mockImplementationOnce(async (_o,_bin,_launch,creation)=>{
+   expect(creation?.guard).toBe(recheck);
+   throw Error('test boundary');
+ });
+ await expect(supervisor.spawn('doctor','Agent',undefined,[],recheck)).rejects.toThrow('test boundary');
+ expect(recheck).toHaveBeenCalled();
+});
+it.each([
+  ['open','task-00000000012345678','design'],
+  ['close-room','task-00000000012345678','design'],
+  ['close','task-00000000012345678'],
+  ['create','work','--id','task-00000000012345678'],
+])('rejects standalone layout %s before touching a mission run',async (...args)=>{
+  const {Command}=await import('commander');
+  const {registerLayoutCommands}=await import('../src/rooms-tasks/layout-cli.js');
+  const parent=new Command();
+  registerLayoutCommands(parent,cmd=>cmd);
+  const old=process.exitCode;
+  const error=vi.spyOn(console,'error').mockImplementation(()=>{});
+  const open=vi.spyOn(RoomLayoutService.prototype,'open').mockImplementation(()=>{throw Error('engine reached')});
+  const create=vi.spyOn(RoomLayoutService.prototype,'create').mockRejectedValue(Error('engine reached'));
+  try{
+    await parent.parseAsync(['layout',...args],{from:'user'});
+    expect(process.exitCode).toBe(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('ours-fleet task show 00000000012345678'));
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('preserve the files for manual review'));
+    expect(open).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  }finally{process.exitCode=old;error.mockRestore();open.mockRestore();create.mockRestore()}
 });

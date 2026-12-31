@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,7 +32,7 @@ afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: tru
 
 function fixture() {
   const task = createTask({ title: 'Lost member state', origin: { type: 'cli' }, start: false });
-  const name = 'OwnedWorker', action = 'owned-action', launch = 'owned-launch', cid = 'ab'.repeat(32);
+  const name = 'OwnedWorker', action = 'owned-action', launch = 'owned-launch', principalCid = 'ab'.repeat(32), cid = `${agentId(name)}@${principalCid}`;
   const room = createRoomRecord({ room_id: 'owned-room', room_name: 'Owned',
     task_id: task.task_id, room_identity_cid: 'cd'.repeat(32) });
   updateTaskRoom(task.task_id, room.room_id, room.room_identity_cid!);
@@ -43,11 +44,11 @@ function fixture() {
   const permanent = agentDir('PersonalAssistant'); mkdirSync(permanent, { recursive: true });
   writeFileSync(join(permanent, '.identity'), 'PersonalAssistant');
   writeFileSync(join(permanent, '.session-id'), 'retained-permanent-conversation');
-  let identities = [{ name, cid }, { name: 'PersonalAssistant', cid: 'ef'.repeat(32) }];
+  let identities = [name, 'PersonalAssistant'].map(agent => ({ id: agentId(agent), name: agent, principalCid, address: `${agentId(agent)}@${principalCid}` }));
   const events: string[] = [];
   daemon.list.mockImplementation(async () => identities);
-  daemon.remove.mockImplementation(async ({ name: removing }) => {
-    events.push('remove-identity'); identities = identities.filter(row => row.name !== removing);
+  daemon.remove.mockImplementation(async ({ id: removing }) => {
+    events.push('remove-identity'); identities = identities.filter(row => row.id !== removing);
   });
   const closeRoom = vi.fn(async () => { events.push('close-room'); });
   return { task, room, name, action, launch, cid, permanent, events, closeRoom };
@@ -86,7 +87,7 @@ it('retires registration but refuses identity removal without launch proof, then
   expect(getRoomRecord(f.room.room_id)?.member_seats[0].retirement?.phase).toBe('identity_absent');
   expect(releaseOwner).toHaveBeenCalledWith(expect.objectContaining({ name: f.name, identity: f.name }), { cid: f.cid, action: f.action });
   expect(daemon.remove).toHaveBeenCalledTimes(1);
-  expect(daemon.remove).toHaveBeenCalledWith({ name: f.name });
+  expect(daemon.remove).toHaveBeenCalledWith({ id: agentId(f.name) });
   expect(readFileSync(join(f.permanent, '.session-id'), 'utf8')).toBe('retained-permanent-conversation');
 });
 

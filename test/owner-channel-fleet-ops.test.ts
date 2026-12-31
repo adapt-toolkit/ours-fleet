@@ -60,3 +60,14 @@ describe('supervisor-independent owner close workers', () => {
     expect(args).not.toContain('_recover');
   });
 });
+it.each(['keep','fresh'] as const)('passes stable action and authorization proofs to the detached %s worker', async mode=>{
+  const owner='a'.repeat(64), actionId='owner-'+'b'.repeat(64);
+  const unref=vi.fn();
+  child.spawn.mockReturnValue({once:(event:string,handler:()=>void)=>{if(event==='spawn')handler()},unref});
+  await fleetCliOps('Coordinator','/tmp/fleet.yaml').restart(mode,{owner,actionId});
+  expect(child.spawn).toHaveBeenLastCalledWith(process.execPath,[
+    process.argv[1],mode==='fresh'?'force-restart':'restart','Coordinator',
+    '--action-id',actionId,'--worker-owner',owner,'-c','/tmp/fleet.yaml',
+  ],{detached:true,stdio:'ignore'});
+  expect(unref).toHaveBeenCalledOnce();
+});

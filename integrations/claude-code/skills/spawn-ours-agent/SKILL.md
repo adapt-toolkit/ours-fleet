@@ -5,8 +5,29 @@ description: Spawn and configure an ours-fleet agent from Claude Code, using a p
 
 # Spawn an ours-fleet agent
 
-Use the `ours-fleet` CLI to create the role. Do not simulate a subagent inside
-the current conversation.
+## In a managed Fleet session
+
+A managed Fleet agent creates a separate permanent or temporary agent under its
+own identity with `fleet_owner`. Use `help` with target `agents` and `choices` with
+target `fleet`. Choose a fresh name, Role, Brain, model, effort and a permission
+pair supported by the adapter. Follow standing model and spending instructions.
+Use `agent.create` with a distinct `requestId`. Check `receipt` for registration
+and actual running settings. For an existing mission use `member.add` or
+`session.attach`. Managed CLI launch is unavailable. CLI help cannot establish
+launch readiness and the managed task workflow excludes `spawn`.
+
+Set `target` to the new name and `params.request` to the fields from
+`agent.preview` help, including `name`, `lifetime`, `role`, `brain`,
+`permissions` and `openAfterCreate: false`. Use a saved Brain or
+`{inline: {harness, session, model, effort}}`. Preview is optional.
+To pin it, include `params.previewHash`. Retry only with identical input
+and ID. Use the returned receipt ID as the target of `receipt`. If identity
+verification fails, retry when available. Choose a fresh name on conflict.
+Stop here in managed sessions. Never substitute CLI launch or a simulated agent.
+
+## In an operator terminal
+
+Use the following CLI workflow only from a manual operator shell.
 
 ## 1. Read the installed CLI reference — this step is not optional
 

@@ -223,7 +223,7 @@ export async function settleTaskDeletion(input: {
 }): Promise<TaskDeletionSettleResult> {
   const { taskId } = input;
   const deps = input.deps ?? {};
-  const recoveryHint = `Re-run 'ours-fleet task delete ${taskId} ${taskId}'.`;
+  const recoveryHint = `Re-run 'ours-fleet task delete ${taskId}'.`;
 
   const cleanup = await withFileLock(taskOperationLockPath(taskId), async () => {
     let task: TaskRecord;

@@ -1,7 +1,14 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { agentId } from '../fixtures/agent-id.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { RoleControlServer } from '../../src/session/control.js';
+import { RoleRepository } from '../../src/application/role-repository.js';
+import { agentAction } from '../../src/web/owner-agents.js';
+import { writeV2Fixture } from '../v2-fixture.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { FleetQueryService } from '../../src/application/fleet-query-service.js';
 import { roleCapabilities } from '../../src/application/capabilities.js';
 import type { Problem, RoleRecord } from '../../src/application/types.js';
@@ -64,7 +71,7 @@ describe('authoritative session liveness precedence', () => {
       repository: { stateDir: () => undefined } as never, supervisor,
     });
     const stateDir = mkdtempSync(join(tmpdir(), 'owner-cid-query-'));
-    let cid = 'B'.repeat(64);
+    let cid = agentId('Role-owner') + '@' + 'B'.repeat(64);
     const live = new FleetQueryService({
       repository: { stateDir: () => stateDir } as never, supervisor,
       control: async () => ({ ok: true, result: {
@@ -74,7 +81,7 @@ describe('authoritative session liveness precedence', () => {
     });
     const record = { ...role(), configuredBackend: backend };
     const observed = await live.status(record);
-    expect(observed.session.ownerChannelCid).toBe('b'.repeat(64));
+    expect(observed.session.ownerChannelCid).toBe(agentId('Role-owner') + '@' + 'b'.repeat(64));
     expect(observed.session.activity.activeToolCalls).toBe(1);
     cid = 'Role-owner';
     expect((await live.status(record)).session.ownerChannelCid).toBeUndefined();
@@ -174,3 +181,85 @@ describe('authoritative session liveness precedence', () => {
     });
   });
 });
+
+it.each([
+  ['timeout', 'timeout', 'unknown'], ['control-unavailable', 'control_unavailable', 'unavailable'],
+  ['offline', 'offline', 'offline'], ['rejected', 'rejected', 'unknown'], ['backend','backend_failure','unknown'],
+] as const)('reports %s without inventing failed turns or exposing the transport exception', async (kind,errorCode,reachability) => {
+  const query = new FleetQueryService({
+    repository: { stateDir: () => undefined } as never, supervisor,
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'query-control-'));
+  try {
+    const service = new FleetQueryService({
+      repository: { stateDir: () => dir } as never, supervisor,
+      control: async () => ({ ok:false, kind, error:'PRIVATE_DIAGNOSTIC' }) as never,
+    });
+    const status = await service.status(role());
+    expect(status.session).toMatchObject({ errorCode, reachability, readiness:'unknown', activity:{state:'unobservable'} });
+    expect(status.overall).toBe(kind === 'offline' ? 'offline' : 'unknown');
+    expect(JSON.stringify(status)).not.toContain('PRIVATE_DIAGNOSTIC');
+    expect((await query.status(role())).session.errorCode).toBe('control_unavailable');
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+it('shows one permanent session and disconnect across CLI, App query and administrative MCP', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'fleet-observe-'));
+  vi.stubEnv('OURS_FLEET_HOME', home);
+  const name = 'DetachedAcp';
+  const configPath = join(home, 'fleet.yaml');
+  const dir = join(home,'.ours-fleet','agents',name);
+  const temp = join(home,'.ours-fleet','tmp',name);
+  const run = async () => {
+    const {stdout} = await promisify(execFile)(process.execPath, [resolve('dist/cli.js'),'status',name], {
+      env:{ HOME:home, PATH:home, OURS_FLEET_HOME:home, OURS_FLEET_SUPERVISOR:'none' }, timeout:10_000,
+    });
+    expect(stdout).not.toContain('PRIVATE_');
+    return JSON.parse(stdout.split('\n').find(line => line.startsWith('session: '))!.slice(9));
+  };
+  const makeServer = (path:string, id:string) => new RoleControlServer(path, {
+    snapshot: () => ({
+      backend:'acp', alive:true, readiness:'idle', sessionId:id, launchModel:'observed',
+      activity:{activeToolCalls:1}, lastError:'token=PRIVATE_TOKEN', extension:'PRIVATE_EXTRA',
+    }),
+  } as never, () => {});
+  let permanent: RoleControlServer | undefined;
+  let temporary: RoleControlServer | undefined;
+  try {
+    writeV2Fixture(configPath, {roles:{[name]: {session:'acp'}}});
+    writeFileSync(join(home,'tmux'),'#!/bin/sh\nexit 1\n',{ mode:0o755 });
+    mkdirSync(dir,{recursive:true});
+    writeFileSync(join(dir,'.monitor-status'),'armed secret=PRIVATE_STATUS');
+    writeFileSync(join(dir,'.exit-status'),'token=PRIVATE_EXIT');
+    const repository = new RoleRepository({ configPath });
+    const query = new FleetQueryService({ repository, supervisor });
+    const summary = async () => {
+      const result = await agentAction({query} as never, { input:{ action:'agents', target:name, params:{} } } as never,'',()=>{});
+      return (result.agents as any[])[0];
+    };
+    permanent = makeServer(dir,'own-session');
+    await permanent.start();
+    const live = (await query.detail(name)).status;
+    expect(live.overall).toBe('busy');
+    expect(live.session).toMatchObject({sessionId:'own-session', launchModel:'observed', lastError:'token=[REDACTED]'});
+    expect(JSON.stringify(live)).not.toContain('PRIVATE_');
+    expect(await run()).toEqual(JSON.parse(JSON.stringify(live.session)));
+    expect(await summary()).toEqual({id:name,lifetime:'permanent',status:'busy',reachability:'online',activity:'active'});
+    await permanent.close();
+    mkdirSync(temp,{recursive:true});
+    temporary = makeServer(temp,'PRIVATE_OTHER_SESSION');
+    await temporary.start();
+    const disconnected = await query.detail(name);
+    expect(disconnected.role.stateRef?.lifetime).toBe('permanent');
+    expect(disconnected.status.session).toMatchObject({errorCode:'control_unavailable',reachability:'unavailable'});
+    expect(await run()).toEqual(JSON.parse(JSON.stringify(disconnected.status.session)));
+    expect(await summary()).toMatchObject({reachability:'unavailable',activity:'unobservable',errorCode:'control_unavailable'});
+    rmSync(dir,{recursive:true,force:true});
+    expect((await query.detail(name)).role.stateRef).toBeUndefined();
+    expect((await query.detail(name)).status.session.errorCode).toBe('control_unavailable');
+  } finally {
+    await Promise.allSettled([permanent?.close(), temporary?.close()]);
+    vi.unstubAllEnvs();
+    rmSync(home,{recursive:true,force:true});
+  }
+}, 30_000);

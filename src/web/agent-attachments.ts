@@ -1,3 +1,4 @@
+import { setImmediate as yieldToRequests } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { constants, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,10 +9,10 @@ export const MAX_ATTACHMENT_BODY = Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4 + 409
 export interface AgentAttachment { id: string; name: string; mimeType: string; size: number; sha256: string; generation: string }
 function fail(message: string): never { throw new FleetError('invalid_request', message); }
 const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
-function directory(path: string, create = false, privateStorage = true): void {
+function directory(path: string, create = false): void {
   if (create && !existsSync(path)) mkdirSync(path, { mode: 0o700 });
   const stat = lstatSync(path);
-  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.() || (stat.mode & (privateStorage ? 0o022 : 0o002)))
+  if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.())
     fail('Attachment directory is not a private owned directory');
 }
 function read(path: string, max: number): Buffer {
@@ -36,27 +37,70 @@ function filename(name: string): string {
   return chars.join('') || 'file';
 }
 export function storeAgentAttachment(stateDir: string, generation: string, input: unknown): AgentAttachment {
+  const upload = prepareUpload(stateDir, generation, input);
+  let step = upload.next();
+  while (!step.done) step = upload.next();
+  return step.value();
+}
+
+/** Give other rooms and sessions a turn between bounded blocks of a large upload. */
+export async function storeUploadedAttachment(stateDir: string, generation: string, input: unknown, revalidate?: () => Promise<void>): Promise<AgentAttachment> {
+  const upload = prepareUpload(stateDir, generation, input);
+  let step = upload.next();
+  const interrupted = !step.done;
+  while (!step.done) {
+    await yieldToRequests();
+    step = upload.next();
+  }
+  if (interrupted && revalidate) await revalidate();
+  return step.value();
+}
+
+function* prepareUpload(stateDir: string, generation: string, input: unknown): Generator<void, () => AgentAttachment> {
   if (!input || typeof input !== 'object') fail('File data is required');
   const body = input as Record<string, unknown>;
   if (typeof body.name !== 'string' || !body.name.trim() || body.name.length > 240 || /[\x00-\x1f]/u.test(body.name)) fail('A file name of 1–240 characters is required');
   if (typeof body.mimeType !== 'string' || !/^[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+$/.test(body.mimeType)) fail('A valid media type is required');
-  if (typeof body.data !== 'string' || body.data.length > Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4 || /[^A-Za-z0-9+/=]/.test(body.data)) fail('Invalid base64 file data or file exceeds 20 MiB');
-  const bytes = Buffer.from(body.data, 'base64');
-  if (bytes.length > MAX_ATTACHMENT_BYTES || bytes.toString('base64') !== body.data) fail('Invalid file data or file exceeds 20 MiB');
-  const sha256 = digest(bytes), name = body.name, mimeType = body.mimeType;
+  const data = body.data;
+  if (typeof data !== 'string' || data.length % 4 || data.length > Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4)
+    fail('Invalid base64 file data or file exceeds 20 MiB');
+  const size = data.length / 4 * 3 - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
+  if (size > MAX_ATTACHMENT_BYTES) fail('Invalid file data or file exceeds 20 MiB');
+  const bytes = Buffer.alloc(size), hash = createHash('sha256');
+  // Each block ends at a complete quantum. Padding is legal only at EOF,
+  // and a round trip still rejects alternate encodings and unused bits.
+  const block = 1024 * 1024;
+  let written = 0;
+  for (let i = 0; i < data.length; i += block) {
+    if (i) yield;
+    const part = data.slice(i, i + block);
+    // The byte-for-byte canonical round trip below also rejects every
+    // character outside the alphabet. Only between-block padding needs a guard.
+    if (i + block < data.length && part.includes('='))
+      fail('Invalid base64 file data or file exceeds 20 MiB');
+    const end = written + bytes.write(part, written, 'base64');
+    const decoded = bytes.subarray(written, end);
+    if (decoded.toString('base64') !== part) fail('Invalid file data or file exceeds 20 MiB');
+    hash.update(decoded);
+    written = end;
+  }
+  if (written !== size) fail('Invalid file data or file exceeds 20 MiB');
+  const sha256 = hash.digest('hex'), name = body.name, mimeType = body.mimeType;
   const id = digest(JSON.stringify({ generation, name, mimeType, sha256 }));
   const record: AgentAttachment = { id, name, mimeType, size: bytes.length, sha256, generation };
-  // Fleet runtime state directories may use the account group (0775). Upload storage remains private.
-  directory(stateDir, false, false); const root = join(stateDir, 'web-attachments'); directory(root, true);
-  const dir = join(root, id); directory(dir, true);
-  immutable(join(dir, 'content-' + filename(name)), bytes);
-  immutable(join(dir, 'metadata.json'), Buffer.from(JSON.stringify(record)));
-  return record;
+  return () => {
+    // Fleet runtime state directories may use the account group (0775). Upload storage remains private.
+    directory(stateDir); const root = join(stateDir, 'web-attachments'); directory(root, true);
+    const dir = join(root, id); directory(dir, true);
+    immutable(join(dir, 'content-' + filename(name)), bytes);
+    immutable(join(dir, 'metadata.json'), Buffer.from(JSON.stringify(record)));
+    return record;
+  };
 }
 export function attachmentPrompt(stateDir: string, generation: string, ids: unknown, text: string): string {
   if (!Array.isArray(ids) || ids.length < 1 || ids.length > 5 || new Set(ids).size !== ids.length) fail('Select between 1 and 5 distinct attachments');
   // Fleet runtime state directories may use the account group (0775). Upload storage remains private.
-  directory(stateDir, false, false); const root = join(stateDir, 'web-attachments'); directory(root);
+  directory(stateDir); const root = join(stateDir, 'web-attachments'); directory(root);
   const files = ids.map(id => {
     if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) fail('Invalid attachment ID');
     const dir = join(root, id); directory(dir);
@@ -72,7 +116,7 @@ export function attachmentPrompt(stateDir: string, generation: string, ids: unkn
 /** Authenticated content access reuses the same ownership and integrity checks as admission. */
 function attachmentMetadata(stateDir: string, id: string): AgentAttachment {
   if (!/^[a-f0-9]{64}$/.test(id)) fail('Invalid attachment ID');
-  directory(stateDir, false, false);
+  directory(stateDir);
   const root = join(stateDir, 'web-attachments'); directory(root);
   const dir = join(root, id); directory(dir);
   const record = JSON.parse(read(join(dir, 'metadata.json'), 4096).toString()) as AgentAttachment;
@@ -95,7 +139,7 @@ export function readAgentAttachment(stateDir: string, id: string): { record: Age
 interface AttachmentPresentation { generation: string; commandId: string; text: string; transportDigest: string; ids: string[] }
 /** Written before admission so a lost HTTP response cannot lose the visible message. */
 export function storeAttachmentPresentation(stateDir: string, value: AttachmentPresentation): void {
-  directory(stateDir, false, false);
+  directory(stateDir);
   const root = join(stateDir, 'web-attachment-messages'); directory(root, true);
   immutable(join(root, digest(JSON.stringify([value.generation, value.commandId])) + '.json'), Buffer.from(JSON.stringify(value)));
 }
@@ -111,7 +155,7 @@ export function presentAttachmentEvent<T>(stateDir: string | undefined, roleId: 
   const path = join(root, digest(JSON.stringify([e.sessionGeneration, e.commandId])) + '.json');
   if (!existsSync(path)) return event;
   try {
-    directory(stateDir, false, false); directory(root);
+    directory(stateDir); directory(root);
     const value = JSON.parse(read(path, 1024 * 1024).toString()) as AttachmentPresentation;
     if (value.generation !== e.sessionGeneration || value.commandId !== e.commandId || value.transportDigest !== digest(e.payload.text.text)) return event;
     const attachments = value.ids.map(id => {

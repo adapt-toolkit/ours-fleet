@@ -1,3 +1,6 @@
+import { agentId } from './fixtures/agent-id.mjs';
+import {readFileSync} from 'node:fs';
+import {ReminderStore} from '../src/reminders/store.js';
 import { controlSocketPath } from '../src/session/control.js';
 import { gatewayFixture } from './gateway-fixture.js';
 import { createServer } from 'node:http';
@@ -274,6 +277,17 @@ describe('doctor', () => {
     expect(mac.checks.some(c => c.name === 'linger')).toBe(false);
   });
 
+  it('asks Codex for its models only when Codex is checked explicitly, and says why there are none', async () => {
+    const saved = process.env.CODEX_PATH;
+    process.env.CODEX_PATH = join(dir, 'SYNTHETICVALUE-codex');
+    try {
+      const models = (rep: Awaited<ReturnType<typeof doctor>>) => rep.checks.filter(check => check.name === 'codex: models');
+      expect(models(await doctor({ harness: 'codex' }, execWith({})))).toEqual([
+        { name: 'codex: models', ok: false, detail: 'no model list: the Codex program is missing or cannot start' }]);
+      expect(models(await doctor({}, execWith({})))).toEqual([]);
+    } finally { if (saved === undefined) delete process.env.CODEX_PATH; else process.env.CODEX_PATH = saved; }
+  });
+
   it('unknown --harness surfaces as a failed check, not a crash', async () => {
     const rep = await doctor({ harness: 'nope' }, execWith({
       'tmux -V': { stdout: 'tmux 3.6', stderr: '', code: 0 },
@@ -328,23 +342,12 @@ describe('doctor scheduled-loop checkpoint', () => {
     const agent = join(dir, '.ours-fleet', 'agents', 'Coordinator');
     mkdirSync(agent, { recursive: true });
     if (opts.running) writeFileSync(controlSocketPath(agent), '');
-    if (opts.lastWallMs !== undefined) writeFileSync(join(agent, '.scheduled-loops.json'),
-      JSON.stringify({
-        version: 1, role: 'Coordinator', generation: 'g',
-        clock: { lastWallMs: opts.lastWallMs }, health: opts.health ?? 'healthy', anomaly: null,
-        loops: {
-          health: {
-            definitionHash: 'a'.repeat(64), promptHash: 'b'.repeat(64), enabled: true,
-            operatorDisabled: opts.operatorDisabled ?? false,
-            nextScheduledAt: '2026-08-13T00:00:00.000Z',
-            nextDueAt: '2026-08-13T00:00:00.000Z', lastScheduledAt: null, lastStartedAt: null,
-            lastFinishedAt: null, lastOutcome: null, lastCancellationSource: null,
-            lastRunId: null, activeRunId: null, lastError: null,
-            counts: { started: 0, completed: 0, failed: 0, cancelled: 0,
-              skipped: 0, skippedBusy: 0, skippedMissed: 0 },
-          },
-        },
-      }), { mode: 0o600 });
+    if(opts.lastWallMs!==undefined){
+      const store=new ReminderStore(agent,{role:'Coordinator',instance:'i',cid:'A'.repeat(64),action:'a',lifetime:'permanent'},()=>opts.lastWallMs!);
+      store.reconcile([{role:'Coordinator',name:'health',intervalMs:600000,initialDelayMs:0,jitterMs:0,enabled:true,prompt:'Check in',promptBytes:8,definitionHash:'a'.repeat(64),promptHash:'b'.repeat(64),sourceFile:'sealed'}]);
+      if(opts.operatorDisabled)store.templateAction('health','disable');
+      if(opts.health)writeFileSync(store.path,JSON.stringify({...JSON.parse(readFileSync(store.path,'utf8')),health:opts.health}));
+    }
     return agent;
   }
 
@@ -863,9 +866,17 @@ describe('native overrides contradicting neutral intent', () => {
       + '    harness_options:\n      permission_mode: bypassPermissions\n', null],
     ['both, conflicting', '    permissions:\n      approval: allow\n'
       + '    harness_options:\n      permission_mode: plan\n', 'permission_mode'],
-    ['both, conflicting the other way', '    permissions:\n      approval: deny\n'
-      + '    harness_options:\n      permission_mode: bypassPermissions\n', 'permission_mode'],
   ];
+
+  it('fails the permission check when a Claude override would bypass deny',async()=>{
+    writeCfg('roles:\n  R:\n    harness: claude-code\n    permissions:\n      approval: deny\n'
+      + '    harness_options:\n      permission_mode: bypassPermissions\n');
+    const report=await run();
+    expect(report.checks.find(c=>c.name==='permissions: R')).toMatchObject({
+      ok:false,detail:expect.stringMatching(/approval=deny.*permission_mode=bypassPermissions/),
+    });
+    expect(conflicts(report,'R')).toEqual([]);
+  });
 
   for (const [label, body, key] of CLAUDE) {
     it(`Claude, ${label}: ${key ? 'warns' : 'stays quiet'}`, async () => {
@@ -987,23 +998,23 @@ describe('doctor rooms-tasks checks', () => {
     'ours daemon': { stdout: JSON.stringify({ state: 'running' }), stderr: '', code: 0 },
     'loginctl show-user': { stdout: 'Linger=yes', stderr: '', code: 0 },
   };
-  const CID_64 = 'a'.repeat(64);
+  const OWNER_ADDRESS = agentId('Owner') + '@' + 'a'.repeat(64);
   const run = (opts: Parameters<typeof doctor>[0] = {}) =>
     doctor(opts, execWith(HEALTHY_HOST), 'linux', stubFetch());
   const writeCfg = (yaml: string) => writeV2Fixture(join(dir, 'fleet.yaml'), yaml);
 
-  const ROOMS_YAML = (cid = CID_64, extra = '') =>
+  const ROOMS_YAML = (cid = OWNER_ADDRESS, extra = '') =>
     `roles:\n  Developer:\n    harness: fake\n` +
     `rooms:\n  owner:\n    expected_cid: ${cid}\n${extra}`;
 
-  it('runs owner CID shape check on valid config', async () => {
+  it('runs owner address shape check on valid config', async () => {
     registerAdapter(fakeAdapter);
     writeCfg(ROOMS_YAML());
     const rep = await run();
-    const cid = rep.checks.find(c => c.name === 'rooms: owner CID')!;
+    const cid = rep.checks.find(c => c.name === 'rooms: owner address')!;
     expect(cid).toBeTruthy();
     expect(cid.ok).toBe(true);
-    expect(cid.detail).toContain('valid 64-hex CID');
+    expect(cid.detail).toContain('valid Ours address');
   });
 
   it('checks invite presence (not configured)', async () => {
@@ -1019,7 +1030,7 @@ describe('doctor rooms-tasks checks', () => {
 
   it('checks invite presence when configured (shows fingerprint only)', async () => {
     registerAdapter(fakeAdapter);
-    writeCfg(ROOMS_YAML(CID_64, '    public_invite: "ours://secret-invite-value"\n'));
+    writeCfg(ROOMS_YAML(OWNER_ADDRESS, '    public_invite: "ours://secret-invite-value"\n'));
     const rep = await run();
     const inv = rep.checks.find(c => c.name === 'rooms: owner invite')!;
     expect(inv.ok).toBe(true);
@@ -1048,7 +1059,7 @@ describe('doctor rooms-tasks checks', () => {
 
   it('validates default template when configured', async () => {
     registerAdapter(fakeAdapter);
-    writeCfg(ROOMS_YAML(CID_64, '  defaults:\n    template: nonexistent-template\n'));
+    writeCfg(ROOMS_YAML(OWNER_ADDRESS, '  defaults:\n    template: nonexistent-template\n'));
     const rep = await run();
     const dt = rep.checks.find(c => c.name === 'rooms: default template')!;
     expect(dt).toBeTruthy();
@@ -1058,7 +1069,7 @@ describe('doctor rooms-tasks checks', () => {
 
   it('passes default template when it resolves to configured YAML', async () => {
     registerAdapter(fakeAdapter);
-    writeCfg(ROOMS_YAML(CID_64, '  defaults:\n    template: team\n')
+    writeCfg(ROOMS_YAML(OWNER_ADDRESS, '  defaults:\n    template: team\n')
       + 'room_templates:\n  team:\n    version: 1\n    description: configured team\n'
       + '    members:\n      - slot: dev\n        role: Dev\n        count: 1\n'
       + '        agent_template: Developer\n');
@@ -1087,7 +1098,7 @@ describe('doctor rooms-tasks checks', () => {
 
   it('warns when cowork config path does not exist', async () => {
     registerAdapter(fakeAdapter);
-    writeCfg(ROOMS_YAML(CID_64, '  cowork:\n    config: /nonexistent/cowork-config.json\n'));
+    writeCfg(ROOMS_YAML(OWNER_ADDRESS, '  cowork:\n    config: /nonexistent/cowork-config.json\n'));
     const rep = await run();
     const cfg = rep.checks.find(c => !c.ok && c.detail.includes('rooms.cowork.config'))!;
     expect(cfg).toBeTruthy();
@@ -1109,7 +1120,7 @@ describe('doctor rooms-tasks checks', () => {
     writeCfg('roles:\n  A:\n    harness: fake\n');
     registerAdapter(fakeAdapter);
     const rep = await run();
-    expect(rep.checks.find(c => c.name === 'rooms: owner CID')).toBeUndefined();
+    expect(rep.checks.find(c => c.name === 'rooms: owner address')).toBeUndefined();
     expect(rep.checks.find(c => c.name === 'cowork')).toBeUndefined();
   });
 });

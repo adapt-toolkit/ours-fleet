@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { it, expect, vi, beforeEach, afterEach, describe } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -9,7 +10,7 @@ import { RoomLayoutDefinitions, ABSENT_REVISION } from '../src/application/room-
 import { TaskLayouts, layoutDefinitionHash, taskBriefPath, taskScopedDefinition } from '../src/application/task-layouts.js';
 import { TaskRoomApplicationService } from '../src/application/task-room-service.js';
 import { RoomLayoutService, layoutRunPath } from '../src/rooms-tasks/layout-service.js';
-import { getTask } from '../src/rooms-tasks/task-state.js';
+import { createTask,getTask } from '../src/rooms-tasks/task-state.js';
 
 let root: string, config: string, layoutsDir: string, previous: string | undefined, previousUmask: number;
 const LAYOUT = { version: 1, description: 'Two rooms', participants: { dev: { agent_template: 'Agent' }, qa: { agent_template: 'Agent' } },
@@ -20,7 +21,7 @@ beforeEach(() => {
   previous = process.env.OURS_FLEET_HOME;
   root = mkdtempSync(join(tmpdir(), 'task-layouts-')); process.env.OURS_FLEET_HOME = root;
   config = join(root, 'fleet.yaml');
-  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: '0'.repeat(64) }, defaults: { attach_owner: false } } });
+  writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) }, defaults: { attach_owner: false } } });
   layoutsDir = join(root, 'fleet', 'room_layouts'); mkdirSync(layoutsDir, { mode: 0o700 });
 });
 afterEach(() => {
@@ -365,11 +366,24 @@ describe('choosing a Backlog task\'s room layout', () => {
   const actor = { kind: 'local_control' as const, surface: 'web' as const };
   const snapshotDir = () => join(root, '.ours-fleet', 'launch-snapshots');
   beforeEach(() => {
-    writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: '0'.repeat(64) }, defaults: { attach_owner: false } },
+    writeV2Fixture(config, { roles: {}, rooms: { owner: { expected_cid: agentId('owner') + '@' + '0'.repeat(64) }, defaults: { attach_owner: false } },
       room_templates: { solo: { version: 1, description: 'one agent', members: [{ slot: 'agent', role: 'Agent', count: 1, agent_template: 'Agent' }] } } } as any);
     writeLayout('work'); writeLayout('other', { ...LAYOUT, description: 'Other' });
   });
   const app = () => new TaskRoomApplicationService(config, { taskLayouts: new SnapshotLayouts(config, { launch: async () => {} }) });
+
+  it('allows the Owner alone to adopt an Assistant backlog task with a manual layout',async()=>{
+    const a=app();
+    const task=createTask({title:'Later',origin:{type:'web'},start:false,assistant_intent:true,idempotency_key:'assistant-'+'0'.repeat(64)});
+    const request={taskId:task.task_id,layout:'work',expectedLayout:null};
+    await expect(a.setTaskLayout({...request,actor:{kind:'internal_worker',surface:'cli'}})).rejects.toThrow();
+    await expect(a.setTaskLayout({...request,expectedLayout:'elsewhere',actor})).rejects.toThrow();
+    expect(getTask(task.task_id).assistant_intent).toBe(true);
+    const changed=await a.setTaskLayout({...request,actor});
+    expect(changed.assistant_intent).toBeUndefined();
+    expect(changed.idempotency_key).toBe(task.idempotency_key);
+    expect(await a.startTask({actor,taskId:task.task_id})).toMatchObject({state:'active',layout:{name:'work'}});
+  });
 
   it('replaces a sealed one-room plan with a layout, releases its snapshot, and starts with the chosen layout', async () => {
     const a = app();
@@ -378,7 +392,7 @@ describe('choosing a Backlog task\'s room layout', () => {
     expect(sealed).toBeTruthy();
     const snapshot = join(snapshotDir(), `${sealed}.json`);
     expect(existsSync(snapshot)).toBe(true);
-    const changed = await a.setTaskLayout({ actor, taskId: task.task_id, layout: 'work', expectedLayout: null });
+    const changed = await a.setTaskLayout({ actor, taskId: task.task_id, layout: 'work', expectedLayout: 'builtin-template' });
     expect(changed.layout).toMatchObject({ name: 'work', run_id: `task-${task.task_id}` });
     expect(changed.execution_plan).toBeUndefined(); expect(changed.template).toBeUndefined();
     expect(existsSync(snapshot)).toBe(false); // no task references it any more
@@ -395,7 +409,7 @@ describe('choosing a Backlog task\'s room layout', () => {
     const two = await a.createTask({ actor, title: 'Two', template: 'solo', backlog: true, origin: { type: 'web' } });
     const hash = one.execution_plan!.snapshot.launch_snapshot_hash!;
     expect(two.execution_plan!.snapshot.launch_snapshot_hash).toBe(hash);
-    await a.setTaskLayout({ actor, taskId: one.task_id, layout: 'work', expectedLayout: null });
+    await a.setTaskLayout({ actor, taskId: one.task_id, layout: 'work', expectedLayout: 'builtin-template' });
     expect(existsSync(join(snapshotDir(), `${hash}.json`))).toBe(true);
   });
 
@@ -425,7 +439,7 @@ describe('choosing a Backlog task\'s room layout', () => {
   it('returns the created task when its original create request is replayed after a layout change', async () => {
     const a = app();
     const task = await a.createTask({ actor, title: 'Once', template: 'solo', backlog: true, idempotencyKey: 'create-1', origin: { type: 'web' } });
-    await a.setTaskLayout({ actor, taskId: task.task_id, layout: 'work', expectedLayout: null });
+    await a.setTaskLayout({ actor, taskId: task.task_id, layout: 'work', expectedLayout: 'builtin-template' });
     const replay = await a.createTask({ actor, title: 'Once', template: 'solo', backlog: true, idempotencyKey: 'create-1', origin: { type: 'web' } });
     expect(replay.task_id).toBe(task.task_id);
     expect(replay.layout?.name).toBe('work'); // the deliberate change is kept

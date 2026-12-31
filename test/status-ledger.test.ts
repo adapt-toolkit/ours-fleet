@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +10,7 @@ import { appendStatusNotices } from '../src/session/status-notice.js';
 import { startStatusLedger } from '../src/statuses/status-ledger.js';
 import { closeStatus, publishStatus, recordAnswer, setAnswerDelivery } from '../src/statuses/status-store.js';
 
-const CID = 'A'.repeat(64), OTHER = 'B'.repeat(64);
+const CID = agentId('cid') + '@' + 'a'.repeat(64), OTHER = agentId('other') + '@' + 'b'.repeat(64);
 const agent = { identityCid: CID, role: 'dev-1', displayName: 'Researcher' };
 const binding = { sessionGeneration: 'gen-1', acpSessionId: 'acp-1' };
 

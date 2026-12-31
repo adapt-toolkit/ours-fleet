@@ -1,6 +1,10 @@
+import { agentActor } from '../application/agent-actor.js';
+import { isSessionBackend } from '../session/backends.js';
+import { agentIdOf, canonicalAddress, principalCidOf, samePrincipal } from '../ours-address.js';
 import type { FileReferenceHandler } from '../file-delivery/reference.js';
 import type { AgentSession } from '../session/types.js';
 import type { ReminderToolBackend } from '../reminders/tools.js';
+import { supportsCurrentChatFiles } from '../harness/registry.js';
 import { chatFilePath } from '../file-delivery/reader.js';
 import { ArtifactStore, artifactStoreKey, readDeliveredFile } from '../file-delivery/store.js';
 import { conversationHasAttachment } from '../application/conversation-history.js';
@@ -10,6 +14,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { attachOursClient } from '@ours.network/sdk/client';
+import { readSavedAddress, saveAddress } from './saved-identity.js';
 import { ApplicationIdentityStore } from '@ours.network/mcp/application-identities';
 import { assertSafeAncestors } from '../rooms-tasks/workspace.js';
 import { readClientProfile } from '../client-profile.js';
@@ -24,12 +29,24 @@ import { readTempSupervisorForScan } from '../temp-lifecycle.js';
 import type { TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import type { StatusToolBinding } from '../statuses/status-tools.js';
 
+import {publishIntroduction} from '../assistant-chat/introduction.js';
+import {pendingGreeting} from '../assistant-chat/welcome.js';
+import type {CreationProvenance} from '../creation.js';
+import { supportsPersonalTools } from '../assistant-chat/agent-policy.js';
+import { assertChatReady, activateChat, chatEnabled, verifiedChatBinding } from '../assistant-chat/binding.js';
+import { openChat } from '../assistant-chat/store.js';
+import { staged, stageFromBridge } from '../assistant-chat/files.js';
+
 export const privateRuntimeRoot = () => join(stateRoot(), 'private-ours');
 export interface ManagedAgentService {
   runtime: AgentOursRuntime;
   descriptor: string;
   readFileReference?: FileReferenceHandler;
   privatePaths: string[];
+  personalText?:true;
+  beginGreeting?(creation?:CreationProvenance):string|undefined;
+  endGreeting?(output?:string):void;
+  setPersonalPrompt?(current:()=>readonly string[], observe?:AgentSession['observeMessages'], channel?:AgentSession['appResultChannel']):void;
   setFileDelivery?(sender: AgentSession['sendFileToChat']): void;
   /** Bind (or unbind) this agent's self-reminders behind its own MCP tools. */
   setReminders?(backend: ReminderToolBackend | undefined): void;
@@ -51,7 +68,7 @@ export function currentChatFileHandler(options: {
   const { role, cwd, store } = options, privateState = options.privateState.map(p => resolve(p));
   const isPrivate = (path: string) => privateState.some(p => path === p || path.startsWith(p + '/'));
   return async (input, extra, files) => {
-    if (role.session !== 'acp' || !['codex', 'claude-code'].includes(role.harness))
+    if (!supportsCurrentChatFiles(role.harness, role.session))
       throw Error(`CURRENT_CHAT_DELIVERY_UNAVAILABLE: sending a file to this chat requires a Codex or Claude ACP session; this Agent runs ${role.harness}/${role.session}. Pass contact to send through Ours instead`);
     const sender = options.sender();
     if (!sender) throw Error('CURRENT_CHAT_DELIVERY_UNAVAILABLE: this session has no ACP chat to attach to');
@@ -78,10 +95,10 @@ export function taskToolBinding(role: ResolvedRole, stateDir: string, cid: strin
   return { taskId, role: role.name, ...(cid ? { identityCid: cid } : {}), taskOwned: !!owned };
 }
 /** Every agent may publish statuses; the mission binding is added only when the supervisor launched it for a task. */
-export function statusToolBinding(role: ResolvedRole, stateDir: string, cid: string | undefined): StatusToolBinding {
+export function statusToolBinding(role: ResolvedRole, stateDir: string, cid: string | undefined, agentName = role.identity): StatusToolBinding {
   const task = taskToolBinding(role, stateDir, cid);
   return {
-    role: role.name, ...(cid ? { identityCid: cid } : {}), ...(role.identity ? { displayName: role.identity } : {}), ...(task ? { task } : {}),
+    role: role.name, ...(cid ? { identityCid: cid } : {}), ...(agentName ? { displayName: agentName } : {}), ...(task ? { task } : {}),
     // Only files this agent itself delivered in its current conversation incarnation resolve.
     attachment: async id => {
       const { record } = await readDeliveredFile(stateDir, id);
@@ -131,16 +148,29 @@ export function storeTemporaryLaunch(role: ResolvedRole, action: string): void {
     action,
   });
 }
+/** Read the Principal that an Agent created under this daemon profile will use. */
+export async function readDefaultPrincipalCid(env: NodeJS.ProcessEnv): Promise<string> {
+  const client = await attachOursClient({ env, requiredCapabilities: ['principal-identities-v1'] });
+  try {
+    // The daemon marks the default principal. Its name is `user@host` and says nothing about that.
+    const principal = (await client.listPrincipals()).find(row => row.default);
+    if (!principal || !/^[a-f0-9]{64}$/i.test(principal.cid)) throw Error('DEFAULT_PRINCIPAL_UNAVAILABLE');
+    return principal.cid.toLowerCase();
+  } finally { await client.close(); }
+}
+
 export async function prepareManagedAgent(
   role: ResolvedRole,
   stateDir: string,
   temporary: boolean,
+  configPath?: string,
 ): Promise<ManagedAgentService> {
+  if (!temporary && role.name === 'Assistant') assertChatReady();
   if (role.owner_channel?.identity === role.identity) throw Error('OWNER_AGENT_IDENTITY_COLLISION');
   const profile = readClientProfile({ ...process.env, ...role.env });
   if (!profile) throw Error('MANAGED_OURS_REQUIRES_EXPLICIT_DAEMON_PROFILE');
   const root = privateRuntimeRoot(),
-    key = binderKey(profile.expectedInstanceId, role.identity),
+    key = binderKey(profile.expectedInstanceId, role.name),
     dir = join(root, key);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const instancePath = join(dir, 'instance.json');
@@ -180,22 +210,25 @@ export async function prepareManagedAgent(
   const controller = await RuntimeController.acquire(
     root,
     profile.expectedInstanceId,
-    role.identity,
+    role.name,
     instance,
   );
   let closeClient: (() => Promise<void>) | undefined;
+  let observeMessages:AgentSession['observeMessages'];
+  let appResultChannel:AgentSession['appResultChannel'];
+  let currentPrompt:(()=>readonly string[])|undefined;
   let fileSender: AgentSession['sendFileToChat'];
   let reminders: ReminderToolBackend | undefined;
   let partialEndpoint: { close(): Promise<void> } | undefined;
   try {
+    // The instance may have changed between the optimistic read and the lease.
+    if (JSON.parse(readFileSync(instancePath, 'utf8')).instance !== instance)
+      throw Error('RUNTIME_INSTANCE_MISMATCH');
     let prior = controller.journal.read();
-    if (prior?.phase === 'RELEASED') {
-      if (temporary && launch.action === prior.action)
+    if (prior?.phase === 'RELEASED' || controller.hasPendingSuccessor()) {
+      if (temporary && launch.action === prior?.action)
         throw Error('TERMINAL_TEMP_REQUIRES_NEW_LAUNCH');
       instance = controller.successor();
-      atomicPrivateWrite(instancePath, { instance, role: role.name, temporary });
-      if (temporary && existsSync(join(dir, 'identity-pin.json')))
-        unlinkSync(join(dir, 'identity-pin.json'));
       prior = undefined;
     }
     const generation = prior ? controller.resumeGeneration() : 1;
@@ -217,27 +250,20 @@ export async function prepareManagedAgent(
       credentialPath: profile.credentialPath,
       sessionMode: 'external',
       leaseToken: token,
-      requiredCapabilities: ['external-sessions-v1', 'root-first-identities-v1'],
+      requiredCapabilities: ['external-sessions-v1'],
     });
     closeClient = () => client.close();
-    const pinPath = join(dir, 'identity-pin.json');
-    const pin = existsSync(pinPath) ? JSON.parse(readFileSync(pinPath, 'utf8')) : undefined;
-    if (
-      pin &&
-      (pin.daemon !== profile.expectedInstanceId ||
-        pin.name !== role.identity ||
-        typeof pin.cid !== 'string')
-    )
-      throw Error('INVALID_IDENTITY_PIN');
+    const saved = readSavedAddress(dir, profile.expectedInstanceId, role.name);
     const runtime = new AgentOursRuntime(
       {
         instance,
         generation,
         daemon: profile.expectedInstanceId,
-        name: role.identity,
+        name: role.name,
+        firstName: role.identity,
         lifetime: temporary ? 'temporary' : 'permanent',
         action: launch?.action ?? prior?.action ?? randomUUID(),
-        expectedCid: pin?.cid,
+        expectedCid: saved,
         allowCreate: true,
         bio: role.bio,
         persona: role.persona,
@@ -267,26 +293,28 @@ export async function prepareManagedAgent(
         seat: startup.invite_id,
         action: startup.invite_id,
         redeem: async (attached) => {
+          const identity = await attached.currentIdentity();
+          if (samePrincipal(identity.address, startup.room_identity_cid)) {
+            await cowork.admitLocal(startup.room_id, { identity: identity.address, role: startup.role });
+            return { cid: startup.room_identity_cid };
+          }
           const secret = JSON.parse(readFileSync(path, 'utf8'));
-          if (
-            !matchesRoomSecret(secret, role)
-          )
-            throw Error('ROOM_SECRET_MISMATCH');
-          return attached.addContact({ invite: secret.invite });
+          if (!matchesRoomSecret(secret, role)) throw Error('ROOM_SECRET_MISMATCH');
+          const contact = await attached.addContact({ invite: secret.invite });
+          return { cid: canonicalAddress(contact.address) };
         },
         observe: async (agentCid) => {
-          const [contacts, observed] = await Promise.all([
-            client.listContacts(),
-            cowork.getRoom(startup.room_id),
-          ]);
+          const observed = await cowork.getRoom(startup.room_id);
           if (!observed || observed.identity_cid !== startup.room_identity_cid) return 'mismatch';
-          const seat = observed.seats.find((s) => s.invite_id === startup.invite_id);
-          if (seat && (seat.identity_cid !== agentCid || seat.role !== startup.role))
-            return 'mismatch';
-          return seat?.seat_state === 'active' &&
-            contacts.contacts.some((c) => c.container_id === startup.room_identity_cid)
-            ? 'established'
-            : 'pending';
+          const local = samePrincipal(agentCid, startup.room_identity_cid);
+          const seat = observed.seats.find(s => s.seat_state !== 'removed' &&
+            (local ? s.identity_cid === agentCid : s.invite_id === startup.invite_id));
+          if (!seat || seat.seat_state !== 'active') return 'pending';
+          if (seat.identity_cid !== agentCid || seat.role !== startup.role) return 'mismatch';
+          if (local) return 'established';
+          const contacts = await client.listContacts();
+          return contacts.contacts.some(c => canonicalAddress(c.address) === startup.room_identity_cid)
+            ? 'established' : 'pending';
         },
         discardSecret: async () => {
           if (existsSync(path)) unlinkSync(path);
@@ -296,28 +324,57 @@ export async function prepareManagedAgent(
     await runtime.prepare(room);
     if (role.roomMemberStartup) {
       const startup = role.roomMemberStartup;
+      const roomInputs = join(root, 'room-inputs');
+      mkdirSync(roomInputs, { recursive: true, mode: 0o700 });
       atomicPrivateWrite(
-        join(root, 'room-inputs', binderKey(startup.room_identity_cid, role.name) + '.ready.json'),
+        join(roomInputs, binderKey(startup.room_identity_cid, role.name) + '.ready.json'),
         { room: startup.room_id, invite: startup.invite_id, cid: runtime.snapshot.cid, generation },
       );
     }
-    if (!pin)
-      atomicPrivateWrite(pinPath, {
-        daemon: profile.expectedInstanceId,
-        name: role.identity,
-        cid: runtime.snapshot.cid,
-      });
+    if (!saved) saveAddress(dir, profile.expectedInstanceId, role.name, runtime.snapshot.cid!);
     const identities = new ApplicationIdentityStore(
       { instanceId: profile.expectedInstanceId },
       { path: join(dir, 'application.json') },
     );
-    await identities.add(role.identity);
+    await identities.add(agentIdOf(runtime.snapshot.cid)!);
     const bridgeDir = join(stateDir, '.ours-bridge');
     mkdirSync(bridgeDir, { recursive: true, mode: 0o700 });
     const capability = randomBytes(32).toString('hex'),
       socket = privateSocketPath(join(bridgeDir, `g${generation}.sock`));
     const cwd = role.cwd && existsSync(role.cwd) ? resolve(role.cwd) : resolve(stateDir);
+    const privateState = [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), join(stateRoot(), 'assistant-chat'), profile.configPath, profile.credentialPath];
+    let greetingKey:string|undefined;
+    const personalRuntime = () => {
+      const assignment = taskToolBinding(role, stateDir, runtime.snapshot.cid);
+      return {
+        role: role.name, name: runtime.agentName, dir: stateDir, cid: runtime.snapshot.cid ?? '', generation, capability,
+        task: !!assignment, assignment, appResultChannel:()=>appResultChannel?.(), promptIds:()=>currentPrompt?.()??[],
+      };
+    };
+    const { managedChatMember, activateAgentChat, verifiedAgentBinding } = await import('../assistant-chat/agent-scope.js');
+    const chatMember = managedChatMember.getStore();
+    const personal = () => role.name==='Assistant' ? verifiedChatBinding(personalRuntime())
+      : chatMember&&!temporary&&!role.roomMemberStartup ? verifiedAgentBinding(personalRuntime()) : undefined;
+    const ordinary = currentChatFileHandler({ role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender, privateState });
     const endpoint = await startMcpEndpoint({
+      currentTurn: () => currentPrompt?.(),
+      messages: (turn,source) => observeMessages?.(turn,source),
+      managedRuntime: () => {
+        const bound = personalRuntime();
+        if (runtime.snapshot.generation !== generation || !['READY','SERVING'].includes(runtime.snapshot.phase)) return;
+        try { agentActor(bound); return bound; } catch { return; }
+      },
+      teamInputs: async (id,team,brains) => (await import('../application/team-launch.js')).taskTeamInputs(configPath,id,team,brains),
+      teamStart: async (taskId, assertCurrent) => {
+        await (await import('../application/team-launch.js')).preflightTeam(taskId, configPath);
+        const { TaskRoomApplicationService } = await import('../application/task-room-service.js');
+        assertCurrent();
+        const result = await new TaskRoomApplicationService(configPath).ensureTaskWork({
+          actor: agentActor(personalRuntime()), taskId, deferLayoutStart: true,
+        });
+        return result.status;
+      },
+      teamReadiness: async (brains) => (await import('../application/team-probes.js')).readTeamReadiness(configPath,brains),
       socket,
       capability,
       generation,
@@ -325,23 +382,69 @@ export async function prepareManagedAgent(
       client,
       identities,
       remoteDaemonFiles: true,
-      privateState: [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), profile.configPath, profile.credentialPath],
+      privateState,
       reminders: () => reminders,
       task: () => taskToolBinding(role, stateDir, runtime.snapshot.cid),
-      status: () => statusToolBinding(role, stateDir, runtime.snapshot.cid),
-      currentChatFile: currentChatFileHandler({
-        role, cwd, store: new ArtifactStore(stateDir), sender: () => fileSender,
-        privateState: [privateRuntimeRoot(), join(stateRoot(), 'private-file-delivery'), profile.configPath, profile.credentialPath],
-      }),
+      status: () => {
+        const base=statusToolBinding(role,stateDir,runtime.snapshot.cid,runtime.agentName),bound=personal();
+        if(!bound)return base;
+        return {...base,personal:bound,attachment:async id=>{
+          const s=openChat(stateRoot());
+          try{
+            const [file]=staged(s,bound.scope,'assistant',[id]);
+            return {id,name:file.name,media_type:file.mime,size:file.size,sha256:file.sha256};
+          }finally{s.close()}
+        }};
+      },
+      personal,
+      chatTools:()=>!!chatMember&&!temporary&&supportsPersonalTools(role.name,stateDir),
+      currentChatFile: async (input, extra, files) => {
+        if (personal()) throw Error('Use fleet_assistant_stage_file and fleet_assistant_publish for the personal conversation');
+        return ordinary(input, extra, files);
+      },
+      stage: async (input, extra, files) => {
+        const bound = personal();
+        if (!bound || !fileSender) throw Error('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
+        const path = chatFilePath(cwd, input.path);
+        if (privateState.some(p => path === resolve(p) || path.startsWith(resolve(p) + '/'))) throw Error('PRIVATE_STATE_CANNOT_BE_SENT');
+        return fileSender(input, extra.signal, async ctx => {
+          const file = await stageFromBridge(bound, input, () => files.readChatFile(input.path, extra), privateState);
+          return { ...ctx, ...file, mimeType: file.mime };
+        }, role.permissions, 'stage');
+      },
     });
     partialEndpoint = endpoint;
     const descriptor = join(bridgeDir, 'descriptor.json');
-    atomicPrivateWrite(descriptor, { socket, capability, generation, role: role.name, identity: role.identity, cid: runtime.snapshot.cid });
+    atomicPrivateWrite(descriptor, { socket, capability, generation, role: role.name, identity: role.identity, name: runtime.agentName, cid: runtime.snapshot.cid,
+      address: runtime.snapshot.cid, principalCid: principalCidOf(runtime.snapshot.cid!) });
+    if (chatMember && !temporary && !role.roomMemberStartup && isSessionBackend(role.session)) {
+      try {
+        activateAgentChat(personalRuntime(), chatMember);
+      } catch (error) {
+        // Keep the supervised agent available. Never log the proof, raw JSON or credentials.
+        const reason = error instanceof SyntaxError ? 'invalid chat record' : 'binding could not be verified';
+        console.warn(`Personal chat unavailable for ${role.name}: ${reason}.`);
+      }
+    } else if (chatEnabled() && role.name === 'Assistant' && stateDir === join(stateRoot(),'agents','Assistant')
+        && !personalRuntime().task && isSessionBackend(role.session)) activateChat(personalRuntime());
     return {
       runtime,
       descriptor,
       readFileReference: endpoint.readFileReference,
-      privatePaths: [root, profile.configPath, profile.credentialPath, join(stateRoot(), 'private-file-delivery')],
+      privatePaths: [root, ...privateState],
+      personalText:personal()?.personalText,
+      beginGreeting:(creation)=>{
+        if(role.name==='Assistant'||temporary||!chatMember?.personalScope)return;
+        try{return greetingKey=pendingGreeting(personal(),creation)}
+        catch{return undefined}
+      },
+      endGreeting:(output)=>{
+        const key=greetingKey;
+        greetingKey=undefined;
+        if(!key||output===undefined)return;
+        try{publishIntroduction(personal(),key,output)}catch{/* A closed chat never blocks startup. */}
+      },
+      setPersonalPrompt: (current,observe,channel)=>{currentPrompt=current;observeMessages=observe;appResultChannel=channel},
       setFileDelivery: sender => { fileSender = sender; },
       setReminders: backend => { reminders = backend; },
       close: async (terminal) => {
@@ -377,6 +480,8 @@ export async function prepareManagedAgent(
 /** Explicit trusted inventory migration: read and pin existing permanent CID, never bind. */
 export async function preparePermanentAssignment(
   role: ResolvedRole,
+  guard?:()=>void,
+  beforeReuse?: () => void,
 ): Promise<'verified' | 'unverified'> {
   const profile = readClientProfile({ ...process.env, ...role.env });
   if (!profile) throw Error('MANAGED_OURS_REQUIRES_EXPLICIT_DAEMON_PROFILE');
@@ -386,32 +491,24 @@ export async function preparePermanentAssignment(
     credentialPath: profile.credentialPath,
     sessionMode: 'external',
     leaseToken: randomUUID(),
-    requiredCapabilities: ['external-sessions-v1', 'root-first-identities-v1'],
+    requiredCapabilities: ['external-sessions-v1'],
     env: {},
   });
   try {
+    guard?.();
     const rows = await client.listIdentities(),
-      row = rows.find((r) => r.name === role.identity);
+      dir = join(privateRuntimeRoot(), binderKey(profile.expectedInstanceId, role.name)),
+      saved = readSavedAddress(dir, profile.expectedInstanceId, role.name),
+      row = rows.find((r) => saved ? canonicalAddress(r.address) === saved : r.name === role.identity);
+    guard?.();
     if (!row) return 'unverified';
-    if (!('cid' in row) || row.kind !== 'role' || row.temp)
-      throw Error('PERMANENT_ASSIGNMENT_NOT_A_ROLE');
-    const dir = join(privateRuntimeRoot(), binderKey(profile.expectedInstanceId, role.identity));
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const path = join(dir, 'identity-pin.json');
-    if (existsSync(path)) {
-      const old = JSON.parse(readFileSync(path, 'utf8'));
-      if (
-        old.cid !== row.cid ||
-        old.daemon !== profile.expectedInstanceId ||
-        old.name !== role.identity
-      )
-        throw Error('PERMANENT_ASSIGNMENT_PIN_MISMATCH');
-    } else
-      atomicPrivateWrite(path, {
-        daemon: profile.expectedInstanceId,
-        name: role.identity,
-        cid: row.cid,
-      });
+    beforeReuse?.();
+    if (row.type !== 'agent' || row.principal !== 'default' || row.temporary)
+      throw Error('PERMANENT_ASSIGNMENT_NOT_AN_AGENT');
+    if (!saved) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      saveAddress(dir, profile.expectedInstanceId, role.name, row.address);
+    }
     return 'verified';
   } finally {
     try { await client.releaseLease(); } finally { await client.close(); }
@@ -439,7 +536,7 @@ export async function releaseManagedAgent(role: ResolvedRole, expected?: { cid: 
   const profile = readClientProfile({ ...process.env, ...role.env });
   if (!profile) throw Error('MANAGED_OURS_REQUIRES_EXPLICIT_DAEMON_PROFILE');
   const root = privateRuntimeRoot(),
-    dir = join(root, binderKey(profile.expectedInstanceId, role.identity));
+    dir = join(root, binderKey(profile.expectedInstanceId, role.name));
   if (!existsSync(join(dir, 'instance.json'))) {
     if (expected) throw Error('MEMBER_RUNTIME_RETIREMENT_MISSING');
     return;
@@ -459,12 +556,12 @@ export async function releaseManagedAgent(role: ResolvedRole, expected?: { cid: 
   const controller = await RuntimeController.acquire(
     root,
     profile.expectedInstanceId,
-    role.identity,
+    role.name,
     instance.instance,
   );
   try {
     const state = controller.journal.read();
-    if (expected && (!state || state.name !== role.identity || state.daemon !== profile.expectedInstanceId
+    if (expected && (!state || state.name !== role.name || state.daemon !== profile.expectedInstanceId
         || state.instance !== instance.instance || state.lifetime !== 'temporary' || instance.temporary !== true
         || state.cid !== expected.cid || state.action !== expected.action))
       throw Error('MEMBER_RUNTIME_RETIREMENT_MISMATCH');
@@ -478,7 +575,7 @@ export async function releaseManagedAgent(role: ResolvedRole, expected?: { cid: 
       credentialPath: profile.credentialPath,
       sessionMode: 'external',
       leaseToken: owner.token,
-      requiredCapabilities: ['external-sessions-v1', 'root-first-identities-v1'],
+      requiredCapabilities: ['external-sessions-v1'],
     });
     try {
       const runtime = new AgentOursRuntime(
@@ -487,6 +584,7 @@ export async function releaseManagedAgent(role: ResolvedRole, expected?: { cid: 
           generation: state.generation,
           daemon: state.daemon,
           name: state.name,
+          firstName: role.identity,
           lifetime: state.lifetime,
           action: state.action,
           allowCreate: false,

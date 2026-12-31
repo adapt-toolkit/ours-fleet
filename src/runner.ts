@@ -1,6 +1,15 @@
+import { agentIdOf } from './ours-address.js';
+import { denyManagedLaunch } from './application/team-authority.js';
+import { requirePermissionPolicy } from './permissions.js';
+import { resolveConfigPath } from './paths.js';
+export { resolveConfigPath } from './paths.js';
+import { bindAssistantSession, markFirstAttempt, launchEvidence } from './assistant-chat/session-binding.js';
+import { continuation } from './application/continuation.js';
 import { readProvenance } from './creation.js';
+import { startOwnerDelivery } from './assistant-chat/delivery.js';
 import { sessionIdentityCid, startStatusLedger } from './statuses/status-ledger.js';
-import { firstManagedSessionMayStart, managedRecoveryPath, readManagedRecovery, writeManagedRecovery, type ManagedRecovery } from './managed-recovery.js';
+import { retainedConversation } from './session/retained-conversation.js';
+import { readManagedRecovery, writeManagedRecovery, type ManagedRecovery } from './managed-recovery.js';
 import { StartupTelemetry } from './startup-telemetry.js';
 import { managedStartupPrompt, managedTaskPrompt, worklogRecordsPriorWork } from './startup-prompt.js';
 import { createLayoutControl } from './rooms-tasks/layout-control.js';
@@ -10,7 +19,7 @@ import { prepareManagedAgent, releaseManagedAgent, taskToolBinding } from './age
 import { startPermissionProjection } from './statuses/permission-projection.js';
 import { prepareManagedHarness } from './agent-ours/harness.js';
 import { prepareManagedCliLaunch } from './managed-cli.js';
-import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
@@ -20,7 +29,7 @@ import {
   loadConfig, findRole, isolationContextFor, resolveSnapshotMonitor, resolvePermissions,
   type ResolvedRole,
 } from './config.js';
-import { getAdapter } from './harness/registry.js';
+import { getAdapter, startsNewConversation } from './harness/registry.js';
 import {
   createMonitor, probeIdentityPresence,
   type MonitorDeps, type MonitorHandle, type MonitorOpts, type FetchLike,
@@ -42,14 +51,14 @@ import {
   ACP_CANCEL_DEADLINE_EXCEEDED, CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED,
   classifyShellStatus,
 } from './session/types.js';
-import { sessionBackendCapabilities, type AgentSession, type ExitRecord, type TurnResult } from './session/types.js';
+import { PermissionStartupError, sessionBackendCapabilities, type AgentSession, type ExitRecord, type TurnResult } from './session/types.js';
 import { bindRoleReminders } from './reminders/runtime.js';
 import type { ReminderManager } from './reminders/manager.js';
 import type {
   AgentSessionAdapter, AgentSessionStartOptions,
 } from './harness/agent-session.js';
 import {
-  effectiveModelForRole, modelRecoveryHeld, reconcileModelRecovery, recordModelFailure,
+  effectiveModelForRole, modelRecoveryHeld, reconcileModelRecovery, recordModelFailure, recordModelSuccess,
   classifyFailureText,
 } from './model-recovery.js';
 import { rotateWorklog } from './worklog.js';
@@ -60,20 +69,19 @@ import {
 } from './owner-channel/binder.js';
 import { RoleTurnArbiter } from './session/arbiter.js';
 import {
-  ScheduledLoopManager, type ScheduledLoopManagerHandle,
-} from './loops/manager.js';
-import {
   FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV,
-  type ManagedFleetSpawnResult,
 } from './fleet-proxy.js';
-import type { SpawnOpts } from './spawn.js';
 import { effectivePermissionMode } from './permissions.js';
 import { assertModelPinReachesChild, effectiveRoleModel, repinModelEnv } from './model-env.js';
 import {
   archiveTempState, markTempSupervisorActive, requestedTempStopReason, readTempSupervisor,
+  markDurableSession, clearRequestedTempStop,
   type TempTerminationReason,
 } from './temp-lifecycle.js';
 import { FleetCommandAuditStore } from './fleet-command-audit.js';
+import { assertFleetAdmission } from './external-worker-fence.js';
+import { FLEET_ROLE_SKILLS, installDefaultRoleSkills } from './role-skills.js';
+import { packagedPresetRoot } from './preset-bootstrap.js';
 
 export interface RunnerDeps {
   prepareAgentOurs: typeof prepareManagedAgent;
@@ -102,10 +110,6 @@ export interface RunnerDeps {
     stateDir: string, session: AgentSession, log: (line: string) => void,
   ): Pick<RoleControlServer,
     'start' | 'close' | 'setFleetSpawner' | 'setFleetAuditor' | 'setOwnerChannel' | 'setConfigReloader' | 'setLoopManager'> & Partial<Pick<RoleControlServer, 'setLayoutControl' | 'setCorrespondence' | 'setFileReferenceReader'>>;
-  /** Construct scheduled-loop execution (injectable for fail-closed startup tests). */
-  createLoopManager(
-    ...args: ConstructorParameters<typeof ScheduledLoopManager>
-  ): ScheduledLoopManagerHandle;
   /** Acquire the cross-process owner-channel binder lease before replacing the control socket. */
   acquireOwnerBinder(stateDir: string, role: string, identity: string): Promise<OwnerBinderLease>;
   /** Ask the still-authenticated predecessor to emit the fixed recovery notice. */
@@ -146,7 +150,6 @@ const defaultDeps = (): RunnerDeps => ({
   createOwnerChannel: opts => new OwnerChannel(opts),
   startAgentSession: (adapter, options) => adapter.start(options),
   createControlServer: (stateDir, session, log) => new RoleControlServer(stateDir, session, log),
-  createLoopManager: (...args) => new ScheduledLoopManager(...args),
   acquireOwnerBinder: (stateDir, role, identity) => acquireOwnerBinderLease(
     stateDir, role, identity),
   reportOwnerStartupFailure: async stateDir => {
@@ -220,7 +223,7 @@ export function managedFleetProxyEnv(
 /**
  * The environment a managed harness child actually receives, checked at the one
  * point where it is composed. `role.env` deliberately wins over harness prep,
- * which is exactly how a stale fleet-wide model pin used to outrank the model
+ * except for adapter-owned runtime keys. A stale fleet-wide pin used to outrank the model
  * the role was spawned with — so the model pin is verified here rather than
  * trusted, and a disagreement stops the launch instead of being reported as a
  * success (see src/model-env.ts).
@@ -228,44 +231,11 @@ export function managedFleetProxyEnv(
 export function harnessChildEnv(
   role: ResolvedRole, launchEnv: Record<string, string> | undefined, stateDir: string,
 ): Record<string, string> {
-  const env = { ...(launchEnv ?? {}), ...managedFleetProxyEnv(role, stateDir) };
-  // CODEX_PATH selects the underlying runtime, not a bypass around Fleet's proxy.
-  if (role.harness === 'codex' && role.session === 'acp'
-      && launchEnv?.OURS_FLEET_CODEX_ACP_MANIFEST && launchEnv.CODEX_PATH) {
-    env.CODEX_PATH = launchEnv.CODEX_PATH;
-    env.OURS_FLEET_REAL_CODEX_PATH = role.env?.CODEX_PATH
-      ?? launchEnv.OURS_FLEET_REAL_CODEX_PATH ?? '';
-  }
+  const session = getAdapter(role.harness).agentSession;
+  const runtime = session.protectedLaunchEnvironment?.(role, launchEnv ?? {});
+  const env = managedFleetProxyEnv({ ...role, env: { ...launchEnv, ...role.env, ...runtime } }, stateDir);
   assertModelPinReachesChild(role, env);
   return env;
-}
-
-/**
- * Execute a typed proxy request in the caller's supervisor. Dynamic imports
- * avoid a runner↔spawn initialization cycle (spawn imports runner constants).
- */
-async function executeManagedSpawn(
-  caller: ResolvedRole, configPath: string | undefined, requested: SpawnOpts,
-  log: (line: string) => void,
-): Promise<ManagedFleetSpawnResult> {
-  const runtimeBinPath = (() => {
-    try { return realpathSync(process.argv[1]); } catch { return process.argv[1]; }
-  })();
-  const [{ RoleCreationService }, { pickBackend }, { WatchdogServiceManager }] = await Promise.all([
-    import('./application/role-creation-service.js'), import('./supervisor/index.js'),
-    import('./watchdog/service.js'),
-  ]);
-  const service = new RoleCreationService({ configPath,
-    ops: { backend: pickBackend(), binPath: runtimeBinPath, log,
-      watchdogService: new WatchdogServiceManager() },
-    binPath: runtimeBinPath, journal: false });
-  const result = await service.createManaged(caller, requested);
-  log(`[${caller.name}] managed fleet proxy spawned ${result.lifetime} role ${result.role} `
-    + `harness=${result.harness} session=${result.session} `
-    + `model=${result.model ?? '(harness default)'} `
-    + `permission=${result.permissionMode!.fleetMode} `
-    + `native=${result.permissionMode!.nativeMode}`);
-  return result;
 }
 
 /**
@@ -355,6 +325,7 @@ export interface TerminationRecord {
 }
 
 export interface RestartLedger {
+  startupFailure?: 'permissions' | 'adapter';
   version: 1;
   consecutiveImmediateFailures: number;
   lastReason: string;
@@ -489,6 +460,21 @@ export function resetRestartLedger(dir: string): void {
   });
 }
 
+/** Failures only the removed team plan comparisons recorded, as the runner writes them. */
+const REMOVED_TEAM_CHECK =
+  /^team_(?:plan_changed|launch_(?:changed|source|snapshot|role|[a-z]+:(?:changed|account_changed))) after /;
+
+/**
+ * Release a mission member that an earlier version held down over a team plan
+ * comparison, so that updating is enough to bring it back. Other holds stay.
+ */
+export function releaseRemovedCheckHold(dir: string): boolean {
+  const ledger = readRestartLedger(dir);
+  if (ledger.circuit !== 'open' || !REMOVED_TEAM_CHECK.test(ledger.lastReason)) return false;
+  resetRestartLedger(dir);
+  return true;
+}
+
 /** Filename spawnTemp writes into a temp agent dir to carry the fleet start-stagger. */
 export const START_STAGGER_FILE = '.start-stagger-ms';
 
@@ -554,6 +540,7 @@ export function loadTempRole(name: string): ResolvedRole {
   const p = join(agentDir(name, true), 'role.yaml');
   if (!existsSync(p)) throw new Error(`temp role '${name}' has no snapshot at ${p}`);
   const role = parse(readFileSync(p, 'utf8')) as ResolvedRole;
+  role.approvalSource ??= 'unknown';
   // Upgrade snapshots written before monitor.mode/interrupt existed. A snapshot
   // with no monitor block keeps the historical native/no-supervisor behavior.
   if (role.monitor) role.monitor = resolveSnapshotMonitor(role.monitor);
@@ -561,24 +548,9 @@ export function loadTempRole(name: string): ResolvedRole {
   return role;
 }
 
-/**
- * Fall back to the config path applyRole() recorded at the last up/restart/spawn
- * for this role. systemd's shared unit template (`ours-fleet-agent@.service`)
- * execs `_run <name>` with no -c on every restart, so a role brought up from a
- * non-default config (`ours-fleet up -c custom.yaml`) would otherwise silently
- * resolve against the default ~/fleet.yaml on its very first restart and fail
- * with "no such role". An empty/missing marker means "use the default", same as
- * no -c was ever given.
- */
-export function resolveConfigPath(dir: string, explicit?: string): string | undefined {
-  if (explicit) return explicit;
-  const marker = join(dir, '.config-path');
-  if (!existsSync(marker)) return undefined;
-  return readFileSync(marker, 'utf8').trim() || undefined;
-}
-
 /** What one child session did, so the supervising loop can decide what follows. */
 export interface AttemptResult {
+  startupFailure?: RestartLedger['startupFailure'];
   elapsedSecs: number;
   exit: ExitRecord;
   /** Whether this attempt threw away resume state to start fresh. */
@@ -635,7 +607,10 @@ export async function runOnce(
     role = findRole(cfg, name);
     staggerMs = cfg.startStaggerMs;
   }
-  const effectiveModel = effectiveModelForRole(dir, role);
+  requirePermissionPolicy(role);
+  // Model recovery selects only from the declared chain and repins the harness environment.
+  const declaredRole = role;
+  const effectiveModel = effectiveModelForRole(dir, declaredRole);
   if (effectiveModel !== role.model) {
     deps.log(`[${name}] model recovery drift: declared=${role.model ?? '(none)'} effective=${effectiveModel}`);
     // The env pin has to move with it. A down-shift that changed only
@@ -660,24 +635,21 @@ export async function runOnce(
   const durableTask = Boolean(readTempSupervisor(dir)?.taskOwner);
   const retainedManaged = durableTask || Boolean(deps.suspendOnStop && adapter.supportsResume);
   const sidFile = join(dir, '.session-id');
-  const backendSidFile = join(dir, role.session === 'codex-app-server' ? '.session-id' : '.acp-session-id');
-  let recovery = retainedManaged ? readManagedRecovery(dir) : undefined;
-  // Native Codex shares .session-id with the runner's pre-launch UUID, so file
-  // existence alone is not evidence that its first backend thread was created.
-  const firstSessionRetry = retainedManaged && existsSync(join(dir, '.booted'))
-    && (!existsSync(backendSidFile) || (role.session === 'codex-app-server' && recovery?.session === 'pending'))
-    && firstManagedSessionMayStart(dir);
-  if (retainedManaged && existsSync(join(dir, '.booted'))
-      && (!existsSync(sidFile) || !existsSync(backendSidFile)) && !firstSessionRetry)
-    throw Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
+  if (durableTask && !adapter.supportsResume) throw Error('TASK_HARNESS_RESUME_UNSUPPORTED');
+  const retained = temp && retainedManaged ? retainedConversation(dir, role.session, 'runner') : undefined;
+  let recovery = retained ? retained.proof : retainedManaged ? readManagedRecovery(dir) : undefined;
+  const permanentMode=temp ? undefined : continuation(role);
   if (!existsSync(sidFile)) writeFileSync(sidFile, randomUUID() + '\n');
+  if (permanentMode==='first') markFirstAttempt(dir,role);
+  const evidence=temp ? undefined : launchEvidence(dir,role,permanentMode);
   const sessionId = readFileSync(sidFile, 'utf8').trim();
   const bootedFile = join(dir, '.booted');
   const exitFile = join(dir, '.exit-status');
   const booted = existsSync(bootedFile);
-  if (durableTask && !adapter.supportsResume) throw Error('TASK_HARNESS_RESUME_UNSUPPORTED');
-  const mode: 'fresh' | 'resume' = booted && adapter.supportsResume && !firstSessionRetry ? 'resume' : 'fresh';
-  const requireResume = retainedManaged && mode === 'resume';
+  const mode: 'fresh' | 'resume' = permanentMode
+    ? permanentMode==='resume' ? 'resume' : 'fresh'
+    : retained?.mode ?? (booted && adapter.supportsResume ? 'resume' : 'fresh');
+  const requireResume = (!temp || retainedManaged) && mode === 'resume';
   if (retainedManaged && !recovery) {
     // Older admitted sessions have no cursor. Continue once, without replaying
     // their assignment; fresh sessions record intent before the first attempt.
@@ -698,6 +670,16 @@ export async function runOnce(
   writeFileSync(bootedFile, `${new Date(deps.now()).toISOString()} ${mode}\n`);
 
   const runCwd = role.cwd && existsSync(role.cwd) ? role.cwd : dir;
+  // A configured Agent's default skills (the Assistant's personal-assistant and self-reminders, and Fleet's own
+  // ours-onboarding-tour guide), in its own directory where its harness discovers them; a failure is reported and does
+  // not keep the Agent from starting.
+  if (!temp) {
+    const log = (line: string) => deps.log(`[${name}] ${line}`);
+    try { installDefaultRoleSkills(role, runCwd, dir, log); }
+    catch (error) { deps.log(`[${name}] default skills could not be installed: ${(error as Error)?.message ?? error}`); }
+    try { installDefaultRoleSkills(role, runCwd, dir, log, join(packagedPresetRoot(), 'fleet-skills'), FLEET_ROLE_SKILLS); }
+    catch (error) { deps.log(`[${name}] Fleet skills could not be installed: ${(error as Error)?.message ?? error}`); }
+  }
   role = { ...role, monitor: { ...role.monitor, mode: 'fleet' } };
   // Native policy for Fleet commands run from the harness command sandbox. This
   // is the same step for configured, spawned and task-room agents alike.
@@ -748,7 +730,7 @@ export async function runOnce(
   }
 
   startupTelemetry.mark('identity_prepare_started');
-  const managedService = await deps.prepareAgentOurs(role, dir, opts.identityLifetime ? opts.identityLifetime === 'temporary' : temp);
+  const managedService = await deps.prepareAgentOurs(role, dir, opts.identityLifetime ? opts.identityLifetime === 'temporary' : temp, configPath);
   startupTelemetry.mark('identity_ready');
   let layoutRetiring = false;
   // Self-reminders live and die with this attempt's runtime binding: every exit
@@ -757,7 +739,7 @@ export async function runOnce(
   let selectedHealth: SelectedDaemonHealthLease | undefined;
   try {
   const managedHarness = prepareManagedHarness(role, dir, runCwd, managedService.descriptor,
-    { ...harnessChildEnv(role, launch.env, dir), ...subscription?.env });
+    { ...harnessChildEnv(role, launch.env, dir), ...subscription?.env }, !temp && managedService.personalText === true);
   // Start-stagger: space this launch at least start_stagger_ms after the previous
   // agent launch across the whole host, so a burst of boots (systemd starts every
   // user unit concurrently on boot; `ours-fleet up`/restart-all bulk-start) does not
@@ -790,7 +772,7 @@ export async function runOnce(
     );
     if (action.kind === 'advance') {
       modelRecovery = 'advance';
-      deps.log(`[${name}] MODEL DOWN-SHIFT ${action.from} -> ${action.to}; restarting with resume`);
+      deps.log(`[${name}] MODEL DOWN-SHIFT ${action.from} -> ${action.to}; requesting restart`);
       void sessionHandle?.close();
       return true;
     } else if (action.kind === 'hold') {
@@ -804,7 +786,7 @@ export async function runOnce(
   const monitorOwner = role.monitor?.mode === 'fleet' ? 'fleet' : 'native';
   const resetMonitorCursor = recordMonitorOwner(dir, monitorOwner);
   const monitor = monitorOwner === 'fleet' ? deps.createMonitor({
-    name, identity: role.identity, agentDir: dir, cfg: role.monitor,
+    name, agentId: agentIdOf(managedService.runtime.snapshot.cid)!, agentDir: dir, cfg: role.monitor,
     deps: resolvedMonitorDeps,
   }) : null;
   // Injected legacy probes keep their test/embedding contract. Production uses
@@ -842,7 +824,6 @@ export async function runOnce(
   let sessionClosed = false;
   let ownerChannel: OwnerChannelHandle | undefined;
   let ownerBinder: OwnerBinderLease | undefined;
-  let loopManager: ScheduledLoopManagerHandle | undefined;
   let arbiter: RoleTurnArbiter | undefined;
   let recoveryController: RoleRecoveryController | undefined;
   let reloadLoopConfig: (() => Promise<{ changed: boolean; loops: number }>) | undefined;
@@ -856,14 +837,22 @@ export async function runOnce(
     for (const key of role.retiredPermissions ?? [])
       deps.log(`[${name}] warning: permissions.${key} is retired and ignored — every permission request `
         + `waits for the Owner's answer in the session or the feed`);
+    const owner = temp ? readTempSupervisor(dir)?.taskOwner : undefined;
+    if (owner?.layout) {
+      await (await import('./application/team-launch.js')).checkTeamSession(
+        owner, declaredRole, subscription?.pin, resolveConfigPath(dir, configPath));
+      if (!taskSupervisorMayRun(name)) throw Error('TASK_SUPERVISOR_RETIRED');
+    }
     startupTelemetry.mark('harness_starting');
     agentSession = await managedService.runtime.startHarness(() => deps.startAgentSession(adapter.agentSession, {
       managedOurs: managedHarness.ours,
       role, prep,
       launch: { ...launch, argv: wrappedArgv, env: managedHarness.env },
-      cwd: runCwd, stateDir: dir, mode, requireResume, deferRecoveredPrompts: true, permissions: perms,
+      cwd: runCwd, stateDir: dir, mode, requireResume, evidence, deferRecoveredPrompts: true, persistent: !temp, permissions: perms,
       permissionMode: effectivePermissionMode(role), log: deps.log,
     }));
+    if (!temp) bindAssistantSession(dir, role, 'ready', evidence?.replacement);
+    managedService.setPersonalPrompt?.(agentSession.personalPromptIds?.bind(agentSession)??(()=>[]), agentSession.observeMessages?.bind(agentSession), agentSession.appResultChannel?.bind(agentSession));
     managedService.setFileDelivery?.(agentSession.sendFileToChat?.bind(agentSession));
     startupTelemetry.mark('harness_ready');
     saveRecovery({ session: 'established' });
@@ -884,11 +873,15 @@ export async function runOnce(
       if (event.kind !== 'error' || !event.text || event.origin?.kind === 'stall-watchdog') return;
       const evidence = classifyFailureText(
         event.text, sessionBackend, new Date(deps.now()).toISOString());
-      if (evidence) resolvedMonitorDeps.onFailureEvidence?.(evidence);
+      // Errors from a live session override must not move the configured chain.
+      if (evidence && role.model_chain) resolvedMonitorDeps.onFailureEvidence?.({
+        ...evidence, model: agentSession?.snapshot().runtimeModel?.value ?? role.model,
+      });
     });
     const unsubscribeTelemetry = agentSession.subscribeConversation?.(event => startupTelemetry.observe(event));
     const unsubscribeStartup = agentSession.subscribeConversation?.(event => {
       if (event.kind !== 'turn.completed' || !('outcome' in event.payload) || event.payload.outcome !== 'completed') return;
+      if (role.model_chain && !modelRecovery) recordModelSuccess(dir, role);
       successfulTurnObserved = true;
       if (startupRecoveryAllowed) {
         sessionStartupComplete = true;
@@ -913,7 +906,7 @@ export async function runOnce(
       const cid = sessionIdentityCid(dir);
       if (!cid) return undefined;
       const task = taskToolBinding(role, dir, cid);
-      return { identityCid: cid, role: role.name, ...(role.identity ? { displayName: role.identity } : {}), ...(task ? { taskId: task.taskId } : {}) };
+      return { identityCid: cid, role: role.name, displayName: managedService.runtime.agentName, ...(task ? { taskId: task.taskId } : {}) };
     } }, line => deps.log(`[${name}] ${line}`));
     unsubscribeRecovery = () => { unsubscribeFailure(); unsubscribeStartup?.(); unsubscribeTelemetry?.(); unsubscribeContinuity?.(); permissions.stop(); };
     if (role.owner_channel) {
@@ -940,6 +933,7 @@ export async function runOnce(
       if (role.owner_channel) ownerChannel = deps.createOwnerChannel({
         role: name,
         harness: role.harness,
+        localCommands: launch.localCommands,
         config: role.owner_channel,
         session: arbiter,
         startupPending: () => !sessionStartupComplete,
@@ -951,7 +945,7 @@ export async function runOnce(
       });
       control = deps.createControlServer(dir, arbiter, deps.log);
       if (managedService.readFileReference) control.setFileReferenceReader?.(managedService.readFileReference);
-      control.setCorrespondence?.({contacts:()=>managedService.runtime.readContacts(),history:query=>managedService.runtime.readHistory(query)});
+      control.setCorrespondence?.({channelContacts:()=>managedService.runtime.readChannelContacts(),contacts:()=>managedService.runtime.readContacts(),history:query=>managedService.runtime.readHistory(query)});
       control.setFleetAuditor(ownerChannel ? {
         begin: (requestId, argv) => ownerChannel!.beginFleetCommandAudit!(requestId, argv),
         finish: input => ownerChannel!.finishFleetCommandAudit!(input),
@@ -979,19 +973,9 @@ export async function runOnce(
       unsubscribeRecovery?.();
       throw error;
     }
-    if (!role.roomMemberStartup) control.setFleetSpawner(async requested => {
-      const event = await executeManagedSpawn(role, configPath, requested, deps.log);
-      // Room-member launches are collected with their Task/Room transaction so
-      // causal delivery is Task → Room → Agents → Room active → Task active.
-      if (!requested.roomMemberStartup && role.owner_channel && ownerChannel?.notifyFleetSpawn) {
-        try { await ownerChannel.notifyFleetSpawn(event); }
-        catch (error) {
-          deps.log(`[${name}] Agent lifecycle notice delivery failed: `
-            + `${(error as Error)?.message ?? String(error)}`);
-        }
-      }
-      return event;
-    });
+    // Older clients still use this RPC. A caller-supplied spawn cannot
+    // establish the approval held by the Assistant team worker.
+    if (!role.roomMemberStartup) control.setFleetSpawner(async () => denyManagedLaunch());
     // Recovered prompts may run the managed Fleet CLI immediately. Start them
     // only now that the control socket, audit and spawn handlers are live, and
     // never for a role being stopped: they stay durable for its next start.
@@ -1042,17 +1026,26 @@ export async function runOnce(
     // The worklog is continuity input only when it records work. It outlives `.booted`,
     // which a rotation to a fresh conversation clears, so the log itself is the evidence.
     const priorWork = worklogRecordsPriorWork(dir);
-    const firstPrompt = managedStartupPrompt(dir, mode, priorWork);
+
     // Wait for the first turn's TERMINAL result. An agent that accepts the
     // startup prompt and then refuses it has not started; logging the role as
     // up would hide a role that never completed its readiness turn.
     const retainedResume = retainedManaged && mode === 'resume' && recoveryBefore?.readiness === true;
+    const greeting=retainedResume||temp?undefined:managedService.beginGreeting?.(readProvenance(dir));
+    const firstPrompt=managedStartupPrompt(dir,mode,priorWork,greeting?{key:greeting,name}:undefined);
     if (!retainedResume) startupTelemetry.mark('startup_submitted');
     // The backend already verified the saved conversation. Resuming a managed
     // member admits new wakes/console input without replaying startup or work.
     const starting: Promise<TurnResult> = retainedResume
       ? Promise.resolve({ accepted: false, succeeded: true, outcome: 'completed', detail: 'retained backend resumed; no readiness prompt submitted' })
-      : arbiter.submitPrompt(firstPrompt, { origin: { kind: 'startup' } });
+      : arbiter.submitPrompt(firstPrompt, { origin: { kind: 'startup' } })
+          .then(result=>{
+            if(greeting)managedService.endGreeting?.(result.succeeded&&result.outcome==='completed'?result.output:undefined);
+            return result;
+          },error=>{
+            if(greeting)managedService.endGreeting?.();
+            throw error;
+          });
     // Keep the early cursor baseline; do not deliver wakes into the protected
     // first turn. Steering can pre-empt startup just like cancellation.
     // Owner traffic and agent replies must be observed during a long first
@@ -1139,43 +1132,47 @@ export async function runOnce(
         deps.log(`[${name}] configured task turn ${result.outcome}`);
       }, () => deps.log(`[${name}] configured task turn failed`));
     } else if (started.succeeded && initialPending && !configuredWork) saveRecovery({ initial: 'completed' });
-    reloadLoopConfig = async (): Promise<{ changed: boolean; loops: number }> => {
+    if(sessionStartupComplete && !temp && dir===agentDir(name)){
+      let stop:(()=>void)|undefined;
+      try {
+        if(name==='Assistant')stop=startOwnerDelivery(dir,agentSession,deps.log);
+        else {
+          const { managedChatMember,resolveAgentChat }=await import('./assistant-chat/agent-scope.js');
+          const launch=managedChatMember.getStore();
+          if(launch?.name===name){
+            const b=resolveAgentChat(name).binding;
+            if(b && b.generation===managedService.runtime.snapshot.generation && b.cid===managedService.runtime.snapshot.cid)
+              stop=startOwnerDelivery(dir,agentSession,deps.log,b,(text,releaseGuard)=>
+                arbiter!.queuePrompt(text,{origin:{kind:'startup'},interrupt:false,steer:false,releaseGuard}));
+          }
+        }
+      }catch{deps.log('Personal chat unavailable. Check storage before sending.');}
+      if(stop){const previous=unsubscribeRecovery;unsubscribeRecovery=()=>{stop?.();previous?.()}}
+    }
+    if(!temp) reloadLoopConfig = async (): Promise<{ changed: boolean; loops: number }> => {
       const nextRole = findRole(loadConfig(configPath), name);
       const definitions = nextRole.loops ?? [];
       const generation = JSON.stringify(definitions.map(loop => [
         loop.name, loop.definitionHash, loop.promptHash,
       ]));
-      if (generation === loopGeneration && (loopManager || !definitions.length))
-        return { changed: false, loops: definitions.length };
-      if (!loopManager && definitions.length) {
-        loopManager = deps.createLoopManager(name, definitions, dir, arbiter!, {
-          now: deps.now,
-          setTimer: (callback, ms) => setTimeout(callback, ms),
-          clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
-          log: deps.log,
-        });
-        control!.setLoopManager(loopManager);
-        loopManager.start();
-      } else {
-        loopManager?.reconcile(definitions);
-      }
+      if(generation===loopGeneration)return {changed:false,loops:definitions.length};
+      if(!reminderManager)throw Error('schedule store unavailable');
+      reminderManager.reconcile(definitions);
       loopGeneration = generation;
       deps.log(`[${name}] scheduled loops reloaded (${definitions.length} definitions)`);
       return { changed: true, loops: definitions.length };
     };
     // Temporary agents are immutable launch snapshots: never re-resolve mutable Fleet YAML.
     if (!temp) control.setConfigReloader(reloadLoopConfig);
-    if (role.loops?.length) {
-      try {
-        loopManager = deps.createLoopManager(name, role.loops, dir, arbiter, {
-          now: deps.now,
-          setTimer: (callback, ms) => setTimeout(callback, ms),
-          clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
-          log: deps.log,
-        });
-        control.setLoopManager(loopManager);
-        loopManager.start();
+    if(reminderManager||role.loops?.length){
+      try{
+        if(!reminderManager)throw Error('schedule store unavailable');
+        reminderManager.reconcile(role.loops??[]);
+        control.setLoopManager(reminderManager);
       } catch (error) {
+        reminderManager?.stop();
+        reminderManager=undefined;
+        managedService.setReminders?.(undefined);
         if (temp) {
           monitor?.stop();
           if (monitorLoop) await monitorLoop;
@@ -1265,10 +1262,11 @@ export async function runOnce(
     }
     if (temp && now >= nextIdentityPollAt) {
       nextIdentityPollAt = now + TEMP_IDENTITY_POLL_MS;
+      const agentId = agentIdOf(managedService.runtime.snapshot.cid)!;
       const presence = selectedHealth
-        ? selectedHealth.presence(role.identity, await selectedHealth.sample())
+        ? selectedHealth.presence(agentId, await selectedHealth.sample())
         : await probeIdentityPresence(
-          role.identity, deps.fetch, resolvedMonitorDeps.env, deps.identityProbeDeps);
+          agentId, deps.fetch, resolvedMonitorDeps.env, deps.identityProbeDeps);
       const identityObservedAt = deps.now();
       if (presence.state === 'present') {
         identityObserved = true;
@@ -1305,10 +1303,7 @@ export async function runOnce(
   }
   monitorMayStart = false;
   reminderManager?.stop();
-  if (loopManager) {
-    control?.setLoopManager(undefined);
-    await loopManager.stop();
-  }
+  if(reminderManager)control?.setLoopManager(undefined);
   // Let already-settled path operations publish their aggregate result before
   // the shutdown fence invalidates the epoch. This never waits on I/O.
   await Promise.resolve();
@@ -1340,16 +1335,16 @@ export async function runOnce(
     ...exitRecord, at: new Date(deps.now()).toISOString(), elapsedSecs: Number(elapsed.toFixed(1)),
   }) + '\n');
 
-  let rotated = false;
-  const rotate = (why: string) => {
-    writeFileSync(sidFile, randomUUID() + '\n');
-    rmSync(bootedFile, { force: true });
-    rmSync(managedRecoveryPath(dir), { force: true });
-    rotated = true;
-    deps.log(`[${name}] ${why} -> rotated session-id; next start is FRESH`);
-  };
-  if (readTempSupervisor(dir)?.taskOwner || ((!temp || deps.suspendOnStop) && deps.shouldStop?.()))
-    deps.log(`[${name}] supervisor/context retained -> next start RESUMES context`);
+  // Exits and fast failures affect backoff, never consent to a new conversation.
+  const rotated = false;
+  // A standalone session is durable: whenever its worker ends (idle, a clean end, Finish or a Fleet stop) its context
+  // is kept so the next start resumes the same conversation.
+  const nextStart = startsNewConversation(role.harness)
+    ? 'next start uses a new conversation'
+    : adapter.supportsResume ? 'next start may resume the conversation' : 'continuation unconfirmed';
+  const durableSession = temp && Boolean(deps.suspendOnStop) && adapter.supportsResume && !role.roomMemberStartup && !readTempSupervisor(dir)?.taskOwner;
+  if (readTempSupervisor(dir)?.taskOwner || durableSession || ((!temp || deps.suspendOnStop) && deps.shouldStop?.()))
+    deps.log(`[${name}] supervisor state retained -> ${nextStart}`);
   else if (exitRecord.detail.includes(ACP_CANCEL_DEADLINE_EXCEEDED)
       || exitRecord.detail.includes(CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED))
     // This is a deliberate adapter reclamation, not evidence that resume state
@@ -1357,23 +1352,11 @@ export async function runOnce(
     // the same bound immediately; runSupervised still counts the fast exit and
     // opens its circuit after the configured number of consecutive failures.
     deps.log(`[${name}] forced cancellation recovery (${elapsed.toFixed(0)}s, ${exitRecord.detail}) ` +
-      `-> next start RESUMES context`);
-  else if (exitRecord.class === 'clean' && adapter.exitPolicy.cleanExitIsFresh)
-    rotate(`clean exit (code 0)`);
-  else if (exitRecord.class === 'session-destroyed')
-    // Someone tore the console down; the agent did not fail. Rotating here
-    // would discard a live conversation for an operator action.
-    deps.log(`[${name}] ${exitRecord.detail} (${elapsed.toFixed(0)}s) -> next start RESUMES context`);
+      `-> ${nextStart}`);
   else if (mode === 'resume' && elapsed < adapter.exitPolicy.fastFailSecs) {
-    // Self-heal a poisoned resume — but only once per failure sequence. Rotating
-    // on every attempt would discard the conversation again and again while the
-    // real cause (a broken command, a missing binary) went unaddressed.
-    if (opts.allowResumeRotation === false)
-      deps.log(`[${name}] resume failed fast again (${elapsed.toFixed(0)}s, ${exitRecord.detail}) ` +
-        `-> resume state was already discarded once; keeping it`);
-    else rotate(`resume failed fast (${elapsed.toFixed(0)}s, ${exitRecord.detail})`);
+    deps.log(`[${name}] resume ended early (${exitRecord.detail}), preserving conversation for retry`);
   } else deps.log(
-    `[${name}] ${exitRecord.detail} (${elapsed.toFixed(0)}s) -> next start RESUMES context`);
+    `[${name}] ${exitRecord.detail} (${elapsed.toFixed(0)}s) -> ${nextStart}`);
 
   if (supervisorRecycleRequired) throw new SupervisorRecycleRequiredError();
   return {
@@ -1409,6 +1392,7 @@ export async function runSupervised(
     d: Partial<RunnerDeps>,
   ) => Promise<AttemptResult> = runOnce,
 ): Promise<RestartLedger> {
+  assertFleetAdmission(`Agent ${name}`);
   const deps = { ...defaultDeps(), ...partialDeps };
   const taskMember = opts.temp === true;
   const dir = agentDir(name, taskMember);
@@ -1544,6 +1528,7 @@ export async function runSupervised(
       // other; it must count, or an unstartable role loops forever.
       result = {
         elapsedSecs: 0,
+        startupFailure: e instanceof PermissionStartupError ? 'permissions' : 'adapter',
         exit: { version: 1, class: 'unknown', detail: e instanceof Error ? e.message : String(e) },
         rotated: false,
         mode: 'fresh',
@@ -1595,6 +1580,7 @@ export async function runSupervised(
       ...carriedForward(ledger),
       consecutiveImmediateFailures: failures,
       lastReason: reason,
+      startupFailure: result.startupFailure,
       nextDelayMs: backoffFor(failures),
       resumeDiscarded: ledger.resumeDiscarded || result.rotated,
       circuit: failures >= RESTART_FAIL_THRESHOLD ? 'open' : 'closed',
@@ -1657,6 +1643,10 @@ export async function runTemp(
   const metadata = readTempSupervisor(dir);
   // Non-resumable standalone temporaries retain their prior finite lifecycle:
   // a parent stop retires them rather than promising retained conversation.
+  // A standalone session is kept whenever its worker ends, on every harness. A harness that cannot resume (Hermes)
+  // still runs its worker as before (a parent stop ends it rather than suspending it) and starts a new conversation
+  // next time; its identity, history and catalog entry stay until an explicit Delete.
+  const keepSession = !metadata?.taskOwner && Boolean(deps.suspendOnStop);
   if (!metadata?.taskOwner && deps.suspendOnStop && !getAdapter(loadTempRole(name).harness).supportsResume)
     deps = { ...deps, suspendOnStop: false };
   if (!metadata?.taskOwner) {
@@ -1665,6 +1655,8 @@ export async function runTemp(
     if (role.roomMemberStartup?.task_id
         || (name.startsWith('layout-') && provenance?.creationActionId?.startsWith('task-')))
       throw Error('TASK_SUPERVISOR_OWNER_MISSING');
+    // Marked before the first attempt, so stale-state reclaim never archives a session between workers.
+    if (keepSession && !role.roomMemberStartup) markDurableSession(dir);
   }
   if (metadata?.taskOwner) {
     // Serialize the entire process lifetime before metadata/session writes.
@@ -1698,21 +1690,35 @@ export async function runTemp(
   let result: AttemptResult | undefined;
   let failure: unknown;
   try {
-    for(let recoveryAttempt=0;;recoveryAttempt++) {
-      result = await attempt(name, { temp: true }, {
-        ...deps,
-        shouldStop: () => Boolean(signal) || (deps.shouldStop?.() ?? false),
-      });
-      if(result.exit.class==='clean'||result.retirementReason||signal||deps.shouldStop?.()||recoveryAttempt>=2)break;
-      await (deps.sleep??(ms=>new Promise(resolve=>setTimeout(resolve,ms))))(Math.min(5000,1000*(recoveryAttempt+1)));
+    const stopping = () => Boolean(signal) || (deps.shouldStop?.() ?? false)
+      || requestedTempStopReason(dir) === 'operator-stop';
+    for (let recoveryAttempt = 0; !stopping(); recoveryAttempt++) {
+      result = await attempt(name, { temp: true }, { ...deps, shouldStop: stopping });
+      // A requested close for an approved model transition can look clean.
+      // Exhaustion, retirement and shutdown always take precedence over retry.
+      if (result.retirementReason || stopping() || result.modelRecovery === 'hold'
+          || (result.exit.class === 'clean' && result.modelRecovery !== 'advance')
+          || recoveryAttempt >= 2) break;
+      await (deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(1000 * (recoveryAttempt + 1));
     }
   } catch (error) {
     failure = error;
   } finally {
     process.off('SIGTERM', onTerm);
     process.off('SIGINT', onInt);
+    // A standalone session is durable: when its worker ends for any reason (idle, a
+    // clean end, Finish, a Fleet stop or a failed start) it is kept with its identity, context and history, and an
+    // explicit start resumes it. No worker stays resident for it meanwhile.
+    // A closed identity cannot resume as the same session, so that one still retires.
+    const durable = keepSession && !loadTempRole(name).roomMemberStartup
+      && result?.retirementReason !== 'identity-closed';
+    if (durable) {
+      markDurableSession(dir);
+      deps.log?.(`[${name}] session retained (${requestedTempStopReason(dir) ?? result?.retirementReason ?? (signal ? 'supervisor-signal' : failure ? 'startup-failure' : 'session-ended')}); its identity, context and history stay`);
+      clearRequestedTempStop(dir);
+    }
     // A recycle replaces the supervisor process, not the logical temporary agent.
-    if (!((signal || deps.shouldStop?.()) && deps.suspendOnStop && !requestedTempStopReason(dir))
+    else if (!((signal || deps.shouldStop?.()) && deps.suspendOnStop && !requestedTempStopReason(dir))
         && (!(failure instanceof SupervisorRecycleRequiredError) || signal || deps.shouldStop?.())) {
     const requested = requestedTempStopReason(dir);
     const reason: TempTerminationReason = requested

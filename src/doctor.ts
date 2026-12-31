@@ -1,3 +1,4 @@
+import { OURS_ADDRESS } from './ours-address.js';
 import { cloudflaredUnavailableError, cloudflaredVersionError, CLOUDFLARED_VERSION_TIMEOUT_MS, isSecureCloudflaredVersion, isSecureNodeVersion, nodeVersionError, parseCloudflaredVersion } from './security-versions.js';
 import { describeRegistration, refreshServiceRegistrations, registrationDrift, type RefreshOptions } from './supervisor/registration-refresh.js';
 import { join } from 'node:path';
@@ -7,10 +8,11 @@ import {
   attachOursClient, type AttachOursClientOptions, type OursClient,
 } from '@ours.network/sdk/client';
 import { realExec, type Exec } from './exec.js';
+import { defaultRoomTemplate, proxyCredentialKeys } from './application/configuration-policy.js';
 import { isolationContextFor, loadConfig, type ResolvedRole } from './config.js';
 import type { ConfigDiagnostic, YamlMode } from './config-yaml.js';
 import { getAdapter, productionAdapters } from './harness/registry.js';
-import { analyzeFleetPermissions, formatNative } from './permissions.js';
+import { analyzeFleetPermissions, formatNative, permissionCompatibility } from './permissions.js';
 import { managedCliReport } from './managed-cli.js';
 import { resolveBundledAcpAgent } from './harness/acp-agent.js';
 import { agentDir, home, deriveXdgRuntimeDir, stateRoot } from './paths.js';
@@ -21,7 +23,7 @@ import {
   type FetchLike,
 } from './monitor.js';
 import { readClientProfile, type ExplicitClientProfile } from './client-profile.js';
-import { readScheduledLoops, storedLoopHealth } from './loops/state.js';
+import { readScheduledLoops, storedLoopHealth } from './reminders/template-control.js';
 import { controlSocketPath } from './session/control.js';
 import type { PrereqCheck, PrereqReport } from './harness/types.js';
 import {
@@ -235,11 +237,10 @@ export async function doctor(
       });
     }
 
-    // Owner CID shape
-    const cidOk = /^[0-9a-fA-F]{64}$/.test(rooms.owner.expected_cid);
+    const ownerAddressValid = OURS_ADDRESS.test(rooms.owner.expected_cid);
     checks.push({
-      name: 'rooms: owner CID', ok: cidOk,
-      detail: cidOk ? 'valid 64-hex CID' : `invalid CID shape: ${rooms.owner.expected_cid.slice(0, 16)}...`,
+      name: 'rooms: owner address', ok: ownerAddressValid,
+      detail: ownerAddressValid ? 'valid Ours address' : 'expected an Ours address of the form <agent ID>@<principal CID>',
     });
 
     // Invite presence (never content)
@@ -252,7 +253,7 @@ export async function doctor(
     });
 
     // Template validity and referenced role validity
-    const { listTemplates, resolveTemplate } = await import('./rooms-tasks/templates.js');
+    const { listTemplates } = await import('./rooms-tasks/templates.js');
     const customs = loaded.roomTemplates ?? {};
     const templates = listTemplates(customs);
     const agentTemplateNames = new Set(Object.keys(loaded.agentTemplates ?? {}));
@@ -270,10 +271,9 @@ export async function doctor(
     }
 
     // Default template validity
-    const defaultTemplate = loaded.rooms.defaults?.template
-      ?? loaded.tasks?.default_room_template;
-    if (defaultTemplate) {
-      const resolved = resolveTemplate(defaultTemplate, customs);
+    const template = defaultRoomTemplate(loaded);
+    if (template) {
+      const { name: defaultTemplate, resolved } = template;
       checks.push({
         name: 'rooms: default template',
         ok: !!resolved,
@@ -383,6 +383,10 @@ export async function doctor(
 
   // Per-role permission translation. Rendered from the same analysis the
   // `config` command prints, so the two commands cannot disagree.
+  for (const role of roles) {
+    const advice = permissionCompatibility(role);
+    if (advice) checks.push({name: 'permission compatibility: '+role.name, ok: true, detail: 'warning: '+advice});
+  }
   for (const analysis of analyzeFleetPermissions(roles)) {
     if (!analysis.supported) {
       checks.push({
@@ -392,7 +396,8 @@ export async function doctor(
       continue;
     }
     const p = analysis.permissions;
-    const summary = `approval=${p.approval} filesystem=${p.filesystem}`
+    const source = roles.find(role=>role.name===analysis.role)?.approvalSource ?? 'unknown';
+    const summary = `approval=${p.approval} filesystem=${p.filesystem} approval-source=${source}`
       + ` -> ${formatNative(analysis.native)}`;
     checks.push({
       name: `permissions: ${analysis.role}`, ok: true,
@@ -449,9 +454,7 @@ export async function doctor(
 
   for (const role of roles.filter(candidate => candidate.auth_proxy !== undefined)) {
     const proxy = role.auth_proxy!;
-    const credentialKeys = Object.keys(role.env ?? {}).filter(key =>
-      /^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|AUTHORIZATION)$/i.test(key)
-      || /authorization/i.test(key));
+    const credentialKeys = proxyCredentialKeys(role);
     checks.push({
       name: `auth proxy secrets: ${role.name}`,
       ok: credentialKeys.length === 0,
@@ -612,6 +615,9 @@ export async function doctor(
     try {
       const rep = await getAdapter(h).checkPrereqs();
       checks.push(...rep.checks.map(c => ({ ...c, name: `${h}: ${c.name}` })));
+      // It starts the runtime, so only a question about this harness asks for it.
+      const models = opts.harness ? await getAdapter(h).checkModels?.() : undefined;
+      if (models) checks.push({ ...models, name: `${h}: ${models.name}` });
     } catch (e) {
       checks.push({ name: h, ok: false, detail: (e as Error).message });
     }

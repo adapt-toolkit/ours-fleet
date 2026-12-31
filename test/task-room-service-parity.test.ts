@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chmodSync, existsSync, readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -82,6 +83,14 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
+// Reproduce pre-upgrade single-room records, including retries of create
+// and late template assignment. These tests inject the original provisioner
+// and assert room_id, durable seat snapshots and publication recovery.
+vi.mock('../src/rooms-tasks/template-layout.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../src/rooms-tasks/template-layout.js')>()),
+  templateLayout: () => undefined,
+}));
+
 function service(fake: CoworkAdapter): TaskRoomApplicationService {
   return new TaskRoomApplicationService(undefined, {
     loadConfiguration: config, cowork: () => fake, binPath: () => '/fleet',
@@ -89,7 +98,7 @@ function service(fake: CoworkAdapter): TaskRoomApplicationService {
   });
 }
 
-describe('task create/start surface parity', () => {
+describe('pre-upgrade task create/start surface parity', () => {
   it.each(['persist_intent', 'create_room'] as const)('recovers orphan room publication at %s without duplicate creation', async phase => {
     const cfg = config();
     const snapshot = snapshotTemplate(definition, cfg.agentTemplates);
@@ -341,6 +350,7 @@ describe('task create/start surface parity', () => {
       actor: { kind: 'local_control', surface: 'cli' },
       title: 'Ship', template: 'empty-team', origin: { type: 'cli' },
     });
+    expect(result.layout).toBeUndefined();
     expect(result).toMatchObject({ state: 'active', room_id: 'room-shared', room_identity_cid: 'room-cid' });
     expect(getRoomRecord('room-shared')).toMatchObject({ task_id: result.task_id, state: 'active' });
     expect(h.createRoom).toHaveBeenCalledOnce();
@@ -630,7 +640,7 @@ describe('task create/start surface parity', () => {
     })).toEqual({ status: 'already_absent' });
   });
 
-  it('uses configured done policy while cancellation always settles a linked room', async () => {
+  it('archives linked rooms on both completion and cancellation', async () => {
     const app = service(cowork().adapter);
     const done = createTask({
       title: 'Done policy', origin: { type: 'cli' }, start: true, room_id: 'room-done',
@@ -640,7 +650,9 @@ describe('task create/start surface parity', () => {
     const completion = await app.completeTask({
       actor: { kind: 'local_control', surface: 'cli' }, taskId: done.task_id,
     });
-    expect(completion).toMatchObject({ settlementRequired: false, task: { state: 'done' } });
+    expect(completion).toMatchObject({ settlementRequired: true, task: {
+      state: 'review', terminal_intent: { kind: 'done', room_id: 'room-done' },
+    } });
 
     const cancelled = createTask({
       title: 'Cancel policy', origin: { type: 'cli' }, start: false, room_id: 'room-cancel',
@@ -680,7 +692,7 @@ describe('task create/start surface parity', () => {
     ['waiting_owner_invite', true],
     ['owner_cid_mismatch', false],
   ] as const)('keeps detached provisioning for %s through the internal Owner-seat path', async (detail, existing) => {
-    const expected = 'A'.repeat(64);
+    const expected = agentId('owner') + '@' + 'a'.repeat(64);
     const cfg = { ...config(), ownerInvite: 'repaired-invite', ownerInviteFingerprint: 'fingerprint',
       rooms: { owner: { role: 'Owner', expected_cid: expected }, defaults: { attach_owner: false } } } as FleetConfig;
     const template = snapshotTemplate(definition, cfg.agentTemplates);
@@ -723,7 +735,7 @@ describe('task create/start surface parity', () => {
     ['an explicit authorization blocker', true],
     ['a phase-only attach_owner crash', false],
   ] as const)('uses public task start to resume %s', async (_case, withDetail) => {
-    const expected = 'E'.repeat(64);
+    const expected = agentId('owner') + '@' + 'e'.repeat(64);
     const cfg = { ...config(), ownerInvite: 'repaired-invite', ownerInviteFingerprint: 'fingerprint',
       rooms: { owner: { role: 'Owner', expected_cid: expected }, defaults: { attach_owner: true } } } as FleetConfig;
     const template = snapshotTemplate(definition, cfg.agentTemplates);
@@ -764,7 +776,7 @@ describe('task create/start surface parity', () => {
   });
 
   it('persists Owner role commands before accepting the Owner invite', async () => {
-    const expected = 'B'.repeat(64);
+    const expected = agentId('owner') + '@' + 'b'.repeat(64);
     const events: string[] = [];
     const h = cowork();
     h.adapter.setRoleCommands = vi.fn(async () => { events.push('policy'); });
@@ -791,7 +803,7 @@ describe('task create/start surface parity', () => {
 
   it.each(['pending', 'active'] as const)(
     'replays wildcard policy for a durable %s Owner without changing other grants', async (seatState) => {
-      const expected = 'D'.repeat(64);
+      const expected = agentId('owner') + '@' + 'd'.repeat(64);
       const cfg = { ...config(), rooms: { owner: { role: 'ChangedConfig', expected_cid: expected },
         defaults: { attach_owner: false } } } as FleetConfig;
       const template = snapshotTemplate(definition, cfg.agentTemplates);
@@ -852,7 +864,7 @@ describe('task create/start surface parity', () => {
   });
 
   it('fails before Owner invite acceptance when role-command policy persistence fails', async () => {
-    const expected = 'C'.repeat(64);
+    const expected = agentId('owner') + '@' + 'c'.repeat(64);
     const h = cowork();
     h.adapter.setRoleCommands = vi.fn(async () => { throw new Error('policy disk unavailable'); });
     const cfg = { ...config(), ownerInvite: 'invite',
@@ -871,7 +883,7 @@ describe('task create/start surface parity', () => {
   });
 
   it('keeps unsupported wildcard authorization resumable with upgrade guidance', async () => {
-    const expected = 'C'.repeat(64);
+    const expected = agentId('owner') + '@' + 'c'.repeat(64);
     const h = cowork();
     h.adapter.setRoleCommands = vi.fn(async () => {
       throw new CoworkProtocolError('room.command.role.set', 'Invalid command selector', 'invalid_request');
@@ -898,7 +910,7 @@ describe('task create/start surface parity', () => {
   });
 
   it.each([false, true])('retains upgrade guidance on recovery and resumes after repair (pinned=%s)', async pinned => {
-    const expected = 'F'.repeat(64);
+    const expected = agentId('owner') + '@' + 'f'.repeat(64);
     const cfg = { ...config(), ownerInvite: 'invite', rooms: {
       owner: { role: 'Owner', expected_cid: expected }, defaults: { attach_owner: true },
     } } as FleetConfig;
@@ -987,6 +999,7 @@ describe('task create/start surface parity', () => {
     const backlog = createTask({ title: 'Work use case', origin: { type: 'cli' }, start: false });
     const worked = await app.ensureTaskWork({ actor: { kind: 'local_control', surface: 'cli' },
       taskId: backlog.task_id, template: 'empty-team' });
+    expect(worked.task.layout).toBeUndefined();
     expect(worked).toMatchObject({ status: 'ready', task: { state: 'active', room_id: 'room-shared' } });
     app.reviewTask({ actor: { kind: 'local_control', surface: 'cli' }, taskId: backlog.task_id });
     const finish = await app.finishTask({ actor: { kind: 'local_control', surface: 'cli' },
@@ -1017,7 +1030,59 @@ describe('task create/start surface parity', () => {
     expect(result).toMatchObject({ settlementRequired: false, task: { state: 'done' } });
   });
 
-  it('loads configured templates and cleans legacy rooms before live room listing', async () => {
+  it.each(['done', 'cancelled'] as const)('archives an older %s room on explicit retry, without rewriting the mission', async kind => {
+    const { adapter } = cowork();
+    const app = service(adapter);
+    const actor = { kind: 'local_control', surface: 'cli' } as const;
+    const worker = { kind: 'internal_worker', surface: 'cli' } as const;
+    const task = createTask({ title: 'Old result', start: true, room_id: 'older-room' });
+    const taskId = task.task_id;
+    createRoomRecord({ room_id: 'older-room', task_id: taskId, room_name: task.title });
+    activateRoom('older-room');
+    activateTask(taskId);
+    app.reviewTask({ actor, taskId });
+    const outcome = kind === 'done' ? { summary: 'Original report' } : undefined;
+    const original = await acceptTaskTerminalIntent({ taskId, kind, outcome });
+    const repeat = () => kind === 'done' ? app.completeTask({ actor, taskId }) : app.cancelTask({ actor, taskId });
+    expect(app.withLayoutRooms(original)).toMatchObject({ room_state: 'active' });
+    expect(adapter.closeRoom).not.toHaveBeenCalled();
+    const accepted = await repeat();
+    expect(accepted.settlementRequired).toBe(true);
+    vi.mocked(adapter.closeRoom).mockRejectedValueOnce(new Error('offline'));
+    await expect(app.settleTask({ actor: worker, taskId })).rejects.toThrow('offline');
+    expect(getTask(taskId)).toMatchObject({ state: kind, ended_at: original.ended_at });
+    expect((await repeat()).settlementRequired).toBe(true);
+    const settled = await app.settleTask({ actor: worker, taskId });
+    expect(app.withLayoutRooms(settled)).toMatchObject({ room_state: 'closed', state: kind, ended_at: original.ended_at });
+    expect(settled.outcome).toEqual(outcome);
+    expect((await repeat()).settlementRequired).toBe(false);
+    expect(adapter.closeRoom).toHaveBeenCalledTimes(2);
+    expect(adapter.deleteRoom).not.toHaveBeenCalled();
+  });
+
+  it('keeps the archived mission and its seats readable until an explicit deletion', async () => {
+    const { adapter } = cowork();
+    const app = service(adapter);
+    const actor = { kind: 'local_control', surface: 'cli' } as const;
+    const worker = { kind: 'internal_worker', surface: 'cli' } as const;
+    const task = createTask({ title: 'Archive', start: true, room_id: 'history' });
+    createRoomRecord({ room_id: 'history', task_id: task.task_id, room_name: task.title });
+    activateRoom('history');
+    activateTask(task.task_id);
+    await app.finishTask({ actor, taskId: task.task_id, outcome: { summary: 'Report' } });
+    const settled = await app.settleTask({ actor: worker, taskId: task.task_id });
+    expect(settled).toMatchObject({ state: 'done', room_id: 'history', outcome: { summary: 'Report' } });
+    vi.mocked(adapter.getSeats).mockResolvedValue([]);
+    expect((await app.getRoomDetail('history')).room.state).toBe('closed');
+    expect((await app.getRoomMembers('history')).members).toEqual([]);
+    expect(adapter.deleteRoom).not.toHaveBeenCalled();
+    await app.requestTaskDeletion({ actor, taskId: task.task_id });
+    await app.settleTaskDeletion({ actor: worker, taskId: task.task_id });
+    expect(adapter.deleteRoom).toHaveBeenCalledWith('history');
+    expect(getRoomRecord('history')).toBeUndefined();
+  });
+
+  it('loads configured templates and lists live rooms without modifying archives', async () => {
     const closed = createRoomRecord({ room_id: 'room-legacy', room_name: 'Legacy' });
     closeRoom(closed.room_id);
     const legacyPath = join(roomsDir(), `${closed.room_id}.json`);
@@ -1032,12 +1097,11 @@ describe('task create/start surface parity', () => {
     expect(app.listTemplates().some(template => template.name === 'empty-team')).toBe(true);
     const rooms = await app.listRooms();
     expect(rooms).toMatchObject([{ room_id: 'room-live', orchestration: null }]);
-    expect(deleteRoom).toHaveBeenCalledWith('room-legacy');
-    expect(deleteRoom.mock.invocationCallOrder[0]).toBeLessThan(listRooms.mock.invocationCallOrder[0]);
-    expect(getRoomRecord('room-legacy')).toBeUndefined();
+    expect(deleteRoom).not.toHaveBeenCalled();
+    expect(getRoomRecord('room-legacy')?.state).toBe('closed');
   });
 
-  it('cleans a stale legacy room record when Cowork already deleted the room', async () => {
+  it('keeps a legacy archive even if Cowork no longer lists it', async () => {
     const closed = createRoomRecord({ room_id: 'room-stale', room_name: 'Stale' });
     closeRoom(closed.room_id);
     const legacyPath = join(roomsDir(), `${closed.room_id}.json`);
@@ -1054,8 +1118,8 @@ describe('task create/start surface parity', () => {
     await expect(service(adapter).listRooms()).resolves.toMatchObject([
       { room_id: 'room-live', orchestration: null },
     ]);
-    expect(deleteRoom).toHaveBeenCalledWith('room-stale');
-    expect(getRoomRecord('room-stale')).toBeUndefined();
+    expect(deleteRoom).not.toHaveBeenCalled();
+    expect(getRoomRecord('room-stale')?.state).toBe('closed');
   });
 
   it('creates standalone rooms with config-before-file ordering and file-over-brief', async () => {
@@ -1086,9 +1150,7 @@ describe('task create/start surface parity', () => {
       description: 'Members', contract: 'Contract', members: [
         { slot: 'dev', role: 'Developer', count: 1, agent_template: 'Dev' },
       ] };
-    const cfg = { ...config(), roomTemplates: { members: memberTemplate }, agentTemplates: {
-      Dev: { role: { inline: {} }, brain: { inline: { harness: 'codex' } } },
-    } } as FleetConfig;
+    const cfg = { ...config(), roomTemplates: { members: memberTemplate } };
     const h = cowork();
     const provision = vi.fn(async ({ roomId }: { roomId: string }) => getRoomRecord(roomId)!);
     const app = new TaskRoomApplicationService(undefined, { loadConfiguration: () => cfg,
@@ -1134,6 +1196,21 @@ describe('task create/start surface parity', () => {
     expect(second.room.state).toBe('closing');
   });
 
+  it('lets the Owner start an Assistant backlog task with a room template, but never delegates that to a worker',async()=>{
+    const h=cowork(), app=service(h.adapter);
+    const task=createTask({title:'Manual',origin:{type:'web'},start:false,assistant_intent:true,idempotency_key:'assistant-'+'1'.repeat(64)});
+    const request={taskId:task.task_id,template:'empty-team'};
+    const actor={kind:'local_control',surface:'web'} as const;
+    await expect(app.startTask({...request,actor:{kind:'internal_worker',surface:'cli'}})).rejects.toThrow();
+    await expect(app.startTask({...request,actor,template:'wrong'})).rejects.toThrow();
+    expect(getTask(task.task_id).assistant_intent).toBe(true);
+    const result=await app.startTask({...request,actor});
+    expect(result.state).toBe('active');
+    expect(result.assistant_intent).toBeUndefined();
+    expect(result.idempotency_key).toBe(task.idempotency_key);
+    expect(h.createRoom).toHaveBeenCalledTimes(1);
+  });
+
   it('runs the extracted complete provision flow for start', async () => {
     const template = snapshotTemplate(definition, config().agentTemplates);
     const task = createTask({
@@ -1177,11 +1254,13 @@ it('task health rejects persisted records changed while probing and sanitizes un
 });
 
 it.each([403, 503, 'unreachable'] as const)('continues Owner admission and provisioning after notification registration %s; success still precedes the invite', async status => {
-  const cfg = { ...config(), ownerInvite: 'OWNER-INVITE', rooms: { owner: { role: 'Owner' }, defaults: { attach_owner: true } } } as FleetConfig;
+  const ownerAddress = agentId('owner') + '@' + 'b'.repeat(64);
+  const cfg = { ...config(), ownerInvite: 'OWNER-INVITE', rooms: { owner: { role: 'Owner', expected_cid: ownerAddress }, defaults: { attach_owner: true } } } as FleetConfig;
   const h = cowork();
-  const roomCid = 'a'.repeat(64);
+  const roomCid = agentId('cowork:room') + '@' + 'a'.repeat(64);
+  const admittedRoomAddress = agentId('cowork:admitted') + '@' + 'a'.repeat(64);
   h.createRoom.mockResolvedValue({ room_id: 'room-shared', identity_name: 'Room', identity_cid: roomCid });
-  vi.mocked(h.adapter.acceptInvite).mockResolvedValue({ seat_cid: 'owner-cid', seat_state: 'active' });
+  vi.mocked(h.adapter.acceptInvite).mockResolvedValue({ seat_cid: ownerAddress, seat_state: 'active' });
   const request = vi.fn(async () => { if (status === 'unreachable') throw Error('unreachable'); return new Response('{}', { status }); });
   const refused = vi.fn((taskId: string, cid: string) => associateRoomNotifications(taskId, cid, {
     config: { origin: 'http://127.0.0.1:1', token: 'x'.repeat(40) }, request: request as typeof fetch,
@@ -1195,22 +1274,22 @@ it.each([403, 503, 'unreachable'] as const)('continues Owner admission and provi
   expect(refused).toHaveBeenCalledOnce();
   expect(refused).toHaveBeenCalledWith(continued.task_id, roomCid);
   expect(request).toHaveBeenCalledOnce();
-  expect(getTask(continued.task_id).notification_manifest?.room_cids).toEqual([roomCid.toUpperCase()]);
+  expect(getTask(continued.task_id).notification_manifest?.room_cids).toEqual([roomCid]);
   const room = getRoomRecord(continued.room_id!)!;
   expect(room.saga.error).toBeUndefined();
   expect(room.provisioning_detail).not.toBe('waiting_cowork');
-  expect(room.owner_seat_cid).toBe('owner-cid');
+  expect(room.owner_seat_cid).toBe(ownerAddress);
   expect(refusedProvision).toHaveBeenCalledOnce();
   expect(h.adapter.acceptInvite).toHaveBeenCalledOnce();
   // A separate admitted task must receive a different room identity from the fake.
-  h.createRoom.mockResolvedValue({ room_id: 'room-admitted', identity_name: 'Room', identity_cid: 'admitted-room-cid' });
+  h.createRoom.mockResolvedValue({ room_id: 'room-admitted', identity_name: 'Room', identity_cid: admittedRoomAddress });
   const accepted = vi.fn(async () => {});
   const admitting = new TaskRoomApplicationService(undefined, { loadConfiguration: () => cfg, cowork: () => h.adapter, binPath: () => '/fleet',
     provisionMembers: vi.fn(async ({ roomId }) => getRoomRecord(roomId)!), associateRoomNotifications: accepted });
   const admitted = await admitting.createTask({ actor: { kind: 'local_control', surface: 'cli' }, title: 'Admitted',
     template: 'empty-team', origin: { type: 'cli' } });
-  expect(accepted).toHaveBeenCalledWith(admitted.task_id, 'admitted-room-cid');
+  expect(accepted).toHaveBeenCalledWith(admitted.task_id, admittedRoomAddress);
   expect(h.adapter.acceptInvite).toHaveBeenCalledTimes(2);
-  expect(getRoomRecord(admitted.room_id!)?.owner_seat_cid).toBe('owner-cid');
+  expect(getRoomRecord(admitted.room_id!)?.owner_seat_cid).toBe(ownerAddress);
   expect(accepted.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(h.adapter.acceptInvite).mock.invocationCallOrder[1]);
 });

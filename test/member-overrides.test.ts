@@ -25,6 +25,14 @@ const cfg = { roles: [], vars: {}, defaults: {}, files: [], startStaggerMs: 0, d
 describe('typed room member overrides', () => {
   const roots: string[] = [];
   afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+  it('requires an explicit model for an unconfigured mission template, then accepts the selected Brain', () => {
+    const pending = { ...cfg, agentTemplates: { Dev: { role: cfg.agentTemplates!.Dev.role } } };
+    expect(() => prepareExecutionPlan(template, pending)).toThrow('Choose a Brain for dev before starting it');
+    const plan = prepareExecutionPlan(template, pending, { dev: { brain: 'Fast' } });
+    expect(plan.launchDefinitions['dev:Dev'].brain).toEqual({ inline: cfg.brainPresets!.Fast });
+    expect(pending.agentTemplates.Dev).not.toHaveProperty('brain');
+  });
+
   it('resolves Brain and Role presets inline with immutable provenance', () => {
     const plan = prepareExecutionPlan(template, cfg, { dev: { brain: 'Fast', role: 'Reviewer' } });
     expect(plan.launchDefinitions['dev:Dev']).toMatchObject({
@@ -107,15 +115,15 @@ describe('typed room member overrides', () => {
     expect(() => parseGroupedMemberArgs(['--member', 'dev', '--unattended', 'deny'])).toThrow("unknown member option '--unattended'");
   });
 
-  it('accepts only bounded trusted members files', () => {
+  it('accepts bounded owned members files at 0644/0664 (M1) and refuses symlinks', () => {
     const root = mkdtempSync(join(tmpdir(), 'fleet-members-')); roots.push(root);
     const file = join(root, 'members.yaml');
     writeFileSync(file, 'members:\n  dev:\n    brain: Fast\n', { mode: 0o600 });
     expect(readMembersFile(file)).toEqual({ dev: { brain: 'Fast' } });
-    chmodSync(file, 0o644);
-    expect(() => readMembersFile(file)).toThrow('trusted regular file');
-    chmodSync(file, 0o666);
-    expect(() => readMembersFile(file)).toThrow('trusted regular file');
+    for (const mode of [0o644, 0o664]) {
+      chmodSync(file, mode);
+      expect(readMembersFile(file)).toEqual({ dev: { brain: 'Fast' } });
+    }
     const link = join(root, 'link.yaml'); symlinkSync(file, link);
     expect(() => readMembersFile(link)).toThrow('trusted regular file');
   });

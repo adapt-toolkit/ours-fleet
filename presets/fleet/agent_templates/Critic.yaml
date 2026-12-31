@@ -1,5 +1,5 @@
 role: { ref: Critic }
 brain: { ref: claude-default }
-coordinator: FleetCoordinator
+coordinator: Assistant
 permissions: { approval: allow, filesystem: unrestricted }
 monitor: { mode: fleet, interrupt: after_tool }

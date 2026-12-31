@@ -171,6 +171,7 @@ it('accepts narrow operation descriptors and passes authenticated owner to the c
     {resource:'onboarding-health'}, {resource:'subscriptions'},
   ]) expect(canonicalResourceDescriptor({viewId:'v',...descriptor})).toMatchObject(descriptor);
   expect(()=>canonicalResourceDescriptor({viewId:'v',resource:'login',entityId:'../../secret',provider:'codex'})).toThrow();
+  expect(()=>canonicalResourceDescriptor({viewId:'v',resource:'login',entityId:'receipt-A',provider:'unknown'})).toThrow('provider required');
   const project=vi.fn(async()=>({state:'running'})),f=fixture(project),binding=f.register(1,'action',{entityId:'receipt-A'});
   await f.resources.bound('owner',f.connection.connectionId,'view',1,binding.baselineId);
   expect(project.mock.calls[0][2]).toBe('owner');
@@ -879,4 +880,18 @@ it('fences a directory capture on a configuration input inside a task workspace 
     expect(records).not.toContain('"kind":"ready"');
     expect(reads).toBe(3);
   } finally { abort.abort(); await reader?.cancel().catch(() => {}); await web.close(); }
+});
+
+
+it('keeps exact Feed replies out of preview text and activity', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'preview-feed-origin-'));
+  clean.push(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, '.conversation'));
+  const item = (seq: number, text: string, feedReply?: { statusId: string }) => ({ schemaVersion: 1, seq, at: String(seq),
+    kind: 'message.replace', messageId: String(seq), ...(feedReply ? { feedReply } : {}),
+    payload: { role: 'assistant', content: { type: 'text', text } } });
+  writeFileSync(join(root, '.conversation', 'events-000001.jsonl'), [item(1, 'Visible chat answer'),
+    item(2, 'Feed answer retained only in conversation', { statusId: 'st_x' })].map(row => JSON.stringify(row)).join('\n') + '\n');
+  expect(await conversationActivity(root, new AbortController().signal)).toEqual({ at: '1' });
+  expect(await conversationPreview(root, new AbortController().signal)).toEqual({ at: '1', text: 'Visible chat answer' });
 });

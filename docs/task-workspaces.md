@@ -37,14 +37,23 @@ complete internal worktree registries, including dirty and stale owned entries.
 | Explicit standalone Room deletion | Removed after member retirement | All proven owned retired launches removed |
 
 Internal room close means retirement, not destructive Task deletion.
-The existing CLI `room close ID ID` remains a deprecated alias for explicit
-`room delete ID ID`: it deletes standalone room-owned artifacts, but always
-retains a linked Task workspace. Its repeated-ID confirmation is unchanged. To remove a Task's
+The existing CLI `room close ID` remains a deprecated alias for explicit
+`room delete ID`: it deletes standalone room-owned artifacts, but always
+retains a linked Task workspace. To remove a Task's
 artifacts, explicitly delete the Task, or, for a Done Task, remove only its working files
 (`task remove-files ID`, below). Cancellation is not deletion. Automatic
 compatibility cleanup of legacy closed Rooms skips records with owned workspaces.
 These choices reconcile close/remove wording with the requirement that completed,
 recorded Tasks retain all artifacts.
+
+If Fleet refuses a new layout seat before calling the launcher, it leaves the
+private launch descriptor untouched. During rollback Fleet moves the prepared
+directory to `.ours-fleet/recovery/unlaunched/<launch-id>`, verifies the same
+directory and supervisor record again, then removes the preparation. An
+interruption or failed ownership check can leave a private directory there
+for inspection. The directory can contain the task brief. Fleet keeps the
+operation pending reconciliation if rollback fails. Once the launcher has
+been called, normal supervisor retirement rules apply.
 
 Fleet's active member state (briefings, logs, session state and WORKLOG) remains
 under `.ours-fleet/tmp` while supervisors run, then in

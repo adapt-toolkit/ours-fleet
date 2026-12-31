@@ -14,7 +14,7 @@
  */
 import { createHash } from 'node:crypto';
 import {
-  accessSync, constants, existsSync, readFileSync, readdirSync, realpathSync, statSync,
+  existsSync, readFileSync, readdirSync, realpathSync, statSync,
 } from 'node:fs';
 import { delimiter, dirname, join, parse, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -110,21 +110,12 @@ export function findPackageRoot(from: string): string | undefined {
 const realPathOr = (p: string): string => { try { return realpathSync(p); } catch { return p; } };
 
 /**
- * Would a shell run this PATH candidate? A directory that happens to carry the
- * command's name is not the command, and neither is a regular file without its
- * execute bit — a half-finished install. Counting either lets something the
- * operator can never actually invoke shadow the real one in every verdict.
- *
- * Windows has no execute bit (PATHEXT decides), but this CLI supervises through
- * systemd/launchd and does not run there, so the mode check is POSIX-only.
+ * Is this PATH candidate a command file? A directory that happens to carry the
+ * command's name is not the command. Permission bits are not inspected: running
+ * the file decides, with its real OS error.
  */
-function isExecutableFile(path: string, platform: NodeJS.Platform = process.platform): boolean {
-  try {
-    if (!statSync(path).isFile()) return false;
-    if (platform === 'win32') return true;
-    accessSync(path, constants.X_OK);
-    return true;
-  } catch { return false; }
+function isExecutableFile(path: string): boolean {
+  try { return statSync(path).isFile(); } catch { return false; }
 }
 
 /**
@@ -147,7 +138,7 @@ export function discoverInstalls(opts: {
   entries.forEach((entry, pathIndex) => {
     const bin = join(entry, binName);
     const realBin = realPathOr(bin);
-    if (!isExecutableFile(realBin, platform)) return;
+    if (!isExecutableFile(realBin)) return;
     const packageRoot = findPackageRoot(dirname(realBin));
     if (!packageRoot || byRoot.has(packageRoot)) return;
     const install = readInstall(packageRoot);

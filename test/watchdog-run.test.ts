@@ -1,9 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
-  existsSync, writeFileSync, readFileSync, utimesSync, rmSync, mkdtempSync, mkdirSync,
+  existsSync, writeFileSync, readFileSync, readdirSync, utimesSync, rmSync, mkdtempSync, mkdirSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { claimRunDirectory } from '../src/watchdog/run-directory.js';
 import { executeNotifierRun, executeWatchdogRun } from '../src/watchdog/run.js';
 import { acquireRunLock, listRuns, releaseRunLock, writeReport } from '../src/watchdog/store.js';
 import { errorReport } from '../src/watchdog/report.js';
@@ -75,6 +78,44 @@ function writeGoodReport(runDir: string): void {
 }
 
 describe('executeWatchdogRun', () => {
+  it('protects another session at the watchdog identity from both kinds of run', async () => {
+    const target = agentDir(wd.identity, true);
+    mkdirSync(target, { recursive: true });
+    const data = join(target, '.durable-session.json');
+    writeFileSync(data, 'saved');
+    let launches = 0;
+    const deps = baseDeps(fakeChild(async () => { launches++; }));
+    await expect(executeWatchdogRun(wd as never, deps as never)).rejects.toThrow(/ownership/);
+    await executeNotifierRun(wd as never, 'test', deps as never);
+    expect(launches).toBe(0);
+    expect(readFileSync(data, 'utf8')).toBe('saved');
+  });
+
+  it('requires a valid identity and a verified generation, including during cleanup', async () => {
+    await expect(claimRunDirectory(wd.name, '')).rejects.toThrow(/ownership/);
+    const claim = await claimRunDirectory(wd.name, wd.identity);
+    await expect(claimRunDirectory(wd.name, wd.identity)).rejects.toThrow(/ownership/);
+    await expect(claimRunDirectory(wd.name, 'AnotherRole')).rejects.toThrow(/ownership/);
+    const marker = join(agentDir(wd.identity, true), '.watchdog-run');
+    writeFileSync(marker, 'changed');
+    expect(() => claim.cleanup()).toThrow(/ownership/);
+    expect(readFileSync(marker, 'utf8')).toBe('changed');
+  });
+
+  it('accepts a watchdog child and reclaims only its abandoned generation', async () => {
+    const abandoned = await claimRunDirectory(wd.name, wd.identity);
+    const module = pathToFileURL(resolve('dist/watchdog/run-directory.js')).href;
+    const child = spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import { bindRunDirectory } from ${JSON.stringify(module)}; bindRunDirectory(${JSON.stringify(wd.identity)});`],
+    { encoding: 'utf8' });
+    expect(child.status, child.stderr).toBe(0);
+    expect(abandoned.verify().pid).toBe(child.pid);
+    const current = await claimRunDirectory(wd.name, wd.identity);
+    expect(() => abandoned.cleanup()).toThrow(/ownership/);
+    current.cleanup();
+    expect(existsSync(agentDir(wd.identity, true))).toBe(false);
+  });
+
   it('prepares the run dir with contract briefing, manifest, role.yaml before launch', async () => {
     let seen: Record<string, string> = {};
     const launch = fakeChild(async runDir => {
@@ -331,4 +372,121 @@ describe('executeNotifierRun', () => {
     releaseRunLock('nightwatch');
     expect(logs.some(l => l.includes(`notifier run for 'nightwatch' skipped: run lock held`))).toBe(true);
   });
+});
+
+describe('interrupted watchdog directory publication', () => {
+  const age = (path:string) => {
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(path,old,old);
+  };
+  it('recovers the empty mkdir window and the dead creation reservations, leaving other names alone', async () => {
+    const root = agentDir(wd.identity,true);
+    mkdirSync(root,{recursive:true});
+    const reservations = join(dir,'.ours-fleet','creation','reservations');
+    mkdirSync(reservations,{recursive:true});
+    const gone = spawnSync(process.execPath,['-e','']).pid;
+    for(const key of ['role-'+wd.identity,'identity-'+wd.identity,'role-Other'])
+      writeFileSync(join(reservations,key),gone + ' ' + new Date().toISOString() + '\n');
+    age(root);
+    const claim=await claimRunDirectory(wd.name,wd.identity);
+    expect(claim.verify().pid).toBe(process.pid);
+    claim.cleanup();
+    expect(existsSync(join(reservations,'role-Other'))).toBe(true);
+  });
+
+  it.each([String(process.pid),'invalid'])('respects active or unverifiable reservation %s', async pid=>{
+    const reservations = join(dir,'.ours-fleet','creation','reservations');
+    mkdirSync(reservations,{recursive:true});
+    const path = join(reservations,'role-'+wd.identity);
+    writeFileSync(path,pid + ' 2020-01-01T00:00:00.000Z\n');
+    await expect(claimRunDirectory(wd.name,wd.identity)).rejects.toThrow(/being created/);
+    expect(readFileSync(path,'utf8')).toContain(pid);
+  });
+
+  it('keeps new, unrelated and durable directories intact even if their owner is absent',async()=>{
+    const root = agentDir(wd.identity,true);
+    mkdirSync(root,{recursive:true});
+    await expect(claimRunDirectory(wd.name,wd.identity)).rejects.toThrow(/ownership/);
+    for(const file of ['notes','.durable-session.json','.temp-supervisor.json']) {
+      writeFileSync(join(root,file),'saved');
+      age(root);
+      await expect(claimRunDirectory(wd.name,wd.identity)).rejects.toThrow(/ownership/);
+      expect(readFileSync(join(root,file),'utf8')).toBe('saved');
+      rmSync(join(root,file));
+    }
+  });
+
+  it('preserves a pre-upgrade snapshot and reuses the identity only after its old worker is proved absent',async()=>{
+    const root = agentDir(wd.identity,true);
+    mkdirSync(root,{recursive:true});
+    writeFileSync(join(root,'role.yaml'),JSON.stringify({name:wd.identity,identity:wd.identity,sourceFile:'(watchdog)'}));
+    writeFileSync(join(root,'watch.json'),JSON.stringify({watchdog:wd.name}));
+    writeFileSync(join(root,'.identity'),wd.identity+'\n');
+    writeFileSync(join(root,'run.log'),'old output');
+    age(root);
+    await expect(claimRunDirectory(wd.name,wd.identity,()=>false)).rejects.toThrow(/ownership/);
+    expect(readFileSync(join(root,'run.log'),'utf8')).toBe('old output');
+    const claim=await claimRunDirectory(wd.name,wd.identity,()=>true);
+    expect(existsSync(join(root,'run.log'))).toBe(false);
+    const archive=join(dir,'.ours-fleet','watchdogs',wd.name);
+    const saved=readdirSync(archive).find(file=>file.startsWith('.interrupted-'))!;
+    expect(readFileSync(join(archive,saved,'run.log'),'utf8')).toBe('old output');
+    claim.cleanup();
+  });
+});
+
+it('retains the snapshot through child handoff but never substitutes another temporary directory or lifetime', async () => {
+  const name = 'TempWard';
+  for (const temporary of [false,true]) mkdirSync(agentDir(name,temporary),{recursive:true});
+  const target = agentDir(name,true);
+  const claim = await claimRunDirectory(wd.name, wd.identity);
+  claim.authorizeInspection([{name,stateDir:target}]);
+  const module = pathToFileURL(resolve('dist/watchdog/run-directory.js')).href;
+  const child = spawnSync(process.execPath,['--input-type=module','-e',[
+    "import assert from 'node:assert/strict';",
+    "import { mkdirSync, renameSync } from 'node:fs';",
+    'import { bindRunDirectory, watchdogOutputDir } from '+JSON.stringify(module)+';',
+    'const id = '+ JSON.stringify(wd.identity) + ';',
+    'const dir = ' + JSON.stringify(target) + ';',
+    'bindRunDirectory(id);',
+    "assert.equal(watchdogOutputDir(id,'TempWard'),dir);",
+    "renameSync(dir,dir+'.retired');",
+    'mkdirSync(dir);',
+    "assert.equal(watchdogOutputDir(id,'TempWard'),undefined);",
+  ].join('\n')], {encoding:'utf8'});
+  expect(child.status,child.stderr).toBe(0);
+  claim.cleanup();
+});
+
+it('does not disturb a live control socket even with an otherwise stale pre-upgrade directory', async () => {
+  const root = agentDir(wd.identity,true);
+  mkdirSync(root,{recursive:true});
+  writeFileSync(join(root,'role.yaml'),JSON.stringify({name:wd.identity,identity:wd.identity,sourceFile:'(watchdog)'}));
+  writeFileSync(join(root,'watch.json'),JSON.stringify({watchdog:wd.name}));
+  writeFileSync(join(root,'.identity'),wd.identity+'\n');
+  const control = new RoleControlServer(root, {} as never, () => {});
+  await control.start();
+  try {
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(root,old,old);
+    await expect(claimRunDirectory(wd.name,wd.identity,()=>true)).rejects.toThrow(/ownership/);
+    expect(existsSync(join(root,'watch.json'))).toBe(true);
+  } finally { await control.close(); }
+});
+
+it('does not overwrite a live generation if its original temporary directory disappeared',async()=>{
+  const root = agentDir(wd.identity,true);
+  await claimRunDirectory(wd.name,wd.identity);
+  rmSync(root,{recursive:true});
+  await expect(claimRunDirectory(wd.name,wd.identity)).rejects.toThrow(/ownership/);
+});
+
+it('refuses ambiguous timestamps even on a dead PID reservation', async () => {
+  const root = join(dir,'.ours-fleet','creation','reservations');
+  mkdirSync(root,{recursive:true});
+  const gone = spawnSync(process.execPath,['-e','']).pid;
+  const path = join(root,'identity-'+wd.identity);
+  writeFileSync(path,gone+' 12\n');
+  await expect(claimRunDirectory(wd.name,wd.identity)).rejects.toThrow(/identity.*already taken/);
+  expect(readFileSync(path,'utf8')).toBe(gone+' 12\n');
 });

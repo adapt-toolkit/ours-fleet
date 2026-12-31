@@ -1,4 +1,11 @@
-import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { isSessionBackend } from '../session/backends.js';
+import {instructionsPending} from '../assistant-chat/session-binding.js';
+import {savedPermission} from '../permission-status.js';
+import { DURABLE_SESSION_FILE } from '../temp-lifecycle.js';
+import { getAdapter, startsNewConversation } from '../harness/registry.js';
+
+const harnessResumes = (harness: string) => { try { return getAdapter(harness).supportsResume; } catch { return true; } };
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parse } from 'yaml';
 import {
@@ -6,7 +13,7 @@ import {
   type ResolvedRole, type RoleConfig,
   type SessionBackendId,
 } from '../config.js';
-import { agentsRoot, tmpRoot } from '../paths.js';
+import { agentsRoot, tmpRoot, agentDir } from '../paths.js';
 import type { RoleRecord, ResolvedRoleView, Problem } from './types.js';
 import { readSpawnLineage } from '../web/topology.js';
 
@@ -50,7 +57,8 @@ function view(role: ResolvedRole): ResolvedRoleView {
     name: role.name, harness: role.harness, session: role.session, identity: role.identity,
     mission: role.mission, coordinator: role.coordinator, model: role.model,
     cwd: role.cwd ? redactHome(role.cwd) : undefined,
-    permissions: role.permissions,
+    permissions: role.permissions, approvalSource: role.approvalSource ?? 'unknown',
+    savedAccess:savedPermission(role),
     nativeRuntime: {
       ...(typeof options?.approval === 'string' ? { approval: options.approval } : {}),
       ...(typeof options?.permission_mode === 'string' ? { permissionMode: options.permission_mode } : {}),
@@ -74,8 +82,7 @@ function snapshot(path: string, name: string): { role?: ResolvedRole; problem?: 
     if (!raw || typeof raw !== 'object') throw new Error('snapshot must be a mapping');
     if ((raw.session as string | undefined) === 'tmux') throw new Error(
       'session: tmux is no longer supported; use session: acp with the Codex or Claude Code adapter');
-    if (raw.session !== undefined && raw.session !== 'acp'
-        && raw.session !== 'codex-app-server')
+    if (raw.session !== undefined && !isSessionBackend(raw.session))
       throw new Error(
         `unsupported session '${String(raw.session)}'; expected session: acp or codex-app-server`);
     const session: SessionBackendId = raw.session ?? 'acp';
@@ -124,11 +131,11 @@ export class RoleRepository {
   }
 
   // One role's record is built from its own state and probe; the other roles are never probed.
-  async get(id: string): Promise<RoleRecord | undefined> {
+  async get(id: string, options: { probeBackend?: boolean } = {}): Promise<RoleRecord | undefined> {
     if (!ROLE_NAME_RE.test(id)) return undefined;
     const scan = this.scan(false);
     if (!scan.configuredByName.has(id) && !scan.permanent.has(id) && !scan.temporary.has(id)) return undefined;
-    return this.record(scan, id, false);
+    return this.record(scan, id, false, options.probeBackend);
   }
 
   private scan(strict: boolean) {
@@ -149,12 +156,18 @@ export class RoleRepository {
     };
   }
 
-  private async record(scan: ReturnType<RoleRepository['scan']>, name: string, strict: boolean): Promise<RoleRecord> {
+  private async record(scan: ReturnType<RoleRepository['scan']>, name: string, strict: boolean, probeBackend = true): Promise<RoleRecord> {
     const { temporaryRoot, configProblem } = scan;
     const config = scan.configuredByName.get(name);
     const inPermanent = scan.permanent.has(name);
-    const inTemporary = scan.temporary.has(name);
+    // A configured role owns only permanent state. Never substitute a
+    // same-named temporary worker's identity, socket, history or lineage.
+    const temporaryExists = scan.temporary.has(name);
+    const inTemporary = !config && temporaryExists;
     const problems: Problem[] = configProblem ? [configProblem] : [];
+    if (config && inPermanent && !startsNewConversation(config.harness) && instructionsPending(agentDir(name),config)) problems.push({
+      code:'instructions_pending',severity:'warning',detail:'Changed instructions have not been applied to this conversation.',
+    });
     let tempRole: ResolvedRole | undefined;
     let stateHealth: RoleRecord['stateHealth'] = inPermanent || inTemporary ? 'present' : 'missing';
     if (inTemporary) {
@@ -163,10 +176,10 @@ export class RoleRepository {
       if (strict && read.problem) throw new Error('temporary role snapshot unavailable');
       if (read.problem) { problems.push(read.problem); stateHealth = 'corrupt'; }
     }
-    if (inPermanent && inTemporary)
-      problems.push({ code: 'duplicate_state', severity: 'error', detail: 'both permanent and temporary state exist' });
+    if ((config || inPermanent) && temporaryExists)
+      problems.push({ code: 'duplicate_state', severity: 'error', detail: 'permanent and temporary roles share a name' });
     const intended = config?.session ?? tempRole?.session;
-    const detected = await this.detect(name, intended);
+    const detected = probeBackend ? await this.detect(name, intended) : 'none';
     if (intended && detected !== 'none' && detected !== intended && detected !== 'ambiguous')
       problems.push({
         code: 'backend_mismatch', severity: 'warning',
@@ -180,7 +193,13 @@ export class RoleRepository {
       id: name,
       lifetime: config ? 'permanent' : inTemporary ? 'temporary' : 'orphan',
       configured: Boolean(config),
+      ...(config && startsNewConversation(config.harness) ? {contextResume:false as const}:{}),
       ...(taskId ? { taskId } : {}),
+      ...(!config && !taskId && tempStateDir && existsSync(join(tempStateDir, DURABLE_SESSION_FILE)) ? {
+        durableSession: true as const,
+        // Hermes cannot continue a conversation: Start begins a new one in the same kept session.
+        ...(tempRole?.harness && !harnessResumes(tempRole.harness) ? { contextResume: false as const } : {}),
+      } : {}),
       config: config ? view(config) : tempRole ? view(tempRole) : undefined,
       stateRef,
       stateHealth,

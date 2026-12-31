@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,7 +30,7 @@ let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'task-layout-retire-')); vi.stubEnv('OURS_FLEET_HOME', root); vi.clearAllMocks(); });
 afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
 async function fixture() {
-  const runId = 'task-owned', key = 'worker', name = layoutOwnedMemberName(runId, key), cid = 'ab'.repeat(32), action = `${runId}:${key}`;
+  const runId = 'task-owned', key = 'worker', name = layoutOwnedMemberName(runId, key), principalCid = 'ab'.repeat(32), cid = `${agentId(name)}@${principalCid}`, action = `${runId}:${key}`;
   const dir = agentDir(name, true); mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'role.yaml'), JSON.stringify({ name, identity: name }));
   writeFileSync(join(dir, '.identity'), name); writeFileSync(join(dir, 'creation.json'), JSON.stringify({ role: name, creationActionId: action }));
@@ -41,8 +42,8 @@ async function fixture() {
   writeFileSync(join(privateDir, 'instance.json'), JSON.stringify({ instance: runtime.instance, role: name, temporary: true }));
   const permanent = agentDir('PersonalAssistant'); mkdirSync(permanent, { recursive: true }); writeFileSync(join(permanent, '.identity'), 'PersonalAssistant');
   writeFileSync(join(permanent, '.session-id'), 'permanent-conversation');
-  let rows = [{ name, cid }]; sdk.listIdentities.mockImplementation(async () => rows);
-  sdk.removeIdentity.mockImplementation(async ({ name: removing }) => { rows = rows.filter(row => row.name !== removing); });
+  let rows = [{ id: agentId(name), name, principalCid, address: agentId(name) + '@' + principalCid }]; sdk.listIdentities.mockImplementation(async () => rows);
+  sdk.removeIdentity.mockImplementation(async ({ id: removing }) => { rows = rows.filter(row => row.id !== removing); });
   const exec = vi.fn(async (cmd: string, args: string[]) => ({ code: 0, stdout: args.includes('LoadState') ? 'not-found\n' : args.includes('show') ? 'inactive\n' : '', stderr: '' }));
   const instance = { supervisor: stateRoot(), agent: name, temporary: true, launch: runtime.instance, cid, session: 'original-conversation' };
   return { runId, key, name, cid, dir, privateDir, runtime, permanent, exec, instance };
@@ -52,7 +53,7 @@ it('stops and archives the exact owned factory launch before removing identity a
   await retireOwnedLayoutMember(f.instance, f.runId, f.key, { exec: f.exec });
   expect(f.exec).toHaveBeenCalledWith('systemctl', ['--user', 'stop', 'isolated-layout.service']);
   expect(releaseOwned).toHaveBeenCalledWith(expect.objectContaining({ name: f.name, identity: f.name }), { cid: f.cid, action: `${f.runId}:${f.key}` });
-  expect(existsSync(f.dir)).toBe(false); expect(sdk.removeIdentity).toHaveBeenCalledWith({ name: f.name });
+  expect(existsSync(f.dir)).toBe(false); expect(sdk.removeIdentity).toHaveBeenCalledWith({ id: agentId(f.name) });
   const archive = tempArchiveForCreationAction(f.name, `${f.runId}:${f.key}`)!;
   const state = { participants: { worker: { owned: true, retired: true, instance: f.instance },
     borrowed: { owned: false, retired: false, instance: { ...f.instance, agent: 'PersonalAssistant', temporary: false } } } } as unknown as RoomLayoutState;
@@ -87,7 +88,7 @@ it('holds archived layout deletion when durable owner release is unavailable, th
   await expect(retireOwnedLayoutMember(f.instance, f.runId, f.key, { exec: f.exec })).rejects.toThrow('OWNER_RECORD_MISSING');
   expect(sdk.removeIdentity).not.toHaveBeenCalled(); expect(existsSync(f.privateDir)).toBe(true);
   await retireOwnedLayoutMember(f.instance, f.runId, f.key, { exec: f.exec });
-  expect(sdk.removeIdentity).toHaveBeenCalledWith({ name: f.name });
+  expect(sdk.removeIdentity).toHaveBeenCalledWith({ id: agentId(f.name) });
 });
 
 it('finishes the saved owner release journal after a lost reply removed the identity', async () => {

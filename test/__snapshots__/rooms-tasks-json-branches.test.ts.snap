@@ -28,7 +28,8 @@ exports[`task/room JSON presentation contract > pins every room --json serialize
           return;
         }",
   "if (opts.json) {
-          console.log(JSON.stringify({ schema_version: 1, room_id: id, deleted: settled.deleted }, null, 2));
+          console.log(JSON.stringify({ schema_version: 1, room_id: id, deleted: settled.deleted,
+            ...(!closing ? { accepted: true, pending: true } : {}) }, null, 2));
           return;
         }",
   "if (opts.json) {

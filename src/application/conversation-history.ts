@@ -1,3 +1,4 @@
+import {sessionTransport,type SessionBackendId} from '../session/backends.js';
 import {createReadStream} from 'node:fs';
 import {open,readFile,readdir,stat} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -17,7 +18,7 @@ export function conversationEventVisible(event:ConversationEventV1,sessionGenera
 class SeekFallback extends Error {}
 type SegmentStamp = {dev:number;ino:number;size:number;mtimeMs:number;ctimeMs:number};
 const stamp=(info:SegmentStamp)=>`${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
-type TailSeek = {before:number;checked:Array<{path:string;key:string}>};
+type TailSeek = {before:number;checked:Array<{path:string;key:string;skipped?:SegmentStamp}>};
 
 /** Strict lower bound in an admitted monotonic writer segment, on this FD only. */
 async function seekBefore(file:Awaited<ReturnType<typeof open>>,size:number,before:number,signal?:AbortSignal):Promise<number> {
@@ -64,14 +65,33 @@ async function seekBefore(file:Awaited<ReturnType<typeof open>>,size:number,befo
   return low;
 }
 
+// When an entire newer segment was skipped, none of its bytes belong to
+// this page. Re-establish the exclusion on a fresh stable descriptor after
+// growth. A replacement, partial line, changed lower bound or second race
+// still invalidates the entire attempt.
+async function confirmSkipped(path:string,prior:SegmentStamp,before:number,signal?:AbortSignal):Promise<SegmentStamp> {
+  signal?.throwIfAborted();
+  const file=await open(path,'r').catch(()=>{throw new SeekFallback('segment disappeared');});
+  try {
+    const current=await file.stat(),key=stamp(current);
+    if(current.dev!==prior.dev||current.ino!==prior.ino||current.size<=prior.size
+      ||await seekBefore(file,current.size,before,signal)!==0
+      ||stamp(await file.stat())!==key||stamp(await stat(path))!==key)
+      throw new SeekFallback('skipped segment changed');
+    return current;
+  }catch{signal?.throwIfAborted();throw new SeekFallback('cannot confirm skipped segment');}
+  finally{await file.close();}
+}
+
 /** Newest-first lines; optional finite-before seek is only for a healthy writer. */
-async function readLinesBackward(path:string,visit:(line:string)=>boolean,signal?:AbortSignal,seek?:TailSeek):Promise<boolean> {
+async function readLinesBackward(path:string,visit:(line:string)=>boolean,signal?:AbortSignal,seek?:TailSeek,requiredToken?:Buffer):Promise<boolean> {
   signal?.throwIfAborted();
   let file:Awaited<ReturnType<typeof open>>;
   try{file=await open(path,'r');}catch(error){signal?.throwIfAborted();if(seek)throw new SeekFallback('segment disappeared');throw error;}
   try {
     const initial=await file.stat(),key=stamp(initial);
     let position=seek?await seekBefore(file,initial.size,seek.before,signal):initial.size;
+    const skipped=position===0&&initial.size>0&&seek?.checked.length===0;
     let carry=Buffer.alloc(0),more=true;
     scan: while(position>0){
       signal?.throwIfAborted();
@@ -80,6 +100,13 @@ async function readLinesBackward(path:string,visit:(line:string)=>boolean,signal
       signal?.throwIfAborted();
       if(seek&&bytesRead!==size)throw new SeekFallback('short segment read');
       const buffer=Buffer.concat([chunk.subarray(0,bytesRead),carry]);let end=buffer.length;
+      // File authorization can skip whole blocks of unrelated messages. The
+      // leading fragment may still complete an ID or escape in the next read.
+      if(requiredToken && !buffer.includes(requiredToken) && !buffer.includes('\\u')){
+        const first=buffer.indexOf(10);
+        carry=first<0?buffer:buffer.subarray(0,first);
+        continue;
+      }
       for(let i=buffer.length-1;i>=0;i--){
         if(buffer[i]!==10)continue;
         if(end>i+1&&!visit(buffer.toString('utf8',i+1,end))){more=false;break scan;}
@@ -91,8 +118,11 @@ async function readLinesBackward(path:string,visit:(line:string)=>boolean,signal
     if(seek){
       signal?.throwIfAborted();
       const current=await stat(path).catch(()=>undefined);
-      if(stamp(await file.stat())!==key||!current||stamp(current)!==key)throw new SeekFallback('segment changed during read');
-      seek.checked.push({path,key});
+      if(stamp(await file.stat())!==key||!current||stamp(current)!==key){
+        if(!skipped)throw new SeekFallback('segment changed during read');
+        const fresh=await confirmSkipped(path,initial,seek.before,signal);
+        seek.checked.push({path,key:stamp(fresh),skipped:fresh});
+      }else seek.checked.push({path,key,...(skipped?{skipped:initial}:{})});
     }
     return more;
   } catch(error){signal?.throwIfAborted();if(seek&&!(error instanceof SeekFallback))throw new SeekFallback('seek read unavailable');throw error;}
@@ -217,7 +247,11 @@ async function tailPage(stateDir:string,request:{before?:string;limit?:number},s
     for(const checked of seek.checked){
       signal?.throwIfAborted();
       const current=await stat(checked.path).catch(()=>undefined);
-      if(!current||stamp(current)!==checked.key)throw new SeekFallback('segment replaced during page');
+      if(!current)throw new SeekFallback('segment disappeared during page');
+      if(stamp(current)!==checked.key){
+        if(!checked.skipped)throw new SeekFallback('segment replaced during page');
+        await confirmSkipped(checked.path,checked.skipped,seek.before,signal);
+      }
     }
   }
   events.reverse();context.reverse();
@@ -226,14 +260,65 @@ async function tailPage(stateDir:string,request:{before?:string;limit?:number},s
     ...(before===Infinity&&(barrier!==undefined||newest!==undefined)?{nextCursor:String(barrier??newest)}:{})};
 }
 
-/** Read the existing ACP session ledger without opening its writer/recovery store. */
-export async function resumedConversationPage(stateDir:string, request:{after?:string;limit?:number}, live:ConversationPageView, expectedSessionId:string):Promise<ConversationPageView> {
-  let sessionId:string;let files:string[];
-  try {
-    sessionId=(await readFile(join(stateDir,'.acp-session-id'),'utf8')).trim();
+/** Read a stopped worker's last committed generation without opening the writer.
+ * Never revive commands, approvals or pending work from the saved transcript. */
+export async function stoppedHistory(stateDir:string,signal?:AbortSignal) {
+  const dir=join(stateDir,'.conversation');
+  const files=await readdir(dir).catch(error=>{
+    if(error.code==='ENOENT')return [] as string[];
+    throw error;
+  });
+  let generation='', barrier=0;
+  for(const name of files.filter(n=>/^events-\d{6}\.jsonl$/.test(n)).sort().reverse()){
+    await readLinesBackward(join(dir,name),line=>{
+      let event:ConversationEventV1;
+      try{event=JSON.parse(line);}catch{return true;}
+      if(event?.schemaVersion!==1||!Number.isSafeInteger(event.seq)||event.seq<=0||
+        typeof event.sessionGeneration!=='string'||!event.sessionGeneration)return true;
+      generation=event.sessionGeneration;barrier=event.seq;
+      return false;
+    },signal);
+    if(generation)break;
+  }
+  // The legacy stopped ledger only records a cross-generation binding for ACP.
+  const sessionId=await historyBinding(stateDir,'acp');
+  const snapshot = {sessionGeneration:generation||'inactive',readiness:'offline' as const,alive:false,
+    queueDepth:0,pendingPermissionIds:[],pendingPermissions:[],commands:[],pendingPrompts:[],
+    stateRevision:0,ledgerBarrier:barrier, inactive:true};
+  return {snapshot,sessionId,files:files.filter(n=>/^events-\d{6}\.jsonl$/.test(n)).sort()};
+}
+
+async function historyBinding(stateDir:string,backend:SessionBackendId){
+  const transport=sessionTransport(backend);
+  if(!transport.resumeHistory)return undefined;
+  return readFile(join(stateDir,transport.conversationFile),'utf8').then(s=>s.trim()||undefined,error=>{
+    if(error.code==='ENOENT')return undefined;
+    throw error;
+  });
+}
+
+export async function verifiedHistoryBinding(stateDir:string,backend:SessionBackendId,expected?:string){
+  if(!expected)return;
+  try{
+    if(await historyBinding(stateDir,backend)===expected)return expected;
+  }catch{/* An unreadable or unknown binding can only show this generation. */}
+}
+
+/** Read the existing session ledger without opening its writer/recovery store. */
+export async function resumedConversationPage(stateDir:string, request:{after?:string;limit?:number}, live:ConversationPageView, expectedSessionId:string,backend:SessionBackendId='acp'):Promise<ConversationPageView> {
+  const sessionId=await verifiedHistoryBinding(stateDir,backend,expectedSessionId);
+  if(!sessionId)return live;
+  let files:string[];
+  try{
     files=(await readdir(join(stateDir,'.conversation'))).filter(n=>/^events-\d{6}\.jsonl$/.test(n)).sort();
-  } catch {return live;}
-  if(!sessionId||sessionId!==expectedSessionId||!files.length)return live;
+  }catch{return live;}
+  if(!files.length)return live;
+  const page=await forwardHistory(stateDir,request,live,files,sessionId);
+  return await verifiedHistoryBinding(stateDir,backend,sessionId)?page:live;
+}
+
+export async function forwardHistory(stateDir:string,request:{after?:string;limit?:number},live:ConversationPageView,
+  files:string[],sessionId?:string):Promise<ConversationPageView>{
   const after=Number(request.after??0);
   if(!Number.isSafeInteger(after)||after<0)return live;
   const limit=Math.min(1000,Math.max(1,Number.isFinite(request.limit)?Math.floor(request.limit!):200));
@@ -250,16 +335,13 @@ export async function resumedConversationPage(stateDir:string, request:{after?:s
         let event:ConversationEventV1;try{event=JSON.parse(line);}catch{continue;}
         const cursor=Number(event.seq);
         if(!Number.isSafeInteger(cursor)||cursor<=after)continue;
-        const historical=['file.attached','fleet.task_created','status.published','status.updated','status.answered','status.closed','prompt.admitted','message.chunk','message.replace','tool.upsert','tool.content_chunk','turn.completed'].includes(event.kind);
-        const visible=event.source!=='agent_replay' && (event.sessionGeneration===live.snapshot.sessionGeneration || (historical&&event.acpSessionId===sessionId));
+        const visible=conversationEventVisible(event,live.snapshot.sessionGeneration,sessionId);
         if(!visible){next=String(cursor);continue;}
         if(events.length===limit){hasMore=true;break scan;}
         first??=String(cursor);events.push(event);next=String(cursor);
       }
     } finally {lines.close();input.destroy();}
   }
-  // If a fresh/resumed session changed during the read, use the live page only.
-  if((await readFile(join(stateDir,'.acp-session-id'),'utf8')).trim()!==sessionId)return live;
   return {...live,events,firstAvailableCursor:first,nextCursor:next,hasMore};
 }
 
@@ -268,8 +350,12 @@ export async function conversationHasAttachment(stateDir: string, attachment: im
   const dir = join(stateDir, '.conversation');
   const names = (await readdir(dir)).filter(n => /^events-\d+\.jsonl$/.test(n)).sort().reverse();
   let found = false;
+  const token = Buffer.from(attachment.id);
   for (const name of names) {
     await readLinesBackward(join(dir, name), line => {
+      // Ignore unrelated payloads before parsing. Escaped JSON keys or IDs
+      // must still reach the original exact publication check below.
+      if (!line.includes(attachment.id) && !line.includes('\\u')) return true;
       try {
         const e = JSON.parse(line) as ConversationEventV1;
         const a = (e.payload as { attachment?: import('../file-delivery/types.js').DeliveredFile }).attachment;
@@ -278,7 +364,7 @@ export async function conversationHasAttachment(stateDir: string, attachment: im
             && e.turnId === attachment.turnId && JSON.stringify(a) === JSON.stringify(attachment)) found = true;
       } catch { /* unreadable lines cannot authorize a download */ }
       return !found;
-    });
+    }, undefined, undefined, token);
     if (found) break;
   }
   return found;
@@ -288,7 +374,7 @@ export async function conversationHasAttachment(stateDir: string, attachment: im
  * ledger writer/recovery path or acquires a session/controller. An incomplete
  * newest append is not committed yet; completed malformed records still fail. */
 /** The assistant message events a preview is made of. */
-const previewAssistant=(event:ConversationEventV1)=>['message.chunk','message.replace'].includes(event.kind) && (event.payload as any)?.role==='assistant' && typeof (event.payload as any)?.content?.type==='string';
+const previewAssistant=(event:ConversationEventV1)=>!event.feedReply && !event.chatActivityUnverified && event.source!=='agent_replay' && ['message.chunk','message.replace'].includes(event.kind) && (event.payload as any)?.role==='assistant' && typeof (event.payload as any)?.content?.type==='string';
 /** Bytes of a segment's tail a preview may consider, and the newest events it reads. */
 const PREVIEW_WINDOW_BYTES = 2 * 1024 * 1024;
 const PREVIEW_EVENTS = 200;

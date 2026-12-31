@@ -6,12 +6,12 @@ import { resolveBundledAcpAgent } from '../src/harness/acp-agent.js';
 
 /**
  * Adapter contract for the deterministic owner commands that are forwarded to
- * the harness (/clear, /compact, /model). The owner channel promises that a
+ * the harness (/clear, /compact). The owner channel promises that a
  * slash command is either executed locally by the adapter or refused — never
  * silently delivered to the model as a prompt. These assertions pin the
  * verified behavior of the exact adapter artifacts ours-fleet bundles, so an
  * adapter upgrade that changes the command surface fails loudly here and
- * forces HARNESS_LOCAL_COMMANDS in src/owner-channel/commands.ts to be
+ * forces localCommands on the declaring harness adapter to be
  * re-verified rather than silently drifting into untruthful behavior.
  */
 
@@ -55,4 +55,20 @@ describe('bundled ACP adapter command contract', () => {
     expect(text).toContain('/compact');
     expect(text).toContain('/model');
   });
+});
+
+it('only enables local builtins for a bundled adapter, never a custom ACP process or another backend',async()=>{
+  const {codexAdapter}=await import('../src/harness/codex.js');
+  const {claudeCodeAdapter}=await import('../src/harness/claude-code.js');
+  for(const [adapter,name,commands] of [
+    [codexAdapter,'codex-acp',['compact']],
+    [claudeCodeAdapter,'claude-agent-acp',['clear','compact']],
+  ] as const){
+    const bundled=resolveBundledAcpAgent('@agentclientprotocol/'+name,name,name).bundled;
+    const local = (role: unknown) => adapter.agentSession.prepareLaunch(role as never, {env:{}} as never).localCommands ?? [];
+    expect(local({session:'acp'})).toEqual(bundled?commands:[]);
+    expect(local({session:'acp',session_options:{acp:{command:['custom']}}})).toEqual([]);
+    expect(local({session:'acp',session_options:{acp:{command:'custom'}}})).toEqual([]);
+    expect(local({session:'codex-app-server'})).toEqual([]);
+  }
 });

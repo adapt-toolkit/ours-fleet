@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,8 +11,8 @@ import type { SessionHandle } from '../src/session/types.js';
 import { writeV2Fixture } from './v2-fixture.js';
 
 const CLI = resolve('dist/cli.js');
-const A = 'A'.repeat(64);
-const B = 'B'.repeat(64);
+const A = agentId('a') + '@' + 'a'.repeat(64);
+const B = agentId('b') + '@' + 'b'.repeat(64);
 const REQUEST = 'c'.repeat(64);
 const TASK = 'd'.repeat(64);
 // These cases intentionally launch 10+ separate CLI processes. Under a
@@ -70,8 +71,8 @@ function config(body = [
   writeV2Fixture(join(homeDir, 'fleet.yaml'), body);
 }
 
-async function startControl(manage: OwnerChannelHandle['manage']): Promise<void> {
-  const stateDir = join(homeDir, '.ours-fleet', 'agents', 'PhoneRole');
+async function startControl(manage: OwnerChannelHandle['manage'], temporary = false): Promise<void> {
+  const stateDir = join(homeDir, '.ours-fleet', temporary ? 'tmp' : 'agents', 'PhoneRole');
   mkdirSync(stateDir, { recursive: true });
   const session = {
     backend: 'acp', pid: process.pid, isAlive: () => true,
@@ -95,6 +96,18 @@ describe('owner-channel CLI', () => {
     expect(help.stdout).toContain('task');
     expect(help.stdout).toContain('two-step');
   });
+
+  it('never sends Owner contact or administrative requests to a same-named temporary role', async () => {
+    config();
+    const manage = vi.fn(async () => { throw Error('temporary control was contacted'); });
+    await startControl(manage, true);
+    for (const command of [['contact', 'list', 'PhoneRole'], ['owner', 'authorize', 'PhoneRole', B]]) {
+      const result = await run(['owner-channel', ...command]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('control socket is unavailable');
+    }
+    expect(manage).not.toHaveBeenCalled();
+  }, CLI_INTEGRATION_TIMEOUT_MS);
 
   it('runs every management command over role control without leaking invite material', async () => {
     config();
@@ -215,7 +228,7 @@ describe('owner-channel CLI', () => {
       'owner-channel', 'owner', 'authorize', 'PhoneRole', '../not-a-cid',
     ]);
     expect(invalid.code).toBe(1);
-    expect(invalid.stderr).toContain('contact CID must be exactly 64 hexadecimal characters');
+    expect(invalid.stderr).toContain('contact must be an Ours address');
     expect(manage).not.toHaveBeenCalled();
 
     const valid = await run(['owner-channel', 'owner', 'authorize', 'PhoneRole', B]);
@@ -321,7 +334,7 @@ describe('owner-channel CLI', () => {
     expect((await run(['owner-channel', 'contact', 'list', 'Plain'])).stderr).toMatch(/no owner_channel/);
     expect((await run(['owner-channel', 'contact', 'list', 'PhoneRole'])).stderr).toMatch(/stopped.*control socket/);
     expect((await run(['owner-channel', 'owner', 'authorize', 'PhoneRole', 'not-a-cid'])).stderr)
-      .toMatch(/64 hexadecimal/);
+      .toMatch(/Ours address/);
     expect((await runStdin([
       'owner-channel', 'update', 'PhoneRole', 'bad', '--phase', 'working', '--message-stdin',
     ], 'safe update')).stderr).toMatch(/64 lowercase/);

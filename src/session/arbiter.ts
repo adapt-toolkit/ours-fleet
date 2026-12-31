@@ -1,3 +1,4 @@
+import { SETTING_TIMEOUT_MS, settingBusy, type Settings } from './model-settings.js';
 import type {
   ConversationHandlePage, ExitRecord, InterruptOutcome, PromptOrigin, QueuedPrompt, SessionEvent,
   AgentSession, SessionSnapshot,
@@ -66,14 +67,9 @@ export type UrgentDeferral =
  * effect. Startup is the readiness gate, stall-watchdog is mid-recovery, and
  * another self-reminder's turn must not be cancelled by a sibling.
  */
-const URGENT_INTERRUPTIBLE = new Set<string>(['fleet-monitor', 'scheduled-loop', 'local-console']);
+const URGENT_INTERRUPTIBLE = new Set<string>(['fleet-monitor', 'local-console']);
 /** How long a settled cancellation may take to surface the target's own terminal result. */
 const URGENT_CORRELATION_MS = 2_000;
-
-export type ScheduledAttempt =
-  | { state: 'started'; queued: QueuedPrompt }
-  | { state: 'skipped_busy' }
-  | { state: 'unavailable'; error: string };
 
 /**
  * Raised for admissions that were still waiting on a generation which had to be
@@ -111,6 +107,7 @@ export class RoleTurnArbiter implements AgentSession {
   private waiting = 0;
   /** Terminal results of prompts this arbiter admitted and that have not settled yet. */
   private readonly live = new Map<string, Promise<TurnResult>>();
+  private configuring = false;
   private stopping = false;
   private retiring = false;
   /** Bumped by `retireStalledAdmission`; every claim carries the one it was made under. */
@@ -118,7 +115,37 @@ export class RoleTurnArbiter implements AgentSession {
   /** Resolves the instant the CURRENT generation is retired. */
   private retirement = retirementSignal();
 
+  readonly configureModel?: AgentSession['configureModel'];
   constructor(private readonly session: AgentSession) {
+    if (session.configureModel) this.configureModel = (change,guard) => {
+      guard?.();
+      if (!change) return session.configureModel!();
+      // A caller that timed out waiting for admission must never write later.
+      // Once admitted, the adapter owns cancellation and confirmation.
+      const busy = async (): Promise<Settings> => ({ ...await session.configureModel!(), error: 'busy' });
+      if (this.configuring) return busy();
+      this.configuring = true;
+      const deadline = performance.now() + SETTING_TIMEOUT_MS;
+      let expired = false;
+      let timer: ReturnType<typeof setTimeout>;
+      const waiting = new Promise<Settings>(resolve => {
+        timer = setTimeout(() => { expired = true; resolve(busy()); }, SETTING_TIMEOUT_MS);
+      });
+      const operation = this.exclusive(async () => {
+        clearTimeout(timer);
+        if (expired) return waiting;
+        if (performance.now() >= deadline) return busy();
+        guard?.();
+        if (settingBusy(change, session.snapshot(), session.capabilities?.activePermissionEffect,
+          this.retiring || this.stopping,
+          this.unsettled > 0 || (session.conversationSnapshot?.().queueDepth ?? 0) > 0)) return busy();
+        return session.configureModel!(change, guard);
+      });
+      return Promise.race([operation, waiting]).finally(() => {
+        this.configuring = false;
+        clearTimeout(timer);
+      });
+    };
     this.backend = session.backend;
     this.pid = session.pid;
     this.capabilities = session.capabilities;
@@ -168,7 +195,7 @@ export class RoleTurnArbiter implements AgentSession {
    * prompt stayed pending with nothing to resolve it.
    *
    * One-active-run safety is unchanged. The arbiter only orders admission;
-   * `tryScheduled` still asks the session itself whether it is idle, and the
+   * `tryReminder` still asks the session itself whether it is idle, and the
    * session still refuses to run two turns at once.
    */
   retireStalledAdmission(): void {
@@ -216,42 +243,6 @@ export class RoleTurnArbiter implements AgentSession {
       return this.submitPrompt(text, options);
     return this.session.submitPromptAfterTool?.(text, options)
       ?? this.session.submitPrompt(text, { ...options, interrupt: false, steer: false });
-  }
-
-  async tryScheduled(
-    text: string, origin: Extract<PromptOrigin, { kind: 'scheduled-loop' }>,
-    beforeQueue?: () => void | Promise<void>,
-  ): Promise<ScheduledAttempt> {
-    // Give owner/console/I/O callbacks already ready in this event-loop turn a
-    // chance to claim the arbiter first. Scheduled work is best-effort; humans
-    // and authenticated ingress have priority at the idle boundary.
-    await new Promise<void>(resolve => setImmediate(resolve));
-    return this.exclusive(async (): Promise<ScheduledAttempt> => {
-      const snapshot = this.session.snapshot();
-      if (this.stopping || !snapshot.alive || snapshot.readiness === 'failed')
-        return { state: 'unavailable', error: this.stopping ? 'role is stopping' : 'session is unavailable' };
-      if (snapshot.readiness !== 'idle' || this.unsettled > 0) return { state: 'skipped_busy' };
-      try {
-        await beforeQueue?.();
-        const queued = await this.session.queuePrompt(text, { interrupt: false, origin });
-        // The race is lost, but the prompt was admitted and WILL run. Keep the
-        // claim so idle accounting matches reality instead of under-counting.
-        if (queued.queuedBehind > 0) {
-          this.track(queued);
-          return { state: 'unavailable', error: 'scheduled admission race' };
-        }
-        return { state: 'started', queued: this.track(queued) };
-      } catch (error) {
-        return { state: 'unavailable', error: (error as Error)?.message ?? String(error) };
-      }
-    }).catch(error => {
-      // A retired attempt was never submitted. Reporting that as an outcome
-      // instead of a rejection is what keeps the poll — and with it the loop's
-      // own rescheduling — from being abandoned mid-tick.
-      if (error instanceof AdmissionRetiredError)
-        return { state: 'unavailable', error: error.message } as ScheduledAttempt;
-      throw error;
-    });
   }
 
   /**
@@ -442,10 +433,21 @@ export class RoleTurnArbiter implements AgentSession {
       throw new Error('conversation subscription is unavailable');
     return this.session.subscribeConversation(listener);
   }
-  submitPromptBrowser(command: SubmitPromptCommand): Promise<PromptReceipt> {
+  get submitLocalPrompt(): AgentSession['submitLocalPrompt'] {
+    if (!this.session.submitLocalPrompt) return;
+    return command => this.exclusive(() => {
+      if (this.retiring) throw new Error('Chat is closing');
+      return this.session.submitLocalPrompt!(command);
+    });
+  }
+  submitPromptBrowser(command: SubmitPromptCommand, verify?: () => void): Promise<PromptReceipt> {
     if (!this.session.submitPromptBrowser)
       return Promise.reject(new Error('browser prompt admission is unavailable'));
-    return this.exclusive(() => {if(this.retiring) throw new Error('Chat is closing');return this.session.submitPromptBrowser!(command);});
+    return this.exclusive(() => {
+      if (this.retiring) throw new Error('Chat is closing');
+      verify?.();
+      return this.session.submitPromptBrowser!(command, verify);
+    });
   }
   get liveVoiceSupported(): boolean { return this.session.liveVoiceSupported === true; }
   interruptPrompt(generation: string, promptId: string): Promise<InterruptOutcome> {

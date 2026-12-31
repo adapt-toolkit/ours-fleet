@@ -65,7 +65,7 @@ The state dir contract:
 
 | File | Owner | Lifecycle |
 |---|---|---|
-| `briefing.md` | generated | rewritten on every `up`/`restart`; never hand-edit; the agent reads it once per model session, not per turn or wake |
+| `briefing.md` | generated | created for a new conversation and retained on resume; never hand-edit; the agent reads it once per model session, not per turn or wake |
 | `WORKLOG.md` | the agent | seeded empty, agent-appended; survives restarts; read back once only when a new conversation starts after a restart and it records previous work |
 | `ROUTINES.md` | operator / agent | **optional** recurring-work instructions; read once per session for concrete work, hot-editable **without a restart** — tell the agent it changed so it rereads; absence means "no routines" |
 | `.identity`, `.cwd`, `.session-id`, `.booted`, `.exit-status`, `.config-path` | supervisor | dot-marker state — session resume and boot bookkeeping |
@@ -132,33 +132,33 @@ From the shell:
 
 ```sh
 ours-fleet spawn Worker --mission "own the worker repo" \
-  --bio-file bio.md --persona-file persona.md --coordinator FleetCoordinator
+  --bio-file bio.md --persona-file persona.md --coordinator Assistant
 ours-fleet spawn --temp Scout --mission "one-off research"   # gone on exit/reboot
 
 # Codex role: ours-codex is preferred automatically; plain codex is the fallback
 ours-fleet spawn Coder --brain codex-fleet --role developer \
-  --approval ask --filesystem workspace --coordinator FleetCoordinator
+  --approval ask --filesystem workspace --coordinator Assistant
 ```
 
-Inside a managed role, `ours-fleet spawn` is transparently routed through
-that role's live supervisor. `ours-fleet spawn DeveloperX --temp` is the
-minimal form: omitted Brain/Role selections, cwd, coordinator, neutral permissions,
-and fleet monitor policy inherit from the caller. Identity, environment, owner routing,
-room startup, and sensitive inline Brain values do not. Explicit flags win. After
-creation succeeds, fleet can deterministically notify
-the caller's owner channel with the caller and spawned-role details. This is an
-honest-actor convenience and attribution path, not a security boundary; host
-shells and deliberately bypassed absolute binaries retain direct behavior.
+A managed Fleet agent creates a separate permanent or temporary agent under its
+own identity with `fleet_owner`. Use `help` with target `agents` and `choices` with
+target `fleet`. Choose a fresh name, Role, Brain, model, effort and a permission
+pair supported by the adapter. Follow standing model and spending instructions.
+Use `agent.create` with a distinct `requestId`. Check `receipt` for registration
+and actual running settings. For an existing mission use `member.add` or
+`session.attach`. Managed CLI launch is unavailable. CLI help cannot establish
+launch readiness and the managed task workflow excludes `spawn`.
 
 ## Local HTTP service
 
 Fleet is an HTTP backend. It serves no pages, bundles no frontend and opens no
-browser: every screen belongs to the App, which calls this API with a device
-credential. Any address outside `/api/` answers JSON `404`.
+browser: every screen belongs to the App, which calls this API inside a sealed
+channel to a linked device. Any address outside `/api/` answers JSON `404`.
 
 ```sh
 ours-fleet setup-tunnel <encoded-v2-grant> # App command; prints QR and connection code
 ours-fleet link-device                 # connect another browser or device
+ours-fleet devices                     # list linked devices; --remove <id> ends one
 # choose a free port for an isolated test:
 ours-fleet web serve --port 0
 # nginx/TLS terminates at the declared origin; fleet remains loopback-bound
@@ -176,11 +176,9 @@ login persistence requires linger; the installer reports when it is missing but
 never enables it or requests root privileges.
 
 Use `ours-fleet web revoke-all` to revoke every linked device and active
-session. Only a domain-separated SHA-256 device-secret hash and bounded
-timestamps are stored in the owner-private fleet state directory (`0700`
-directory, `0600` atomic file). App browser links use 5-minute access
-credentials and rotating refresh credentials; see
-[workspace onboarding](docs/workspace-onboarding.md#browser-link-credentials). The link and revoke controls use an
+session. A linked device is its public key in the owner-private fleet state
+directory (`0700` directory, `0600` files); it does not expire. See
+[linked devices](docs/workspace-onboarding.md#linked-devices). The link and revoke controls use an
 owner-private Unix socket; local processes running as the same OS user are
 therefore inside the trust boundary.
 
@@ -308,6 +306,44 @@ ours-fleet version [--json]         build identity, capabilities, installs on PA
 ours-fleet init
 ```
 
+### Starting a configured agent
+
+A first start creates a conversation. Stop followed by Start and `restart`
+preserve a verified conversation. Fleet checks the previous harness, session
+backend and saved conversation ID. A change to generated Fleet text does
+not interrupt recovery. Changes to owner instructions remain pending during
+recovery, Start and compatible Restart. Current access policy applies at
+launch. A restart receipt lists only the model, effort or permissions that
+a replacement session explicitly confirmed. A running supervisor by itself
+does not confirm any settings. Review pending instructions
+before choosing a fresh start in the App or using `ours-fleet force-restart Name`.
+That explicit choice starts a new conversation and applies the new briefing.
+A clean exit or a failed resume never grants this permission.
+
+If an explicit replacement fails before confirmation, Fleet keeps the prior
+conversation and retries the requested replacement. The owner can cancel
+that exact pending request in session settings. Cancellation does not start
+or stop a process. A running supervisor without evidence of a different
+conversation leaves the replacement unconfirmed. An empty native Codex
+thread may still require an explicit fresh start after a crash.
+
+Before upgrading, run the candidate CLI's `ours-fleet continuation-check`
+against your configuration. It lists each role as `first`, `resume`,
+`instructions_pending` or `unverified` without starting agents. Review
+unverified sessions before proceeding. A failed initial attempt without a
+conversation can be retried. A new ID without a completed binding requires
+review. A verified older binding can resume and records the initial owner
+instruction fingerprint on the first successful launch. This baseline does
+not prove whether edits made before the upgrade reached that conversation.
+A confirmed creation can be recovered before the first prompt. Only a
+specific missing-session response for a conversation known to be empty
+allows a new attempt. A connection error never authorizes replacement.
+
+With no names, `up` continues to the other agents after a refused continuation
+and reports the affected names. A saved action ID identifies the same operation
+across web service restarts. An uncertain result requires checking the session
+before deciding on another action.
+
 ### Fleet task commands from a harness command sandbox
 
 A Codex or Claude command sandbox refuses the supervisor socket, so a managed
@@ -316,7 +352,7 @@ prepares the native harness policy for the packaged Coordinator task workflow;
 you do not write Codex rules or Claude sandbox settings by hand:
 
 ```sh
-ours-fleet managed-cli setup --enable FleetCoordinator   # adds managed_cli: [task-workflow] to that Agent
+ours-fleet managed-cli setup --enable Assistant   # adds managed_cli: [task-workflow] to that Agent
 ours-fleet managed-cli status                            # static setup, session policy, observed commands
 ```
 
@@ -324,11 +360,35 @@ The opt-in is an explicit Agent key and changes no permission. Setup starts no
 session or model, is repeated at every agent start, and `ours-install` runs it
 for you. It prepares `task create|start|finish|block|unblock|review|list|show`,
 `room show|members` and template/plan/help inspection for one pinned
-configuration, and nothing else; `task start`/`task finish` are real authority.
+configuration. Preparing a command does not grant launch authority. Managed agents
+cannot use `task start` to launch a team. Finishing a task retires members and
+requires explicit Owner authority.
 Qualified end to end on Linux with Codex (native and ACP) and Claude ACP; macOS
 is prepared the same way but not yet qualified. Scope, boundaries, unsupported
 combinations and the evidence are in
 [docs/validation/managed-cli-permissions.md](docs/validation/managed-cli-permissions.md).
+
+### Stopping when the action journal is unavailable
+
+A new Stop targets the current named agent or standalone session. A pending
+request cannot follow a reused name to a different registration or identity.
+Fleet rechecks the target and the caller's authority before the stop. A
+known action ID keeps its original meaning. Neither Start nor Restart may
+use the emergency path.
+
+If the sequence file is corrupt or the journal cannot accept a new Stop,
+Fleet reports the outcome directly with `recorded: false`. There is no
+durable receipt to poll. Check the current session status before issuing
+another command. Fleet leaves damaged records in place and preserves the
+conversation. It attempts Stop without the role lock only for a full disk,
+an exhausted quota or a read-only filesystem. The supervisor still has
+to accept the stop. A storage I/O failure or denied directory access can
+prevent it. A confirmed stop requires evidence that the worker is down.
+
+On Linux with a shared systemd user service, an operator who needs to
+stop **the entire Fleet and all its managed workers** can use
+`systemctl --user stop ours-fleet.service`. This affects other agents too.
+Check `systemctl --user status ours-fleet.service` before recovery.
 
 ### Service definitions after an update
 
@@ -348,7 +408,7 @@ environment, profile, ports and drop-ins, runs `daemon-reload`, and never create
 enables, starts, stops or restarts a service. Definitions that Fleet did not
 generate, or whose `ExecStart` a drop-in overrides, are reported and left alone.
 A running supervisor still uses its old code until you restart it
-(`systemctl --user restart ours-fleet.service`); its agents resume through it.
+(`systemctl --user restart ours-fleet.service`); its agents restart through it.
 `ours-install` runs `refresh` after updating Fleet, and `doctor` shows the same
 rows as `check`.
 
@@ -410,13 +470,11 @@ loops:                                   # optional; temporary launches only
     initial_delay: 10m                   # default: interval; 0s..30d
     jitter: 30s                          # default: 0s; < interval and <=1h
     enabled: true                        # default true
-    prompt: Continue the assigned work and report only material progress.
+    prompt: Continue the assigned work and report only a result or a blocker.
 ```
 
 Agent Template-local `loops` are limited to 64 entries, implicitly scoped to the temporary agent, and
-reuse Fleet's scheduled-turn semantics: a busy occurrence is skipped, ordinary
-missed occurrences are not backlogged or replayed, and restart recovery may
-preserve at most one recent late occurrence. The trusted authoring file and
+use the same coalesce-on-idle policy as other schedules. The trusted authoring file and
 private sealed role snapshot retain exact prompt text; resolved launch, task,
 room, provenance, and audit presentation surfaces show only bytes and SHA-256.
 
@@ -440,7 +498,7 @@ ours-fleet task start TASK --member critic --no-loops
 For room members they override the selected Agent Template as a whole; the
 Agent Template overrides legacy omission. Omission preserves the historical
 no-loop temporary behavior and never inherits manifest `roles: ["*"]` loops.
-The file must be owned by the current user, mode 0600, non-symlink, no larger
+The file must be owned by the current user and a regular file, no larger
 than 1 MB, and contain a non-empty map. Validation completes before identity,
 Cowork, snapshot, or supervisor side effects. Recovery and replacement reuse
 the private sealed normalized definition even if mutable templates later change.
@@ -463,17 +521,17 @@ Canonical Agent document (\`~/fleet/agents/Name.yaml\`):
 ```yaml
 role: { ref: RoleID }
 brain: { ref: BrainID }                  # Brain owns harness/model/session/reasoning
-identity: "Display Name"                # ours identity to bind (default: Name)
+identity: "Display Name"                # first name of its ours identity (default: Name)
 cwd: ${work_root}/repo                   # where the harness process runs
-coordinator: FleetCoordinator            # announce target on boot
+coordinator: Assistant            # announce target on boot
 ```
 
 Additional operational field inventory (schematic, not one YAML document):
 
 ```text
-    identity: "Display Name"            # ours identity to bind (default: Name)
+    identity: "Display Name"            # first name of its ours identity (default: Name)
     cwd: ${work_root}/repo              # where the harness process runs
-    coordinator: FleetCoordinator       # announce target on boot
+    coordinator: Assistant       # announce target on boot
     monitor:
       mode: fleet                       # fleet = ours-fleet supervisor; native = harness monitor
       interrupt: false                  # false queues; true cancels; after_tool steers at an ACP tool boundary
@@ -485,8 +543,9 @@ Additional operational field inventory (schematic, not one YAML document):
     owner_channel:                      # optional trusted owner ingress; requires a managed session
       identity: "Name Owner Channel"     # dedicated identity; fleet creates it with safe local defaults
       owners: [owner-contact-cid]        # authenticated ours contact IDs, never display names
-      agent: managed-agent-cid           # exact role CID allowed to relay messages/files outward
-      interrupt: false                  # false queues; true cancels current work first
+      agent: <agent ID>@<principal CID> # exact agent address allowed to relay messages/files outward
+      interrupt: false                  # persistent agents on Claude Code and Codex deliver right after the current
+                                        #   tool call either way; elsewhere false queues, true cancels first
       comments: true                    # relay live "🟡 Live update:" structured commentary (default true);
                                         #   restart baseline for /comments on|off
       attachments:                      # secure inbound documents, images, and voice
@@ -506,7 +565,7 @@ Additional operational field inventory (schematic, not one YAML document):
       plugins: { "name@marketplace": false }   # claude-code: plugin overrides
       # mem_palace: false                      # claude-code: disable memory plugin
       # permission_mode: dontAsk               # claude-code: launch permission mode —
-      #   one of default | acceptEdits | plan | dontAsk | bypassPermissions
+      #   one of default | acceptEdits | auto | plan | dontAsk | bypassPermissions
       # Codex ACP compatibility only: native codex-app-server rejects Codex
       # permission overrides here; use the common permissions block above.
       # launcher: auto                          # codex: auto | ours-codex | codex
@@ -526,7 +585,7 @@ Additional operational field inventory (schematic, not one YAML document):
 
 loops:                                    # trusted local scheduled ACP turns
   coordinator_pass:
-    roles: [FleetCoordinator]             # or ["*"] for permanent roles only
+    roles: [Assistant]             # or ["*"] for permanent roles only
     interval: 10m                         # 1m..30d
     initial_delay: 10m                    # default: one full interval; explicit 0s is immediate
     jitter: 30s                           # default 0; less than interval and at most 1h
@@ -565,6 +624,32 @@ ours-fleet doctor
 ours-fleet up
 ```
 
+### Assistant teams
+
+Permanent and temporary agents can manage assigned mission work through
+`fleet_owner` and `fleet_assistant_task`. Fleet authenticates the agent through
+its workspace supervisor. Personal chat can be off. Neither a message nor a
+question-card response is required for a mission operation. Private and
+administrative actions keep their separate authorization requirements.
+
+Give each operation a stable `requestId`. For example, create a draft with
+`{"request":{"action":"create","requestId":"research-1","drafts":[{"title":"Research","brief":"Compare options"}]}}`.
+Use its returned `taskId` and `version` with a separate start request.
+Replay the same request after a lost response. Changing the payload under the
+same operation ID causes a conflict. An optional source serves only for audit.
+
+Choose the smallest team that fits. Single, pair and team provide common
+layouts. A custom team may consist of a single researcher or coordinator.
+The default `tasks.team_limit` is four seats. Honor agreed Brain choices,
+effort and spending limits. Ask about new decisions or changes. Readiness
+diagnostics are optional. An `in_progress` response means the launch is queued.
+
+Preview `ours-fleet migrate-role-defaults` and use `--write` to update recognized
+defaults. Review customized Coordinator instructions manually. After a restart,
+continue the same task and check the existing room before retrying. Agent CLI
+launch restrictions remain in place. See the Assistant teams section of
+`ours-fleet docs` for recovery steps.
+
 ### Rooms and tasks
 
 Init installs editable `single`, `pair`, `team`, and `engineering` definitions under
@@ -597,7 +682,8 @@ Existing customized Engineer files are preserved.
 
 The default `team` gives only its LocalCoordinator Agent Template a 15-minute
 continuity loop. Each idle-only pass uses authenticated assigned-room evidence,
-posts at most one missing interval update or status request, and reports `STALLED`
+posts nothing while work is ongoing, at most one status request when there is no evidence of
+work, and reports `STALLED`
 only after concrete stopped/blocked evidence or the role's documented request/ETA
 window. Stable history/checkpoint fingerprints suppress duplicates; `single` and
 `pair` remain loop-free. This preset does not widen permissions: task planning and
@@ -622,10 +708,11 @@ N is ignored, and an empty subscription selection remains blocked. Every cancell
 before the final Yes performs no host setup or config publication. Non-TTY use stops with
 the same zero-mutation guarantee unless `--settings PATH` supplies complete JSON answers.
 Prepared settings run without questions and use this strict shape (catalog model capabilities
-must match exactly):
+must match exactly). `assistantName` is what you call your personal agent; it has no default:
 
 ```json
 {
+  "assistantName": "Max",
   "subscriptions": ["codex"],
   "assignmentStrategy": "one-model",
   "models": {
@@ -651,7 +738,7 @@ The generated task experiences are fixed consequences, not extra questions: `sin
 uses `Developer`; `pair` uses `Developer` with an independent `Critic`; `team` uses
 task-local `LocalCoordinator`, `Developer`, and `Critic`; and `engineering` uses the
 gate-pipeline `Engineer` with an independent `Critic`. The persistent
-`FleetCoordinator` uses the separate packaged `Coordinator` contract and coordination
+`Assistant` uses the separate packaged `Coordinator` contract and coordination
 model.
 
 Exact known revision-3 through revision-5 role and Agent Template defaults have an
@@ -661,6 +748,60 @@ replacement, addition, preserved custom file, staging path, and recovery path, t
 with `--write`. Only exact semantic matches for packaged-bootstrap and generated
 revision-3/4/5 forms are changed; same-named customized files remain byte-identical, and a
 dangling custom reference refuses publication. Rerunning the migration is a no-op.
+
+Earlier releases named the persistent coordinator Agent `FleetCoordinator`. The release
+that names it `Assistant` moves an existing one, with its data, through
+`ours-fleet migrate-assistant -c FILE`:
+
+- Run it first without `--write`. That is a zero-write plan: it takes no lock and writes nothing.
+- With `--json` it prints one `{"version":1,"state":…}` line. The state is `absent` (no
+  `FleetCoordinator`), `current` (already migrated), `planned` (preview) or `migrated`. A
+  refusal prints `"state":"refused"` with `error.code` and exits 1. An installer can screen
+  out a no-op before stopping services, then preview again once they are stopped. The
+  capability is `assistant-migration-v1`.
+- Stop Fleet, then rerun it with `--write`. Before writing anything, it takes the lease of
+  the supervisor, of every supervised member (permanent, task, temporary and watchdogs) and of
+  each member's Ours runtime, plus the web service lock. It refuses with
+  `ASSISTANT_MIGRATION_SERVICES_RUNNING` and nothing changed while any of them, a watchdog run
+  or the Agent is running.
+- Detached room workers (provision, settle, delete and close, started under `systemd-run`,
+  `launchctl` or a detached process) register under `supervisor/external-workers/` for their
+  whole run. The migration first fences new workers out with
+  `supervisor/external-workers.fence`, which they refuse to start under. It then refuses while
+  a registered worker is still alive. The fence is removed when the migration ends. A fence
+  left by a crashed migration is stale and replaced. Nothing is killed.
+- New Fleet work is not admitted while the fence is held or the migration journal
+  (`assistant-migration.json`) records an unfinished migration. That covers a member
+  registration, an Agent run, the watchdog scheduler or a watchdog Agent, and a detached worker.
+  They refuse with `FLEET_MAINTENANCE_FENCED`. The `ours-fleet` CLI admits only
+  `migrate-assistant`, `version`, `docs` and help. After a crash, admission stays closed until
+  `migrate-assistant --write` finishes.
+- **Maintenance requirement:** before the update, finish or close any standalone Fleet
+  administration or lifecycle command started from the older release. That includes a manual
+  `ours-fleet` command or a room/task worker it launched. Do not start one from the older
+  release during the migration; that is unsupported. Older releases do not know the fence,
+  and the migration cannot see their processes. The nightly updater checks Fleet's own
+  service units and workers before it migrates. Unrelated native Claude sessions need no
+  action.
+
+The migration does this:
+
+- **Identity:** the Ours identity is not touched. Its agent ID, address, contacts and name
+  stay as they are; Fleet finds it by its saved address. Rename it in the Ours App if you
+  want contacts who accept a new invite to see another name.
+- **Fleet state:** runtime state, the App chat ledger, reminders, Owner feed statuses, the
+  supervisor member, the terminal-session coordinator and managed-CLI holders all move to
+  `Assistant`.
+- **Configuration:** `agents/FleetCoordinator.yaml` becomes `agents/Assistant.yaml`, and
+  every `coordinator`, `watch`, `oversee`, watchdog Agent ref and loop reference is
+  renamed, keeping comments.
+- **Recovery:** every rewritten file is first copied into the reported recovery backup.
+  Collisions and a custom `identity:` refuse with nothing changed. Rerunning after an
+  interruption finishes the job.
+
+Historical records keep the old name: task Progress and Review authors, audit logs and
+sealed launch snapshots. Until it runs, `migrate-role-defaults` refuses with
+`ASSISTANT_MIGRATION_PENDING` rather than adding an empty second coordinator.
 
 For manual adoption of a single newer packaged file, copy the reported source beside the
 target as `.new-default`, inspect `diff -u TARGET TARGET.new-default`, then replace the
@@ -705,7 +846,7 @@ originating task. Existing active rooms are not retroactively migrated, and room
 with Owner attachment disabled receive no Owner grant.
 
 Fleet launches each template member with a dedicated one-time Cowork invite.
-The supervisor accepts the startup invite and verifies the provisioned identity CID
+The supervisor admits the named local identity and verifies its address
 in the authenticated room seat before starting the model. The generated briefing
 contains the assigned identity, room, role and task, without invite material.
 A room is ready only after the Cowork room (and its task, when
@@ -736,7 +877,7 @@ liveness, and production Cowork probe is bounded; members are checked sequential
 so total latency grows with room size. These are point-in-time observations, not
 proof that a timed-out session is dead or permission to respawn it.
 
-Before deliberate recovery, Fleet Coordinator must inspect existing room seats and
+Before deliberate recovery, the Assistant must inspect existing room seats and
 the exact old launch's termination record and worklog under `recovery/temporary`.
 Keep original slot records and archives intact; record verified old/new identity
 and launch provenance privately. Never restore archived identity state or reuse
@@ -778,50 +919,14 @@ error because fleet must not silently change the requested semantics. The
 optional `rooms.owner.provider` setting is separate and defaults to
 `messenger-server`.
 
-### Scheduled agent loops
+### Agent schedules
 
-Top-level `loops` schedule literal prompts from trusted local YAML. Enabled targets
-must use a managed session (`acp` or `codex-app-server`); temporary roles never
-inherit these manifest loops, including `roles: ["*"]`. Only their sealed Agent
-Template/CLI-local `loops` apply. Fleet rejects an enabled loop when its explicitly selected base config is
-a symlink, is owned by another user, or is group/world writable. Prompts are
-bounded and normalized at validation time, but only their size and SHA-256 appear
-in `config`, `list`, logs, or durable state.
-
-Each occurrence is idle-only. An owner, console, monitor, or earlier turn already
-using the role causes that occurrence to be recorded as `skipped_busy` and
-discarded. Missed ticks, races, and failures are likewise recorded once: there is
-no backlog, coalescing, catch-up turn, retry-on-idle, or cadence drift. The default
-first run is one full interval after startup; set `initial_delay: 0s` explicitly
-for an immediate first attempt. Restart recovery marks an in-flight run abandoned,
-skips overdue ticks, and resumes the fixed nominal cadence.
-
-Operational state is a mode-0600 `.scheduled-loops.json` in the permanent role's
-state directory. `disable` persists across restarts; `enable` cannot override
-`enabled: false` in YAML. `reload` re-reads the remembered trusted config through
-the authenticated private control socket. Prompt-only edits retain cadence;
-schedule or selector changes reset that loop to its configured initial delay.
-`run-now` still obeys idle-only admission and returns exit 3 when busy; an
-unavailable or uncertain control plane returns exit 2 and is never retried.
-
-A failed state write — a full disk is the case seen in practice — never stops the
-manager. The failure is held in memory as `health: failed`, `anomaly:
-persist_failed`; the occurrence that could not be checkpointed is recorded as
-`skipped_unpersisted` rather than started, since a run that is not on disk is one
-a restart would submit twice; and the manager keeps a bounded retry armed (1s
-doubling to 60s) so it resumes on its own once writes land. Because that health
-flip is itself unwritable, readers do not trust a stored file that has stopped
-advancing: `status`, `loops status`, and `doctor` report `stale` — never the
-recorded health — once the checkpoint of a role that still has a loop to run is
-more than 5 minutes old. A role whose loops are all disabled stops checkpointing
-by design and is never called stale. `status` asks the live control socket
-whenever it is there, including when the first checkpoint never got written, and
-`doctor` fails a running role that has no stored loop state at all.
-
-A scheduled turn has typed internal provenance and no owner authority. It cannot
-cancel owner work and its ordinary completion is local only. Material proactive
-owner reporting remains possible solely through an already-open authenticated
-owner-channel task route; a no-op Coordinator pass should complete silently.
+Fleet uses one private `.schedules.json` per agent for one-off reminders,
+intervals and calendar rules. The same scheduler handles trusted YAML `loops`
+and agent-created reminders. Temporary roles use only their sealed template or
+CLI definitions. Pending slots accumulate while busy and share one wake on
+the next idle turn. Read [Self-reminders](docs/self-reminders.md) for rule
+examples, recovery, operator controls and the required offline conversion.
 
 ### Never-prompt failure
 
@@ -836,8 +941,8 @@ console or not. It ends without an answer only when its turn or session really
 ends. The retired `unattended` key is accepted and ignored, with one startup
 warning naming the role. Fleet never decides a raised request itself:
 `approval` only selects the harness's native mode, which decides whether a
-request is raised at all, and the deprecated `deny` alias no longer refuses
-anything. Owner decisions, and requests ended with their turn or session
+request is raised at all. The deprecated `deny` policy selects Claude
+`plan` or Codex `on-request`. Fleet still waits for the Owner on raised requests. Owner decisions, and requests ended with their turn or session
 (recorded as cancelled), are written to
 `~/.ours-fleet/agents/<Name>/.session-events.jsonl` with the reason, and
 `ours-fleet peek`/`attach` render them.
@@ -871,15 +976,73 @@ meet the floor **warns**: those requests will wait for the Owner's answer.
 `auto` → `on-request`, and `allow` → `never`; users configure only the Fleet
 names. `permissions.filesystem` independently maps `read-only` → `read-only`,
 `workspace` → `workspace-write`, and `unrestricted` → `danger-full-access`.
-Claude maps `ask` to `default`, `auto` to `acceptEdits`, and `allow` to
+Claude maps `ask` to `default` (Manual), `auto` to `auto` (Auto), and `allow` to
 `bypassPermissions`. Codex ACP retains its adapter-specific coupled modes:
-`auto` selects `agent`, while `allow` selects `agent-full-access`.
+`auto` selects `agent` (Codex's Auto review: a model answers its requests), `ask`
+with workspace access selects `workspace-write`, whose requests reach the Owner,
+and `allow` selects `agent-full-access`.
 `dontAsk` suppresses only the *prompt*, not the denial, which is why an
 `allow` role previously ran unable to do its job. Legacy `deny` is accepted
 only for compatibility and retains its conservative Codex `on-request` /
 Claude `plan` translation. `allow` is a real grant — give it deliberately, and keep per-role
 [`isolation:`](#agent-isolation) as the outer boundary, which no permission
 mode can cross.
+
+**Claude approval compatibility.** Fleet checks the following combinations
+when a role, template or inherited owner setting declares an approval policy.
+An incompatible override blocks that role before launch. Other roles can
+still start with an unqualified `up`.
+
+| Declared approval | No native override | Accepted explicit `permission_mode` |
+| --- | --- | --- |
+| `deny` (legacy) | `plan` | `plan` |
+| `ask` | `default` | `default`, `plan` |
+| `auto` | `auto` | `auto`, `acceptEdits`, `dontAsk`, `default`, `plan` |
+| `allow` | `bypassPermissions` | All six supported modes |
+
+These modes apply different rules. Existing native allow rules can authorize
+actions without a prompt even in `default`. The `plan` mode allows planning
+and reading. For declared `deny` or `ask` with `plan`, Fleet sends
+`useAutoModeDuringPlan=false` and `disableAutoMode=disable` to the bundled
+Claude adapter on startup, resume and load. Mode confirmation verifies
+`plan` only. Fleet cannot verify whether the adapter or account policy
+honored these additional settings. Fleet blocks custom ACP commands for
+declared `deny` (including its implicit `plan`) or declared `ask` with
+`plan` before launch. A custom command with `ask` and `default` still has
+to confirm its mode. Any permission request that reaches Fleet waits
+for the Owner, including under legacy `deny`.
+
+When a child inherits `deny` from Claude in `plan`, a Claude child keeps
+`deny`. Other adapters, including both Codex backends, inherit `ask` unless
+they explicitly support the inherited planning restriction. A Codex
+parent with legacy `deny` passes `ask` to children on both backends.
+Its own runtime approval stays unchanged.
+
+In `auto`, Claude evaluates actions and may prompt. Explicit `acceptEdits`
+permits file edits without model review or an Owner prompt. An unrequested
+fallback from `auto` to `acceptEdits` fails startup. In `dontAsk`, Claude
+never prompts and rejects actions that lack prior permission. This makes
+`dontAsk` incompatible with `ask`. The `bypassPermissions` mode requests full
+access and conflicts with declared `auto`. Codex ACP retains native overrides.
+
+A filesystem setting alone leaves approval unspecified. With the built-in
+fallback, explicit native modes retain priority. Older generated agents and
+temporary snapshots without an approval source retain their native overrides
+and report an unknown source. Editing a model, effort or unrelated field
+preserves the recorded approval source. Changing approval sets a new
+explicit policy. Check the native mode and its source when reviewing agents.
+
+Before upgrading, run `ours-fleet permission-check` with the candidate CLI.
+It lists configuration risks for agents and templates without contacting
+a provider. Account restrictions, effective model support and custom ACP
+behaviour can only be verified at launch. Claude `ask` now explicitly
+selects `default` unless a native override is configured. An unsupported
+`auto` that falls back to `acceptEdits`, or full access blocked by policy
+or root execution outside a sandbox, stops startup. Choose a supported
+mode or model. Review custom ACP commands for mode readback support.
+Fleet waits up to 20 seconds for startup confirmation. It checks the mode
+config option or the session mode state before sending work. This change
+covers Claude and Codex ACP. Hermes and native Codex use their existing paths.
 
 ACP exposes agent-specific session mode IDs and `session/set_mode`, but no
 portable permission-policy capability. Fleet uses that primitive where an
@@ -957,6 +1120,43 @@ their boots ~4 s apart instead of firing all seven at once.
 > host boot) and defaulted to 5 s. `FLEET_START_STAGGER` is **retired** — set
 > `start_stagger_ms` in `fleet.yaml` instead (note: milliseconds, and the default
 > is now `0`, so add it explicitly if you relied on the old implicit 5 s spacing).
+
+### Messages from people
+
+A message a person writes to a running persistent agent reaches it right after its current
+tool call, not at the end of the turn. This covers the App's personal chat and
+agent console, Feed replies and answers, the local console (`attach`, `send`) and
+the messenger `owner_channel`. Nothing is cancelled: the message joins the running
+turn through the harness's own steering and is answered there. On Claude Code Fleet
+waits for the open tool call or permission (at most 120 seconds); Codex takes the
+message at once and reads it when its tool call is done. An idle agent starts on
+the message immediately.
+
+These keep their own rules:
+
+- Slash commands (`/compact`, a skill) are whole turns and wait for the current one;
+  messages sent after a waiting command stay behind it.
+- Live voice needs an idle agent and is refused while it works.
+- A Messenger reply is the whole output of its turn, so a Messenger message never
+  shares a turn with another sender, an App or console conversation, or a reminder.
+  It waits for that turn to end, and App and console messages wait for a Messenger
+  turn. `owner_channel.interrupt` does not change this: only `/interrupt` cancels.
+- A self-reminder turn is private. Personal chat, which answers through its own tool,
+  joins it; console, Feed and Messenger messages wait for it to end.
+- Temporary agents deliver at the end of the turn, or as `owner_channel.interrupt` says.
+- Text Fleet or an agent generates (tour steps, an agent acting on a request) waits
+  for the turn to end, and wakes and reminders follow the settings below.
+- Mail sent to the agent's own ours address, also by a person, arrives as a monitor
+  wake: the wake does not say whether a person or an agent wrote it.
+- A Claude Code session you run yourself in a terminal takes App messages when idle.
+- Hermes has no steering, so messages wait for the turn to end.
+
+If the harness refuses the message, Fleet tries again after the next tool call (three
+attempts per turn), then delivers it when the turn ends; the agent log says so. If the
+agent restarts after a refusal and before that, the message is reported as unknown and
+is not sent again. Stopping the turn also stops the messages that joined it.
+Once an App message has joined, the turn counts as an owner console turn, so new mail
+waits for it to end.
 
 ### Mail monitor
 
@@ -1069,7 +1269,7 @@ role's normal identity. Fleet creates that dedicated permanent identity when it
 is missing, with local exposure and local auto-accept disabled, and releases the
 provisioning lease before the supervisor binds it. Connect it to each
 owner/controller identity and the managed role identity, put the owners'
-immutable contact CIDs in `owners`, and put the managed role identity's exact CID
+contact addresses in `owners`, and put the managed role identity's address
 in `agent`. The channel identity must not be any role identity or another role's
 channel identity. Add it to the control plane just like another contact, then
 message it directly.
@@ -1102,8 +1302,8 @@ ours-fleet owner-channel contact add Coordinator --invite-file ./invite.txt --na
 ours-fleet owner-channel contact add Coordinator --invite-stdin
 
 ours-fleet owner-channel owner list Coordinator
-ours-fleet owner-channel owner authorize Coordinator <exact-64-hex-contact-cid>
-ours-fleet owner-channel owner revoke Coordinator <exact-64-hex-contact-cid>
+ours-fleet owner-channel owner authorize Coordinator <agentId@principalCid>
+ours-fleet owner-channel owner revoke Coordinator <agentId@principalCid>
 ```
 
 Pairing is deliberately two-step. `contact add` accepts an invite and reports a
@@ -1255,8 +1455,8 @@ owner-channel reply remains the command result.
 | `/clear` | clear the agent's session context |
 | `/compact` | compact the agent's session context |
 | `/model <model-id>` | switch the model the agent runs on |
-| `/restart` | restart the agent, resuming its context |
-| `/force-restart` | restart the agent FRESH (context wiped) |
+| `/restart` | restart the agent using its adapter’s conversation policy |
+| `/force-restart` | request a restart with a new conversation |
 | `/ls` | list running fleet sessions |
 | `/peek` | summarize recent session activity (event shapes only, no content) |
 | `/worklog` | tail the agent's worklog |
@@ -1269,15 +1469,14 @@ Implementation strategies differ but every command is deterministic:
   reports event *shapes* (kind, tool title, status) and never thought,
   agent-text, or tool output bodies. `/comments` changes only this running
   session; `owner_channel.comments` stays the restart baseline.
-- `/clear`, `/compact`, and `/model` deliver the raw slash text to the agent
-  harness, but only when the bundled ACP adapter for the role's harness
-  verifiably executes that command locally (pinned per harness in
-  `HARNESS_LOCAL_COMMANDS`): `claude-code` runs all three as Claude SDK
-  builtins; `codex` runs only `/compact` — `/clear` and `/model` are not
-  codex-acp builtins and would fall through to the model as an ordinary
-  prompt, so they answer with a truthful refusal instead of being forwarded.
-  When forwarded, fleet sends a `⏳` acceptance notice and reports the turn's
-  outcome on the same wire.
+- `/model <model-id>` selects an exact ID from the running session's settings.
+  A missing or unavailable choice never becomes a prompt. Fleet reports success
+  only when the same session confirms the selected value.
+- `/clear` and `/compact` require a bundled ACP adapter that executes the
+  command locally. Claude Code supports both. Codex ACP supports `/compact`.
+  Custom commands and other backends do not receive the slash text. Each
+  supported command runs alone, with an Owner check when it leaves the queue.
+  Fleet acknowledges the request and reports its outcome on the same wire.
 - `/restart` and `/force-restart` confirm to the owner and durably mark the
   message handled FIRST, then invoke the detached `ours-fleet restart` /
   `force-restart` CLI — a successful bounce kills the supervisor process, so
@@ -1486,7 +1685,7 @@ sharing an identical `cwd` could have their resumes cross — give them distinct
 working directories if that matters. MCP and monitor wiring is provided by
 [`@ours.network/codex`](https://www.npmjs.com/package/@ours.network/codex);
 the core ours skill discovers fleet behavior through `ours-fleet docs`.
-`ours-fleet doctor --harness codex` verifies the CLI, ours plugin, and enhanced launcher/fallback.
+`ours-fleet doctor --harness codex` verifies the CLI, ours plugin, and enhanced launcher/fallback. It also asks the Codex program that sessions use for the models of the active account, and gives the reason when there is no list.
 
 ## Learn more
 
@@ -1808,7 +2007,7 @@ ours-fleet ours call Critic1 add_contact --args-file /private/contact.json
 ```
 
 `tools` returns the managed MCP tool names and argument schemas, plus the selected
-agent's identity name, CID, and supervisor generation. `call` returns the same
+agent's identity name, address, Principal CID, and supervisor generation. `call` returns the same
 identity metadata and the MCP result. The private JSON file contains the tool's
 arguments (for example `{"invite":"…"}` for `add_contact`); omitted arguments mean
 `{}`. Protect files containing invites and protect command output containing a
@@ -1847,12 +2046,12 @@ before reporting success. Waiting for provisioning completion also checks live
 readiness. This is a point-in-time observation, not proof of an agent-authored reply.
 
 A `task_not_ready` result distinguishes confirmed degradation from unknown health
-(for example, an unavailable control socket). Ask Fleet Coordinator to inspect room
+(for example, an unavailable control socket). Ask the Assistant to inspect room
 and member status and choose supported recovery. These checks do not restart agents,
 recreate identities, redeem invites, or rewrite lifecycle state. Temporary room agents
 remain transient across host reboot; retained launch records do not restore them.
 
-See [models, efforts and Brains](presets/README.md) for the adapter model catalog, the three purpose Brains setup creates, and runtime requirements.
+See [models, efforts and Brains](presets/README.md) for the adapter model catalog, personal-only first-use setup and explicit mission Brain selection, and runtime requirements.
 
 ### YAML room layouts
 
@@ -1888,68 +2087,38 @@ keep the command private and remove it from history after use. Base64 is encodin
 not encryption. The server enforces its short expiry and one-time redemption.
 Fleet never prints the grant; it checks host prerequisites before redeeming it
 over HTTPS POST, with the code in the body rather than a URL. The response supplies
-only the existing scoped connector and signed-root enrollment data; authorization,
-account-origin checks and private connector token-file storage remain enforced.
+a scoped connector credential when needed and an expiring account and workspace challenge.
+Fleet sends that challenge and the host workspace ID and listener port to the account server.
 
 Optional private transports remain available: `setup-tunnel --file /private/grant`
-requires an owned regular file with mode 600; `setup-tunnel --stdin` reads a secure
+requires an owned regular file; `setup-tunnel --stdin` reads a secure
 pipe with a 32KiB limit and refuses a terminal. Legacy v1 payloads, which contain
 long-lived scoped credentials, are accepted only through file/stdin, never as
 command arguments. Use only one payload transport.
 
-When this host already has a registration, Fleet inspects the one-use grant without
-consuming it. The same workspace reruns without a deletion prompt or retirement.
-An account-origin change for that workspace requires `--migrate-app-origin`; a
-changed server identity is refused. An older App without inspection support falls
-back to asking before redemption. An unavailable inspection service preserves the
-grant and setup. Fleet verifies the redeemed destination against the inspection.
+Fleet inspects the grant before redeeming it on a registered host. An unavailable
+inspection service preserves the grant. For an account-deployment change on the same
+workspace (another account origin, or another account path on the same origin), pass
+`--migrate-app-origin`.
 
-For another workspace, setup describes the existing workspace, tunnel hostname and
-account origin and asks `[y/N]`. No answer or `no` preserves the setup and grant; a
-noninteractive caller must pass `--replace-registration`, otherwise it exits with
-an error. A legacy binding without a server identity must rerun its own workspace
-first. The original Human root signs retirement. Fleet waits for the account's
-durable cleanup receipt before stopping the old service and revoking its linked
-devices. If a migrated database has no old registration, the signed command confirms
-absence; the service has no old provider resources to delete. Installation identities,
-profile, agents, history, stable host ID and local pairing are preserved.
+An isolated nightly account deployment shares the origin `https://app.ours.network` under
+the path `/nightly`. Its setup command sets `OURS_ACCOUNT_BASE_PATH=/nightly` beside
+`OURS_ACCOUNT_ORIGIN` and carries a version 3 grant that names the same path. Fleet refuses
+the grant before any request unless the grant's origin and path both match these settings,
+then sends inspection, redemption and tunnel configuration to
+`https://app.ours.network/nightly/account-api/...`. The `Origin` header remains the origin
+alone. The workspace binding and an unfinished setup record keep the path, so
+`setup-tunnel --resume` and later renewals use the same deployment. The public workspace
+identity names the path only for such a deployment. Fleet builds with this support declare
+the capability `account-base-path-v1`; earlier builds refuse version 3 grants. To switch workspaces, remove the old
+workspace in the App, then run setup for the new workspace with
+`--replace-registration`.
 
-Replacement recovery is saved in an owned private `workspace/replacement.json`
-after root, host, service and server-contact preconditions pass. The App must
-explicitly support deadline-enforced retirement; an older App without that
-capability preserves the existing setup. `setup-tunnel --resume` retries its nonce
-and saved operation deadline (24 hours less a five-minute clock margin).
-If the enrollment challenge expires, obtain a fresh App command for the same target
-and pass `--replace-registration`; completed retirement is retained. The old server
-identity is pinned: only its own invitation can reconnect it.
+Renewal commands reuse the local connector credential for the recorded workspace,
+account origin, and tunnel hostname. Restore a missing connector file or remove
+and re-create that workspace in the App before setting it up again.
 
-`setup-tunnel --abandon-replacement` removes the private recovery payload only when
-a fresh private receipt confirms no deletion and the operation was never dispatched
-or was terminally rejected. A lost transport response remains uncertain. Expired
-operations require a fresh receipt proving the old binding still exists after the
-deadline plus five minutes and an explicit server guarantee that the deadline is enforced;
-older recovery records without that guarantee must be resumed. Abandoning preserves
-the existing binding, connector and installation data. A terminally rejected operation
-requires abandonment and a new App command, rather than reusing its nonce.
-After that deadline, a fresh command for the same target can also resume with a
-new operation nonce after checking the enforced expiry. This confirms signed
-absence if an old successful receipt was lost and later pruned.
-
-If the App accepted the successor proof before Fleet wrote its local binding,
-a fresh command for that target retains the original private connector from the
-recovery record. If that successor cannot be recovered, remove it in the App,
-then use `setup-tunnel --discard-retired-replacement` and a fresh App command.
-Discard is allowed only after retirement and local cleanup, while the old local
-binding remains. It removes only the recovery record. This host has no working
-registration until the new setup completes; the old service was stopped and its
-linked devices revoked.
-
-Renewal commands contain no existing live connector credential. Fleet keeps the
-current private connector byte for byte, and accepts renewal only for its recorded
-workspace, server, origin and tunnel hostname. Restore a missing or unsafe connector,
-or remove and re-create that workspace in the App before setting it up again.
-
-After service and signed tunnel-target confirmation, setup prints both a QR and
+After the service starts and the account confirms the tunnel target, setup prints both a QR and
 ordinary private single-use connection code. The App checks readiness automatically
 and immediately opens the code field. If setup or code output fails after binding,
 fix the reported problem and run `ours-fleet setup-tunnel --resume`; its private
@@ -2011,3 +2180,32 @@ verification, rotate credentials or restart services. A process that is
 already running keeps the binaries it started with: update Node.js and
 cloudflared, then restart the affected services (and rebuild or recreate
 containers) yourself.
+
+### Personal Assistant notification delivery
+
+The installer binds a provisioned notification producer to its server URL and expected instance ID. A new token for the same installation can deliver pending Assistant messages and resolve earlier notifications. The Fleet manager picks up credential changes at startup.
+
+With a manually configured `OURS_NOTIFICATIONS_ORIGIN` and `OURS_NOTIFICATIONS_PRODUCER_TOKEN`, Fleet has no installation ID to verify the recipient. Changing either value leaves earlier sends and resolutions queued for their original credentials. Restore the original binding to drain them before rotating a manually supplied token. HTTP 400 and 409 pause the affected event until the next manager start. Other messages can still go out.
+
+### Switch the managed Assistant conversation
+
+The owner talks to every persistent agent, including Assistant, in its personal chat. It holds the owner's messages and what the agent publishes: answers, files and cards. Startup messages, tool activity and reasoning stay in Fleet's internal session records and are never shown there. Temporary, native and mission sessions keep their session view.
+
+First setup in the App is the beginning of that chat. The Assistant's introduction and the owner's answers are saved on the host before the Assistant starts, and the first start continues the same history. No model reads them or runs before the owner confirms.
+
+Any authenticated Fleet agent, including a mission participant, can change personal chat mode in the same workspace. Use `fleet_owner` with `privacy.get` for the target agent, then `privacy.change` with a distinct `requestId` and `params` containing the returned `instance`, `revision` and an `action` of `pause` or `resume`, or `enable` when the agent still needs a restart. This operation grants no access to message bodies or credentials. Starting a new history is a separate recovery operation.
+
+Fleet saves the choice for a stopped agent. A required restart immediately interrupts current work and resumes the same conversation. Check `application` for `applied`, `saved` or `needs_recovery`. After a disconnect, check the receipt and read the actual mode before retrying with the original ID and parameters. If a saved choice still requires a restart, submit that mode again with the current instance and revision and a new request ID. The managed `ours-fleet assistant-chat` command uses this same route for Assistant.
+
+An agent that was started by a release without personal chat needs one restart. Until then its chat in the App says so and offers the restart. A saved `legacy` mode, which once showed the session activity, now means personal chat. Update the App and Fleet together, from a terminal outside Fleet and after agents finish current work: updating a running manager interrupts all its agents. Wait for services to resume on the new version and check `ours-fleet service check`. The following commands run as the user who owns Fleet, with the same Fleet home as the services.
+
+```sh
+ours-fleet assistant-chat on
+ours-fleet restart Assistant
+ours-fleet assistant-chat status
+```
+
+The setting persists in `~/.ours-fleet/assistant-chat-mode.json` under the Fleet home. The web service and manager read it directly. Restarting just Assistant loads publication tools and supplies the new instructions. An adapter that cannot resume may start a new conversation. Reload the App after Assistant is ready. The status command reports the setting and its source. Verify delivery in the App. Do not remove the identity marker or personal database.
+
+* `ours-fleet assistant-chat pause` pauses personal delivery. In-flight work may finish. After activation personal history stays readable. Use `on` and restart Assistant to restore delivery for the same identity. The adapter determines whether the session resumes.
+* For deployments with an explicit `OURS_FLEET_ASSISTANT_CHAT` environment override, `1` enables personal delivery. Other values pause it. The override takes precedence over the saved setting and must be consistent across processes. Remove it from all processes before using the commands to change modes.

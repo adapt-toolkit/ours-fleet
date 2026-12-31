@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  CodexTerminalRecovery, rewriteCodexAppServerRequest,
+  CodexTerminalRecovery, rewriteCodexAppServerRequest, ResumeProviderCheck,
 } from '../src/harness/codex-app-server-proxy.js';
 
 const dirs: string[] = [];
@@ -418,5 +418,132 @@ describe('managed proxy environment policy gate', () => {
       '{"mcp_servers":{"ours":null}}', '{"mcp_servers":{"ours":{"tools":[]}}}',
       JSON.stringify({ mcp_servers: { ours: { enabled: false, tools } } })])
       expect(managedCodexToolPolicy({ FLEET_OURS_MANAGED: '1', CODEX_CONFIG: bad })).toBeUndefined();
+  });
+});
+
+it('never discards a provider without a verified saved thread', () => {
+  const request = {
+    method: 'thread/resume',
+    params: { threadId: 'T', modelProvider: 'other', config: { projects: {} } },
+  };
+  const rewrite = (value: unknown) =>
+    JSON.parse(rewriteCodexAppServerRequest(JSON.stringify(value), 'on-request', 'workspace-write', true));
+  const [resume, fresh, pinned] = rewrite([
+    request,
+    { ...request, method: 'thread/start' },
+    { ...request, params: { ...request.params, model: 'pinned' } },
+  ]);
+  expect(resume.params).toEqual({ ...request.params, config: { projects: {}, mcp_servers: {} } });
+  expect(fresh.params.modelProvider).toBe('other');
+  expect(pinned.params.modelProvider).toBe('other');
+});
+
+it('forwards startup overrides and checks the saved provider before resuming over stdio', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ours-resume-'));
+  dirs.push(dir);
+  const fake = join(dir, 'fake-codex');
+  writeFileSync(
+    fake,
+    `#!/usr/bin/env node
+    const input=require('node:readline').createInterface({input:process.stdin});
+    input.on('line',line=>{
+      const {id,method,params}=JSON.parse(line);
+      const threadId=params.threadId;
+      const result=method==='config/read'?{config:{model_provider:'A'}}:method==='thread/read'?
+        {thread:{id:threadId==='wrong'?'unrelated':threadId,modelProvider:threadId==='missing'?undefined:'A'}}:
+        {argv:process.argv.slice(2),method,params};
+      console.log(JSON.stringify({id,result}));
+    });`,
+    { mode: 0o700 },
+  );
+  const args = ['app-server', '-c', 'model_provider="A"', '-c', 'foo="two words"'];
+  const child = spawn(process.execPath, [proxy, ...args], {
+    env: {
+      ...process.env,
+      OURS_FLEET_REAL_CODEX_PATH: fake,
+      OURS_FLEET_CODEX_APPROVAL: 'never',
+      OURS_FLEET_CODEX_SANDBOX: 'read-only',
+    },
+  });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let id = 0;
+  async function call(params: Record<string, unknown>, method = 'thread/resume') {
+    child.stdin.write(JSON.stringify({ id: ++id, method, params }) + '\n');
+    const line = JSON.parse((await lines.next()).value);
+    expect(line.id).toBe(id);
+    return line;
+  }
+  try {
+    const params = { threadId: 'T', modelProvider: 'A', config: { model_provider: 'A', projects: {} } };
+    expect((await call(params, 'thread/start')).result).toEqual({
+      method: 'thread/start',
+      params,
+      argv: args,
+    });
+    expect((await call(params)).result.params).toEqual({ threadId: 'T', config: { projects: {} } });
+    for (const different of [
+      { threadId: 'T', modelProvider: 'B' },
+      { ...params, modelProvider: 'B' },
+      { threadId: 'T', config: { model_provider: 'B' } },
+      { ...params, threadId: 'missing' },
+      { threadId: 'T', modelProvider: 'B', model: 'pinned' },
+      { ...params, threadId: 'wrong' },
+      { ...params, modelProvider: ' ' },
+      { ...params, path: '/other' },
+      { ...params, history: [] },
+    ])
+      expect((await call(different)).error.code).toBe(-32600);
+    for (const pinned of [
+      { ...params, model: 'exact' },
+      { ...params, config: { ...params.config, model_reasoning_effort: 'medium' } },
+    ]) {
+      expect((await call(pinned)).result.params).toEqual(pinned);
+    }
+    expect((await call({ threadId: 'T' })).result.params).toEqual({ threadId: 'T' });
+  } finally {
+    child.stdin.end();
+    child.kill();
+  }
+});
+
+describe('resume metadata failures', () => {
+  function pending() {
+    vi.useFakeTimers();
+    const sent: string[] = [], replies: string[] = [], forwarded: string[] = [];
+    const check = new ResumeProviderCheck(line => sent.push(line), line => replies.push(line),
+      line => forwarded.push(line), () => {});
+    check.handle(JSON.stringify({ id: 8, method: 'thread/resume', params: { threadId: 'T', modelProvider: 'A' } }));
+    const answer = (body: object) => check.consume(JSON.stringify({ id: JSON.parse(sent[0]).id, ...body }));
+    return { answer, replies, forwarded, check };
+  }
+
+  it('passes through the app-server read error, preserving ACP missing rollout handling', () => {
+    const { answer, replies, forwarded } = pending();
+    const error = { code: -32600, message: 'no rollout found for thread id T', data: { kind: 'missing' } };
+    expect(answer({ error })).toBe(true);
+    expect(replies.map(line => JSON.parse(line))).toEqual([{ id: 8, error }]);
+    expect(forwarded).toEqual([]);
+  });
+
+  it('gives a busy server 30 seconds, then asks to retry and ignores a late answer', () => {
+    const { answer, replies, forwarded, check } = pending();
+    vi.advanceTimersByTime(29999);
+    expect(replies).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(JSON.parse(replies[0]).error.message).toMatch(/retry/i);
+    expect(replies[0]).not.toMatch(/switch back/i);
+    expect(check.busy).toBe(false);
+    expect(answer({ result: { thread: { id: 'T', modelProvider: 'A' } } })).toBe(true);
+    expect(replies).toHaveLength(1);
+    expect(forwarded).toEqual([]);
+  });
+
+  it('only advises switching providers for a verified mismatch', () => {
+    for (const modelProvider of [undefined, '', 'B']) {
+      const { answer, replies, forwarded } = pending();
+      answer({ result: { thread: { id: 'T', modelProvider } } });
+      expect(/switch back/i.test(JSON.parse(replies[0]).error.message)).toBe(modelProvider === 'B');
+      expect(forwarded).toEqual([]);
+    }
   });
 });

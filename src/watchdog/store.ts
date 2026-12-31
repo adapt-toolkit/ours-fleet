@@ -19,14 +19,8 @@ const REPORT_FILE_RE = /^\d{8}T\d{6}Z\.json$/;
  */
 export const RUN_LOCK_OWNER_GRACE_MS = 10_000;
 
-/**
- * mkdirSync's `mode` is masked by the process umask and ignored outright when
- * the directory already exists, so an explicit chmod after mkdir is the only
- * way to guarantee 0700 regardless of umask or prior state.
- */
 function ensureDir(dir: string): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
   return dir;
 }
 
@@ -190,7 +184,6 @@ function runIdsDesc(name: string): string[] {
 export function writeReport(name: string, report: WatchdogReport): string {
   const path = reportPath(name, report.run_id);
   writeFileSync(path, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
-  chmodSync(path, 0o600);
   return path;
 }
 

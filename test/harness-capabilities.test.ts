@@ -1,3 +1,4 @@
+import { MODEL_LIST_REASONS } from '../src/subscriptions/cli.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -66,8 +67,10 @@ describe('adapter-owned model capabilities', () => {
   it('marks Codex models unavailable with the reason when the account cannot be asked', async () => {
     const report = await facts(async () => ({ state: 'unknown', reason: 'codex app-server exited' }));
     const codex = report.harnesses[0];
-    expect(codex.discovery).toEqual({ state: 'unknown', reason: 'codex app-server exited' });
-    expect(codex.models.every(model => !model.available && model.reason?.includes('codex app-server exited'))).toBe(true);
+    // The runtime's own words can repeat private values: only Fleet's text for the problem is reported.
+    expect(codex.discovery).toEqual({ state: 'unknown', problem: 'refused', reason: MODEL_LIST_REASONS.refused });
+    expect(codex.models.every(model => !model.available && model.reason?.includes(MODEL_LIST_REASONS.refused))).toBe(true);
+    expect(JSON.stringify(report)).not.toContain('codex app-server exited');
     expect(validateBrainChoice(report, { harness: 'codex', model: 'gpt-6.1-sol', effort: 'high' }))
       .toMatchObject({ ok: false, code: 'model_unavailable' });
   });
@@ -192,5 +195,33 @@ describe('manual harness/model/effort for one member', () => {
       expect(started.env.ANTHROPIC_MODEL).toBe(model);
       expect(started.configSelections).toEqual([{ configId: 'effort', value: effort }]);
     }
+  });
+});
+
+describe('web harness discovery deadlines', () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+  it('returns healthy choices when a different installed runtime never lists its models', async () => {
+    vi.useFakeTimers();
+    const pending = harnessCapabilities({ harnesses: ['claude-code', 'codex'], checkReadiness: false,
+      claudeModels: async () => ({ state: 'known', models: [] }), codexModels: () => new Promise(() => {}) });
+    await vi.advanceTimersByTimeAsync(15_000);
+    const result = await Promise.race([pending, Promise.resolve(undefined)]);
+    expect(result?.harnesses[0].discovery?.state).toBe('known');
+    expect(result?.harnesses[1].discovery).toMatchObject({ state: 'unknown', problem: 'timeout', reason: MODEL_LIST_REASONS.timeout, pending: true });
+    expect(result?.harnesses[1].models.every(model => !model.available)).toBe(true);
+  });
+
+  it('reports a stuck prerequisite separately and keeps the packaged Claude fallback after a failed probe', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(getAdapter('codex'), 'checkPrereqs').mockImplementation(() => new Promise(() => {}));
+    vi.spyOn(getAdapter('claude-code'), 'checkPrereqs').mockResolvedValue({ ok: true, checks: [] });
+    const pending = harnessCapabilities({ harnesses: ['codex', 'claude-code'],
+      claudeModels: async () => { throw Error('provider failed'); } });
+    const result = Promise.allSettled([pending]);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await Promise.race([result, Promise.resolve(undefined)]))?.[0]).toMatchObject({
+      status: 'fulfilled', value: { unavailable: [{ harness: 'codex', reason: expect.stringMatching(/timed out/) }],
+        harnesses: [{ harness: 'claude-code', discovery: { state: 'unknown' }, models: expect.arrayContaining([expect.objectContaining({available:true})]) }] },
+    });
   });
 });

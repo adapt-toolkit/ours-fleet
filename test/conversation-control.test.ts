@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -144,6 +145,19 @@ describe('role-control conversation v3', () => {
     expect(session.conversationPage({limit:100}).events.filter(e => e.kind === 'prompt.admitted')).toHaveLength(1);
   });
 
+  it('requires channel discovery in addition to the existing supervisor correspondence capability',async()=>{
+    const { RoleSessionControlAdapter } = await import('../src/application/session-control.js');
+    const {stateDir,server}=await startServer();
+    const adapter=new RoleSessionControlAdapter(stateDir);
+    const base={contacts:vi.fn(),history:vi.fn()};
+    server.setCorrespondence(base);
+    await expect(adapter.channelContacts()).rejects.toMatchObject({code:'prerequisite_unavailable'});
+    server.setCorrespondence({...base,channelContacts:async()=>({contacts:[]})});
+    await expect(adapter.channelContacts()).resolves.toEqual({contacts:[]});
+    expect(base.history).not.toHaveBeenCalled();
+    expect(base.contacts).not.toHaveBeenCalled();
+  });
+
   it('serves typed read-only correspondence from the selected supervisor',async()=>{
     const {stateDir,server}=await startServer();const queries:unknown[]=[];
     server.setCorrespondence({contacts:async()=>({identity:{name:'A'},contacts:[{name:'Peer',container_id:'B'.repeat(64)}]}),history:async query=>{queries.push(query);return {items:[{seq:2,direction:'out',text:'hello'}],next_cursor:2};}});
@@ -257,7 +271,7 @@ describe('role-control conversation v3', () => {
 
   it('fences identity-bound admission on the receiving supervisor\'s own bound identity', async () => {
     const { stateDir, session } = await startServer();
-    const A = 'a'.repeat(64), B = 'B'.repeat(64);
+    const A = agentId('Agent') + '@' + 'a'.repeat(64), B = agentId('Sibling') + '@' + 'a'.repeat(64);
     const { mkdirSync, writeFileSync } = await import('node:fs');
     mkdirSync(join(stateDir, '.ours-bridge'), { recursive: true });
     const bind = (cid: string) => writeFileSync(join(stateDir, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid }));
@@ -271,7 +285,7 @@ describe('role-control conversation v3', () => {
     // No bound identity yet: refused, nothing admitted.
     expect(await prompt('cmd-none', A)).toMatchObject({ ok: false, kind: 'rejected', error: expect.stringMatching(/identity_mismatch/) });
     bind(A);
-    expect((await prompt('cmd-a', A.toUpperCase())).ok).toBe(true);
+    expect((await prompt('cmd-a', agentId('Agent') + '@' + 'A'.repeat(64))).ok).toBe(true);
     // The role is rebound to another identity: the same request for the former author is refused and not admitted.
     bind(B);
     expect(await prompt('cmd-a2', A)).toMatchObject({ ok: false, error: expect.stringMatching(/identity_mismatch/) });

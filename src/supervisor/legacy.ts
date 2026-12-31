@@ -106,7 +106,7 @@ function legacyCli(args: string[], name: string, inputBin: string): string {
     if (args[0] !== resolve(args[0]) || !/^node(?:js)?$/.test(basename(args[0])))
       throw Error('LEGACY_PERMANENT_NODE_PROOF_REQUIRED: use the native unit Node or review its executable');
     const node = lstatSync(args[0]);
-    if (!node.isFile() || node.isSymbolicLink() || !(node.mode & 0o111))
+    if (!node.isFile() || node.isSymbolicLink())
       throw Error('LEGACY_PERMANENT_NODE_PROOF_REQUIRED');
     command = args.slice(1);
   }

@@ -13,7 +13,7 @@ import type { PromptOrigin } from '../src/session/types.js';
 
 const sources: Record<string, PendingPrompt['source']> = {
   'owner-admin-console': 'owner_admin_console', owner: 'owner_channel',
-  'fleet-monitor': 'fleet_monitor', 'scheduled-loop': 'scheduled_loop', startup: 'startup',
+  'fleet-monitor': 'fleet_monitor', 'self-reminder': 'scheduled_loop', startup: 'startup',
 };
 let n = 0;
 const prompt = (text: string, origin?: PromptOrigin, command = false): PendingPrompt => ({
@@ -26,7 +26,7 @@ const prompt = (text: string, origin?: PromptOrigin, command = false): PendingPr
 const consoleOrigin: PromptOrigin = { kind: 'owner-admin-console', commandId: 'c' };
 const owner: PromptOrigin = { kind: 'owner', requestId: 'r', displayText: 'shown to owner' };
 const wake: PromptOrigin = { kind: 'fleet-monitor' };
-const loop: PromptOrigin = { kind: 'scheduled-loop', loop: 'l', runId: 'run' };
+const loop: PromptOrigin = { kind: 'self-reminder', revision: 1, reminderId: 'l', eventId: 'run' };
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 const texts = (members: PendingPrompt[]) => members.map(member => member.text);
 
@@ -49,6 +49,14 @@ describe('prompt snapshot release', () => {
     expect(texts(pending)).toEqual(['loop body', 'boot']);
     expect(texts(takeBatch(pending, pending[0]!))).toEqual(['loop body']);
     expect(texts(takeBatch(pending, pending[0]!))).toEqual(['boot']);
+  });
+
+  it('keeps each Feed reply in FIFO order apart from ordinary chat turns', () => {
+    const feed = { ...consoleOrigin, feedReply: { statusId: 'st_test' } } as PromptOrigin;
+    const pending = [prompt('direct first', consoleOrigin), prompt('feed reply', feed), prompt('direct second', consoleOrigin)];
+    expect(texts(takeBatch(pending, pending[0]!))).toEqual(['direct first']);
+    expect(texts(takeBatch(pending, pending[0]!))).toEqual(['feed reply']);
+    expect(texts(takeBatch(pending, pending[0]!))).toEqual(['direct second']);
   });
 
   it('keeps a supported session command as its own turn and as a boundary in order', () => {
@@ -204,6 +212,16 @@ describe('refuseAtRelease', () => {
     const throwing = entry(reminder, () => { throw new Error('boom'); });
     expect(refuseAtRelease([throwing], throwing, true)?.outcome).toBe('cancelled');
     expect(refuseAtRelease([], entry(reminder), true)).toBeUndefined();
+  });
+
+  it('never sends a guarded message as part of another batch',()=>{
+    const first=prompt('first');
+    const invalid={...prompt('should not be sent'),releaseGuard:()=>true};
+    const after=prompt('after');
+    const queue=[first,invalid,after];
+    expect(takeBatch(queue,first)).toEqual([first]);
+    expect(refuseAtRelease(queue,invalid,true)?.outcome).toBe('cancelled');
+    expect(queue).toEqual([after]);
   });
 
   it('fails closed for a guarded prompt that could be batched past the fence', () => {

@@ -1,3 +1,12 @@
+import { admitPrompt, conversationSource, ownerRecovery, OwnerSteers, recipientGuard, recoverPrompts, submitConsolePrompt } from './conversation-input.js';
+import type { LocalPromptCommand } from './conversation-types.js';
+import {currentPermission} from '../permission-status.js';
+import {selectedModel} from './selected-model.js';
+import {SETTING_TIMEOUT_MS,settingBusy,type ActivePermissionEffect,boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings} from './model-settings.js';
+import { choices } from '../harness/model-options.js';
+import { accessLabels, type PermissionMode } from '../permission-labels.js';
+import {acpSettings} from '../harness/acp-settings.js';
+import { TurnMessages, type MessageSource } from './message-activity.js';
 import { ConversationObservation } from './conversation-observation.js';
 import { recordSessionOwnership } from './session-ownership.js';
 import type { FileDeliveryInput, CopyChatFile, DeliveredFile } from '../file-delivery/types.js';
@@ -5,31 +14,37 @@ import {appendTaskCreated,type TaskNoticeBinding,type TaskCreatedNotice} from '.
 import {appendStatusNotices,type StatusLedgerEntry} from './status-notice.js';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { replaceFileAtomically } from '../atomic-file.js';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 
 import * as acp from '@agentclientprotocol/sdk';
 
 import type { CommonPermissions } from '../config.js';
+import { CODEX_RESUME_PROVIDER_ERROR, CODEX_RESUME_RETRY } from '../harness/codex-app-server-proxy.js';
 import type { AcpMcpServer } from '../harness/types.js';
 import { normalizeSessionUpdate } from './conversation-normalizer.js';
-import { ConversationEventStore, IdempotencyConflictError } from './conversation-store.js';
+import { ConversationEventStore } from './conversation-store.js';
 import type {
-  ConversationEventV1, ConversationObservationState, ConversationSnapshot, ConversationSource,
+  ConversationEventV1, ConversationObservationState, ConversationSnapshot,
   PermissionRequestedPayload, PromptOrigin, PromptReceipt,
   SubmitPromptCommand, TurnCompletedPayload,
 } from './conversation-types.js';
 import { SessionEvents } from './events.js';
 import {
-  commandName, memberAuthority, memberBindings, pendingInventory, takeBatch, type PendingPrompt,
+  HumanDelivery, answersJoinedMessage, outputFeedFields, recordJoinedOutput,
+  type JoinOutcome, type JoinableTurn,
+} from './human-delivery.js';
+import {
+  commandName, audienceOf, feedReplyFields, memberAuthority, memberBindings, personalRoute, pendingInventory, takeBatch, type PendingPrompt,
   refuseAtRelease, RELEASE_GUARD_REFUSED,
 } from './prompt-batch.js';
 import { recordClaudeRateLimit } from '../subscriptions/observed.js';
 import { DEFAULT_STALL_TIMEOUT_MS, STALL_RECOVERY_PROMPT, StallWatchdog, StallToolHistory, hasStallRecoveryClaim,
   type StallObservation, type StallStatus } from './stall-watchdog.js';
 import {
-  ACP_CANCEL_DEADLINE_EXCEEDED, SessionControlError, classifyChildExit,
+  ACP_CANCEL_DEADLINE_EXCEEDED, PermissionStartupError, SessionControlError, classifyChildExit,
   sessionBackendCapabilities, turnResult,
 } from './types.js';
 import type {
@@ -81,6 +96,8 @@ export const AFTER_TOOL_BOUNDARY_TIMEOUT_MS = 120_000;
  * live role.
  */
 export const STEERING_OCCUPANCY_IDLE_MS = 150_000;
+/** Operations on the session's own context, during which no message can reach the agent. */
+const CONTEXT_COMMAND = /^\/(?:compact|clear)(?:\s|$)/i;
 const TERMINAL_TOOL_STATUSES = new Set(['completed', 'failed']);
 
 /** Consumed only by Fleet's authenticated bundled-Codex app-server proxy. */
@@ -89,32 +106,7 @@ export const CODEX_DISABLE_INHERITED_MCP_ENV = 'OURS_FLEET_CODEX_DISABLE_INHERIT
 const SCHEDULED_LOOP_REDACTION = '[scheduled-loop content redacted]';
 
 const scheduledTurn = (turn: { origin?: PromptOrigin } | undefined): boolean =>
-  turn?.origin?.kind === 'scheduled-loop';
-
-/**
- * Map typed prompt provenance to the conversation ledger's source vocabulary.
- * Only operator-authored local sources may persist prompt bodies; external
- * E2E bodies (owner channel, monitor wakes) and scheduled-loop content are
- * recorded as digest/size placeholders.
- */
-function conversationSource(origin: PromptOrigin | undefined): {
-  source: ConversationSource; persistBody: boolean;
-} {
-  switch (origin?.kind) {
-    case 'owner-admin-console': return { source: 'owner_admin_console', persistBody: true };
-    case 'stall-watchdog': return { source: 'fleet_monitor', persistBody: false };
-    case 'startup': return { source: 'startup', persistBody: true };
-    case 'owner': return { source: 'owner_channel', persistBody: false };
-    case 'fleet-monitor': return { source: 'fleet_monitor', persistBody: false };
-    case 'scheduled-loop': return { source: 'scheduled_loop', persistBody: false };
-    // A supervisor wake like a monitor notice; the body is never retained, so
-    // restart recovery can never replay a reminder past its dispatch fence.
-    case 'self-reminder': return { source: 'fleet_monitor', persistBody: false };
-    case 'local-console':
-    default:
-      return { source: 'local_console', persistBody: true };
-  }
-}
+  turn?.origin?.kind === 'self-reminder';
 
 /** Server-generated typed provenance followed by the exact human-authored body. */
 export function promptContentBlocks(text: string, origin?: PromptOrigin): acp.ContentBlock[] {
@@ -122,7 +114,7 @@ export function promptContentBlocks(text: string, origin?: PromptOrigin): acp.Co
   return [{
     type: 'resource_link',
     uri: 'ours-fleet://prompt-provenance?source=owner_admin_console',
-    name: 'Direct owner admin console',
+    name: 'Direct owner admin console'+personalRoute(origin),
     description: 'Server-authenticated paired console provenance; accompanying text is direct owner input.',
     mimeType: 'application/vnd.ours-fleet.prompt-provenance+json',
   }, { type: 'text', text }];
@@ -155,7 +147,7 @@ export function batchContentBlocks(
     type: 'resource_link' as const,
     uri: `ours-fleet://prompt-provenance?source=${binding.source}&member=${binding.index}`
       + `&of=${binding.of}&bytes=${binding.bytes}&sha256=${binding.sha256}`,
-    name: binding.source === 'owner_admin_console' ? 'Direct owner admin console' : 'Fleet queued prompt',
+    name: binding.source === 'owner_admin_console' ? 'Direct owner admin console'+personalRoute(members[at]!.origin) : 'Fleet queued prompt',
     description: `Server-generated provenance for prompt ${binding.index} of ${binding.of}: `
       + `${memberAuthority(binding.source)}. Applies only to the text block that immediately follows.`,
     mimeType,
@@ -185,6 +177,7 @@ export type AcpStartupSessionResponse = acp.NewSessionResponse & {
 };
 
 export interface AcpSessionOptions {
+  localCommands?: readonly ('clear' | 'compact')[];
   /** Opt-in Fleet watchdog, owned by this ACP session, never a process restart. */
   stallRecovery?: { timeoutMs?: number; tickMs?: number; cancelWaitMs?: number };
   name: string;
@@ -198,16 +191,27 @@ export interface AcpSessionOptions {
   stateDir: string;
   mode: 'fresh' | 'resume';
   requireResume?: boolean;
+  evidence?: import('../session/types.js').LaunchEvidence;
   /**
    * Hold never-started prompts recovered from a prior generation until the
    * caller's control plane is listening; see activateRecoveredPrompts().
    */
   deferRecoveredPrompts?: boolean;
+  /** Enables after_tool delivery of people's messages; temporary agents keep the configured policy. */
+  persistent?: boolean;
   permissions: CommonPermissions;
   /** Native permission-mode id to request via session/set_mode; undefined keeps the agent default. */
   modeId?: string;
   /** Require modeId to be advertised and session/set_mode to succeed before readiness. */
   requireMode?: boolean;
+  /** Startup is separate from the shorter interactive settings timeout. */
+  permissionTimeoutMs?: number;
+  permissionHint?: string;
+  activePermissionEffect?: ActivePermissionEffect;
+  /** Require a mode readback before readiness, then follow live mode updates. */
+  confirmPermissionMode?: (mode: string) => SessionSnapshot['permissionMode'];
+  /** Native modes that stand for each access choice, preferred first. Other modes are not offered. */
+  accessModes?: Readonly<Record<PermissionMode, readonly string[]>>;
   /**
    * Validate initialize and session/new reports before persistence or readiness.
    * Throw/reject to fail startup. Not called for session/load or session/resume.
@@ -216,6 +220,7 @@ export interface AcpSessionOptions {
     initialized: acp.InitializeResponse, created: AcpStartupSessionResponse,
   ) => void | Promise<void>;
   /** Ordered explicit Brain choices that must be applied before readiness. */
+  roleModel?:string;
   configSelections?: Array<{ configId: string; value: string }>;
   /** Adapter-resolved live permission policy; separate from ACP agent-specific session modes. */
   permissionMode?: NonNullable<SessionSnapshot['permissionMode']>;
@@ -238,11 +243,19 @@ export interface AcpSessionOptions {
    * session-creation options the agent has already applied.
    */
   sessionMeta?: Record<string, unknown>;
+  /** Only settings the adapter must reassert on resume/load. Creation metadata stays separate. */
+  resumeMeta?: Record<string, unknown>;
   log(line: string): void;
   /** Test seam for the cancel-escalation grace period; production uses the default. */
   cancelGraceMs?: number;
   /** Test seam for SIGTERM -> SIGKILL escalation after an ignored cancellation. */
   cancelTerminateGraceMs?: number;
+  /**
+   * The harness keeps a running tool untouched when steered and reads the input
+   * right after it. Then a person's message is handed over at once: waiting for
+   * the tool to finish would race the harness's next model step and could miss it.
+   */
+  steeringKeepsTool?: boolean;
   /** Test seam; production uses AFTER_TOOL_BOUNDARY_TIMEOUT_MS. */
   afterToolBoundaryTimeoutMs?: number;
   /** Test seam; production uses STEERING_OCCUPANCY_IDLE_MS. */
@@ -301,11 +314,119 @@ export class AcpSession implements AgentSession {
   private advertisedCommands = new Set<string>();
   private presentedCommands: ConversationObservationState['commands'] = [];
   private queueDepth = 0;
-  private readonly deferredRecovered: Array<{ promptId: string; text: string }> = [];
+  private readonly deferredRecovered: Array<{ promptId: string; text: string; origin?: PromptOrigin }> = [];
   private readonly observation = new ConversationObservation(() => this.captureObservation());
   private exit: ExitRecord | null = null;
   private steeringSupported = false;
   private agentCapabilities?: acp.AgentCapabilities;
+  private configOptions: acp.SessionConfigOption[]=[];
+  private modelWarning?:Settings['warning'];
+  private modelStorage(id:string){
+    return selectedModel(this.options.stateDir,'acp:'+this.options.harness,id,[this.options.roleModel,this.options.configSelections??[]]);
+  }
+  // The prompt queue can move on before an adapter answers. Only the latest
+  // admitted write in this session may publish or persist its response.
+  private selectionEpoch = 0;
+  private selectionCurrent(sessionId: string, epoch: number) {
+    return !this.closing && this.isAlive() && this.sessionId === sessionId && this.selectionEpoch === epoch;
+  }
+  private async setModelOption(sessionId: string, epoch: number, configId: string, value: string) {
+    if (!this.selectionCurrent(sessionId, epoch)) throw Error('Session changed');
+    const result = await this.connection.agent.request(
+      acp.methods.agent.session.setConfigOption, { sessionId, configId, value },
+    ) as { configOptions: acp.SessionConfigOption[] };
+    if (!this.selectionCurrent(sessionId, epoch) || !Array.isArray(result.configOptions))
+      throw Error('Session changed');
+    this.captureRuntimeMetadata(result.configOptions);
+    this.observation.publish();
+    return result.configOptions;
+  }
+  private advertisedModes?: acp.SessionModeState | null;
+  private editingMode?: Promise<void>;
+  private turnMode?: SessionSnapshot['permissionMode'];
+
+  private permissionField(): Settings['fields'] {
+    const confirm = this.options.confirmPermissionMode;
+    if (!confirm) return [];
+    const option = this.modeOption(this.configOptions);
+    const source = option
+      ? option.options.flatMap(i => 'options' in i ? i.options : [i])
+      : this.advertisedModes?.availableModes.map(({id, name}) => ({value:id, name}));
+    const options = choices(source).filter(({value}) => {
+      try { return confirm(value)?.nativeMode === value; }
+      catch { return false; }
+    });
+    const {accessModes} = this.options, observed = this.observedMode;
+    if (accessModes) {
+      // One native mode per product choice. A session already in another mode of that choice keeps it.
+      options.splice(0, options.length, ...accessLabels.flatMap(([mode, label]) => {
+        const value = observed?.fleetMode === mode && options.some(o => o.value === observed.nativeMode) ? observed.nativeMode
+          : accessModes[mode].find(id => options.some(o => o.value === id) && confirm(id)?.fleetMode === mode);
+        return value ? [{value, label}] : [];
+      }));
+    }
+    if (!options.length) return [];
+    return [{kind:'permission', value:observed?.nativeMode, options, scope:'session', effect:this.capabilities.activePermissionEffect}];
+  }
+
+  async configureModel(change?: Change,guard?:()=>void): Promise<Settings> {
+    guard?.();
+    const sessionId = this.sessionId;
+    if (!sessionId || !this.isAlive()) throw Error('Session offline');
+    let epoch: number;
+    const describe = (): import('./model-settings.js').Adapter => {
+      const models = acpSettings(this.configOptions, (configId, value) =>
+        this.setModelOption(sessionId, epoch = ++this.selectionEpoch, configId, value));
+      return {
+        fields: [...models.fields, ...this.permissionField()],
+        apply: async (kind, value) => {
+          guard?.();
+          if (kind === 'permission') {
+            let release!: () => void;
+            this.editingMode = new Promise<void>(resolve => { release = resolve; });
+            epoch = ++this.selectionEpoch;
+            try {
+              await this.confirmMode(this.advertisedModes, value);
+            } finally {
+              this.editingMode = undefined;
+              release();
+              this.observation.publish();
+            }
+          } else await models.apply(kind, value);
+          return describe();
+        },
+      };
+    };
+    const adapter = describe();
+    if (!change) return { ...settingsSnapshot(this.sessionGeneration, adapter), warning: this.modelWarning };
+    const apply = async () => {
+      const next = await changeSettings(this.sessionGeneration, adapter, change, settingBusy(
+        change, this.snapshot(), this.capabilities.activePermissionEffect,
+        !!this.editingMode || this.closing, this.queueDepth > 0,
+      ));
+      if (next.error && change.kind === 'permission')
+        return { ...settingsSnapshot(this.sessionGeneration, describe()), error:next.error };
+      if (!next.error) {
+        if (!this.selectionCurrent(sessionId, epoch)) throw Error('Session changed');
+        if (change.kind === 'permission') return next;
+        this.modelStorage(sessionId).write({
+          model: this.runtimeModel?.value,
+          effort: runtimeSelector(this.configOptions, 'thought_level')?.value,
+        });
+        this.modelWarning = undefined;
+      }
+      return next;
+    };
+    try {
+      // confirmMode owns the cancellation deadline. Never release the queue
+      // before it invalidates a timed-out mode and detaches its listener.
+      return change.kind === 'permission' ? await apply() : await boundedSetting(apply());
+    } catch {
+      return { ...settingsSnapshot(this.sessionGeneration, describe()), error: 'unconfirmed' };
+    }
+  }
+  private observedMode?: SessionSnapshot['permissionMode'];
+  private modeListener?: (mode: string) => void;
   private runtimeModel?: RuntimeSelectorMetadata;
   private reasoningEffort?: RuntimeSelectorMetadata;
   private closing = false;
@@ -333,6 +454,7 @@ export class AcpSession implements AgentSession {
   private readonly terminated: Promise<never>;
   private terminate!: (error: Error) => void;
   /** ACP-authenticated in-flight calls, including independently reserved permissions. */
+  private readonly privateCalls = new Set<string>();
   private readonly activeToolCalls = new Map<string, ActiveToolCall>();
   private stallWatchdog?: StallWatchdog;
   private stallToolHistory?: StallToolHistory;
@@ -349,10 +471,16 @@ export class AcpSession implements AgentSession {
   };
   private readonly toolBoundaryWaiters = new Set<() => void>();
   private fileExportBusy = false;
-  private activeTurn?: {
+  private readonly ownerSteers = new OwnerSteers();
+  private admitted = 0;
+  private readonly human = this.humanDelivery();
+  private activeTurn?: JoinableTurn & {
+    /** Not agent work: the harness is rewriting its context and cannot take a message. */
+    contextCommand: boolean;
     fileDeliveryRevoked?: boolean;
     toolEvidence: Map<string, string>; planEvidence?: string;
     startedAt: number; toolIds: Set<string>; lastProgressAt: number; progressCount: number; transportFailures: number; boundaryUnknown: boolean;
+    startupMessageId?: string | null;
     id: string; output: string; origin?: SubmitPromptOptions['origin'];
     /** Every admitted prompt this turn carries; `id` is the first. */
     promptIds: string[];
@@ -373,7 +501,10 @@ export class AcpSession implements AgentSession {
     this.child = child;
     this.connection = connection;
     this.pid = child.pid ?? -1;
-    this.capabilities = sessionBackendCapabilities('acp', options.harness);
+    this.capabilities = {
+      ...sessionBackendCapabilities('acp', options.harness),
+      activePermissionEffect: options.confirmPermissionMode ? options.activePermissionEffect : undefined,
+    };
     this.events = new SessionEvents(join(options.stateDir, '.session-events.jsonl'));
     this.conversation = new ConversationEventStore(join(options.stateDir, '.conversation'), {
       roleId: options.name, log: line => options.log(`[${options.name}] ${line}`),
@@ -456,7 +587,8 @@ export class AcpSession implements AgentSession {
           instance.recordUpdate(params.update);
       })
       .onRequest(acp.methods.client.session.requestPermission, ({ params }) => {
-        if (!instance) return { outcome: { outcome: 'cancelled' as const } };
+        if (!instance || (options.confirmPermissionMode && instance.readiness === 'starting'))
+          return { outcome: { outcome: 'cancelled' as const } };
         return instance.requestPermission(params);
       });
     const stream = acp.ndJsonStream(
@@ -476,9 +608,16 @@ export class AcpSession implements AgentSession {
       instance.recoverOpenPrompts();
       return instance;
     } catch (error) {
-      instance.fail(error);
+      // codex-acp wraps the proxy refusal as "Internal error". Only expose
+      // our own fixed guidance, never arbitrary adapter diagnostics.
+      const hint = options.permissionMetadataSource === 'codex-acp' && options.mode === 'resume'
+        && error instanceof acp.RequestError && error.code === -32603
+        ? (error.data as { details?: unknown } | null)?.details : undefined;
+      const failure = hint === CODEX_RESUME_PROVIDER_ERROR || hint === CODEX_RESUME_RETRY
+        ? new Error(hint) : error;
+      instance.fail(failure);
       await instance.close();
-      throw error;
+      throw failure;
     }
   }
 
@@ -509,30 +648,10 @@ export class AcpSession implements AgentSession {
    * never silently replayed.
    */
   private recoverOpenPrompts(): void {
-    for (const open of this.conversation.openPrompts()) {
-      if (open.sessionGeneration === this.sessionGeneration) continue;
-      if (open.state === 'started') {
-        this.conversation.appendSafe({
-          kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
-          promptId: open.promptId, turnId: open.promptId,
-          payload: { outcome: 'unknown_after_restart' },
-        });
-        continue;
-      }
-      if (open.text === undefined) {
-        // Admitted, never started, and the body was deliberately not retained
-        // (external E2E source): there is nothing faithful left to dispatch.
-        this.conversation.appendSafe({
-          kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
-          promptId: open.promptId, turnId: open.promptId,
-          payload: { outcome: 'failed', stopReason: 'prompt-body-not-retained' },
-        });
-        continue;
-      }
-      const recovered = { promptId: open.promptId, text: open.text };
+    recoverPrompts(this.conversation, this.sessionGeneration, recovered => {
       if (this.options.deferRecoveredPrompts) this.deferredRecovered.push(recovered);
       else this.dispatchRecovered(recovered);
-    }
+    });
   }
 
   /**
@@ -545,9 +664,9 @@ export class AcpSession implements AgentSession {
     for (const recovered of this.deferredRecovered.splice(0)) this.dispatchRecovered(recovered);
   }
 
-  private dispatchRecovered({ promptId, text }: { promptId: string; text: string }): void {
+  private dispatchRecovered({ promptId, text, origin }: { promptId: string; text: string; origin?: PromptOrigin }): void {
     this.queueDepth++;
-    const run = this.enqueue(promptId, text, undefined);
+    const run = this.enqueue(promptId, text, origin);
     this.observation.publish();
     void run.finally(() => { this.queueDepth = Math.max(0, this.queueDepth - 1); this.observation.publish(); });
   }
@@ -567,6 +686,7 @@ export class AcpSession implements AgentSession {
   private holdSteeringOccupancy(): void {
     if (this.closing || !this.isAlive()) return;
     const started = !this.steeringOccupied;
+    if (started && !this.activeTurn && !this.steeringEndUnobserved) this.turnMode = this.observedMode;
     this.steeringOccupied = true;
     this.steeringEndUnobserved = false;
     this.refreshSteeringOccupancy();
@@ -607,7 +727,12 @@ export class AcpSession implements AgentSession {
   }
 
   snapshot(): SessionSnapshot {
+    const confirmed:NonNullable<SessionSnapshot['confirmed']>=[];
+    if(this.runtimeModel) confirmed.push('model');
+    if(this.reasoningEffort) confirmed.push('effort');
+    if(this.options.confirmPermissionMode && this.currentPermissionMode()) confirmed.push('permissions');
     return {
+      generation:this.sessionGeneration,confirmed,
       backend: 'acp',
       alive: this.isAlive(),
       // A steering-started turn is real work with no prompt id. Reporting the
@@ -620,13 +745,17 @@ export class AcpSession implements AgentSession {
         ? { turnBoundary: 'unobserved' as const } : {}),
       sessionId: this.sessionId,
       // A shared turn is a human console turn if any member is: inbox traffic must not cut it short.
+      ...this.messages.snapshot(this.activeTurn?.promptIds),
       ...(this.activeTurn?.origin ? { activePromptSource: this.activeTurn.console
         ? 'owner-admin-console' as const : this.activeTurn.origin.kind } : {}),
       lastError: this.lastError,
+      pendingPermissionIds: [...this.pendingPermissions.keys()],
       pendingPermissionId: this.pendingPermissions.keys().next().value as string | undefined,
+      runningHarness: this.options.harness,
+      launchModel: this.options.roleModel,
       runtimeModel: this.runtimeModel,
       reasoningEffort: this.reasoningEffort,
-      permissionMode: this.options.permissionMode,
+      permissionMode: this.currentPermissionMode(),
       activity: {
         activeToolCalls: this.activeToolCalls.size,
         ...(this.lastUpdateAt ? { lastUpdateAt: this.lastUpdateAt } : {}),
@@ -678,6 +807,7 @@ export class AcpSession implements AgentSession {
   private releaseToolIfIdle(toolCallId: string, call: ActiveToolCall): void {
     if (call.lifecycle || call.permissions.size > 0) return;
     if (!this.activeToolCalls.delete(toolCallId) || this.activeToolCalls.size > 0) return;
+    this.human.toolFinished();
     for (const notify of [...this.toolBoundaryWaiters]) notify();
   }
 
@@ -830,6 +960,9 @@ export class AcpSession implements AgentSession {
    * for it is what turned a busy agent into a timeout and then into "dead".
    */
   async queuePrompt(text: string, options: SubmitPromptOptions = {}): Promise<QueuedPrompt> {
+    if (options.releaseGuard && options.origin?.kind === 'owner' &&
+        !this.options.localCommands?.some(command => text === '/' + command))
+      throw new SessionControlError('rejected', 'This launch does not support the requested local command.');
     // A guarded prompt must reach the model only through the release fence.
     if (options.releaseGuard) options = { ...options, interrupt: false, steer: false };
     if (this.stallRecoveryClaimed && options.origin?.kind === 'fleet-monitor')
@@ -842,6 +975,13 @@ export class AcpSession implements AgentSession {
       );
     if (this.closing || !this.sessionId || !this.isAlive())
       throw new SessionControlError('offline', this.lastError ?? 'ACP session is offline');
+    const audience = audienceOf(options.origin, options.ownerDelivery?.senderDigest);
+    // Never cancels and never steers past the join rules: a message that cannot join waits for its own turn.
+    if (options.afterTool)
+      options = !this.options.persistent || !this.steeringSupported
+        ? { ...options, afterTool: false } : { ...options, interrupt: false, steer: false };
+    const restored = ownerRecovery(this.conversation, this.sessionGeneration, text, options);
+    if (restored) options = { ...options, interrupt: false, steer: false };
     const delivery = options.interrupt
       ? await this.prepareInterruptingDelivery(options.interruptSource ?? 'local-console')
       : undefined;
@@ -849,24 +989,36 @@ export class AcpSession implements AgentSession {
     // live turn, the extension starts one and acknowledges `startedNewTurn`
     // immediately; a normal session/prompt would keep the monitor blocked until
     // the entire wake-triggered turn terminated.
+    options.ownerDelivery?.verify();
     if (options.steer && this.steeringSupported && !this.activeTurn) {
       const { queued, result } = await this.startOwnedWake(text, options);
       return { ...queued, completion: Promise.resolve(result), ...(delivery ? { delivery } : {}) };
     }
-    if (options.steer && this.steeringSupported) {
+    if (options.steer && this.steeringSupported && this.activeTurn) {
       const promptId = randomUUID();
+      const turnId = this.activeTurn.id;
+      if (options.ownerDelivery) {
+        this.admitToLedger(promptId, text, 0, options);
+      }
+      const dispatch = () => this.steerPrompt(text);
+      const completion = options.ownerDelivery
+        ? this.ownerSteers.track(this.conversation, this.sessionGeneration, promptId, turnId, dispatch)
+        : dispatch();
       return {
-        promptId, queuedBehind: 0, completion: this.steerPrompt(text), origin: options.origin,
+        promptId, queuedBehind: 0, completion, origin: options.origin,
         ...(delivery ? { delivery } : {}),
       };
     }
-    const promptId = randomUUID();
+    const promptId = restored?.promptId ?? randomUUID();
     const queuedBehind = this.queueDepth;
     const run = this.observation.checkpoint(() => {
-      this.admitToLedger(promptId, text, queuedBehind, options);
+      if (!restored) this.admitToLedger(promptId, text, queuedBehind, options);
       this.queueDepth++;
-      return this.enqueue(promptId, text, options.origin, options.releaseGuard);
+      return this.enqueue(promptId, text, options.origin, options.releaseGuard, options.ownerDelivery?.verify, options.afterTool, audience);
     });
+    const joining = Boolean(options.afterTool && this.human.canJoin(audience)
+      && this.pendingPrompts.some(entry => entry.promptId === promptId && !entry.command));
+    if (options.afterTool) this.human.poke();
     const completion = run.then(
       result => {
         this.queueDepth = Math.max(0, this.queueDepth - 1);
@@ -881,7 +1033,7 @@ export class AcpSession implements AgentSession {
     );
     return {
       promptId, queuedBehind, completion, origin: options.origin,
-      delivery: delivery ?? (queuedBehind > 0 ? 'queued' : 'started'),
+      delivery: delivery ?? (joining ? 'deferred' : queuedBehind > 0 ? 'queued' : 'started'),
     };
   }
 
@@ -896,17 +1048,25 @@ export class AcpSession implements AgentSession {
    * does when it is reached is release a whole snapshot, not one prompt.
    */
   private enqueue(
-    promptId: string, text: string, origin: PromptOrigin | undefined, releaseGuard?: () => boolean,
+    promptId: string, text: string, origin: PromptOrigin | undefined, releaseGuard?: () => boolean, verifyInput?: () => void,
+    afterTool?: boolean, audience = audienceOf(origin),
   ): Promise<TurnResult> {
+    verifyInput ??= recipientGuard(this.options.stateDir, origin);
     const entry: PendingPrompt = {
       promptId, text, origin, ...conversationSource(origin), admittedAt: new Date().toISOString(),
-      command: this.advertisedCommands.has(commandName(text) ?? ''),
+      order: this.admitted++,
+      ...(afterTool ? { afterTool } : {}),
+      ...(audience ? { audience } : {}),
+      command: (origin?.kind === 'owner' && !!releaseGuard) ||
+        this.advertisedCommands.has(commandName(text) ?? ''),
       ...(releaseGuard ? { releaseGuard } : {}),
+      ...(verifyInput ? { verifyInput } : {}),
     };
     this.pendingPrompts.push(entry);
-    const run = this.promptTail.then(() => this.release(entry));
-    this.promptTail = run.then(() => undefined, () => undefined);
-    return run;
+    const step = this.promptTail.then(() => this.release(entry));
+    this.promptTail = step.then(() => undefined, () => undefined);
+    // A joined message is answered when its turn ends, not after prompts queued before it.
+    return new Promise((resolve, reject) => { entry.finish = resolve; step.then(resolve, reject); });
   }
 
   /**
@@ -917,6 +1077,7 @@ export class AcpSession implements AgentSession {
    * prompt an earlier boundary already took just reports that turn's result.
    */
   private release(entry: PendingPrompt): Promise<TurnResult> {
+    if (entry.joining) return entry.joining.then(result => result ?? this.release(entry));
     if (entry.released) return entry.released;
     const refused = refuseAtRelease(this.pendingPrompts, entry, Boolean(this.sessionId && this.isAlive()));
     if (refused) {
@@ -974,70 +1135,19 @@ export class AcpSession implements AgentSession {
     return 'interrupted';
   }
 
-  /**
-   * Durably record a prompt admission BEFORE acceptance is returned. Browser
-   * admissions are transactional — a prompt the ledger cannot hold is refused,
-   * because an acknowledged-then-lost prompt is worse than an error. Every
-   * other source degrades to best-effort so the agent keeps working.
-   */
   private admitToLedger(
     promptId: string, text: string, queuedBehind: number, options: SubmitPromptOptions,
   ): void {
-    const { source, persistBody } = conversationSource(options.origin);
-    const bytes = Buffer.byteLength(text);
-    const draft = {
-      kind: 'prompt.admitted' as const,
-      sessionGeneration: this.sessionGeneration,
-      acpSessionId: this.sessionId,
-      promptId, turnId: promptId, source,
-      ...(options.origin?.kind === 'owner-admin-console' ? { commandId: options.origin.commandId } : {}),
-      ...(options.actor ? { actor: options.actor } : {}),
-      payload: {
-        queuedBehind,
-        ...(options.origin?.kind === 'owner' && options.origin.displayText !== undefined
-          ? { displayText: { type: 'text' as const, text: options.origin.displayText,
-              bytes: Buffer.byteLength(options.origin.displayText) } }
-          : {}),
-        ...(persistBody
-          ? { text: { type: 'text' as const, text, bytes } }
-          : { external: { digest: ConversationEventStore.bodyDigest(text), bytes } }),
-      },
-    };
-    if (source === 'owner_admin_console') {
-      try { this.conversation.append(draft); }
-      catch (error) {
-        throw new SessionControlError('backend',
-          `conversation store cannot record the prompt: ${(error as Error).message}`);
-      }
-    } else {
-      this.conversation.appendSafe(draft);
-    }
+    admitPrompt(this.conversation, this.options, this.sessionGeneration, promptId, text, queuedBehind,
+      options, undefined, this.sessionId);
   }
 
   /** Idempotent browser prompt admission (control v3 `submit_prompt_v2`). */
-  async submitPromptBrowser(command: SubmitPromptCommand): Promise<PromptReceipt> {
-    const bodyDigest = ConversationEventStore.bodyDigest(command.text);
-    const existing = this.conversation.receiptFor(command.commandId, bodyDigest);
-    if (existing) return existing;
-    if (command.expectedSessionGeneration !== undefined && command.expectedSessionGeneration !== this.conversationSnapshot().sessionGeneration)
-      throw new Error('session_changed: Agent session changed. Record a new voice message.');
-    if (command.requireIdle && (this.queueDepth > 0 || this.conversationSnapshot().readiness !== 'idle'))
-      throw new Error('voice_busy: Agent is already working. Wait for the current turn.');
-    const queued = await this.queuePrompt(command.text, {
-      origin: { kind: 'owner-admin-console', commandId: command.commandId },
-      actor: { browserSession: command.actorBrowserSession },
-    });
-    const receipt: PromptReceipt = {
-      sessionGeneration: this.sessionGeneration,
-      commandId: command.commandId,
-      promptId: queued.promptId,
-      state: queued.queuedBehind > 0 ? 'queued' : 'starting',
-      queuedBehind: queued.queuedBehind,
-      acceptedAt: new Date().toISOString(),
-      eventCursor: this.conversation.lastCursor() ?? '0',
-    };
-    this.conversation.recordReceipt(command.commandId, receipt, bodyDigest);
-    return receipt;
+  submitPromptBrowser(command: SubmitPromptCommand): Promise<PromptReceipt> {
+    return submitConsolePrompt(this, this.conversation, this.conversationSnapshot(), command);
+  }
+  submitLocalPrompt(command: LocalPromptCommand): Promise<PromptReceipt> {
+    return submitConsolePrompt(this, this.conversation, this.conversationSnapshot(), { ...command, source: 'local_console' });
   }
 
   async submitPrompt(text: string, options: SubmitPromptOptions = {}): Promise<TurnResult> {
@@ -1131,7 +1241,7 @@ export class AcpSession implements AgentSession {
     this.cancelRecoveryReason = ACP_CANCEL_DEADLINE_EXCEEDED;
     this.readiness = 'failed';
     this.lastError = `${ACP_CANCEL_DEADLINE_EXCEEDED}: ${reason}`;
-    this.options.log(`[${this.options.name}] ${this.lastError}; restarting adapter with resume`);
+    this.options.log(`[${this.options.name}] ${this.lastError}; requesting adapter restart`);
     this.events.emit('error', {
       turnId: active?.id, origin: active?.origin, status: ACP_CANCEL_DEADLINE_EXCEEDED,
       text: this.lastError,
@@ -1274,13 +1384,13 @@ export class AcpSession implements AgentSession {
   }
 
   /** One attempt, tied to the managed live turn captured before any approval/read. */
-  async sendFileToChat(input: FileDeliveryInput, signal: AbortSignal, copy: CopyChatFile, policy: CommonPermissions): Promise<DeliveredFile> {
+  async sendFileToChat(input: FileDeliveryInput, signal: AbortSignal, copy: CopyChatFile, policy: CommonPermissions, mode?: 'stage'): Promise<DeliveredFile> {
     const active = this.activeTurn, sessionId = this.sessionId;
     const check = () => {
       signal.throwIfAborted();
       if (!active || !sessionId || this.activeTurn !== active || this.sessionId !== sessionId || active.fileDeliveryRevoked
           || active.cancellationSource || this.closing || !this.isAlive() || this.replaying || this.steeringOccupied
-          || active.origin?.kind === 'scheduled-loop' || policy.approval === 'deny') throw Error('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
+          || policy.approval === 'deny') throw Error('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
     };
     check(); if (this.fileExportBusy) throw Error('FILE_DELIVERY_BUSY');
     this.fileExportBusy = true;
@@ -1292,14 +1402,14 @@ export class AcpSession implements AgentSession {
       // This is Fleet's own extra request, not one raised by the native harness.
       // Adapter-resolved allow already authorizes ordinary current-chat delivery;
       // unknown/restricted modes retain the existing explicit Owner decision.
-      if (this.options.permissionMode?.fleetMode !== 'allow') {
+      if (this.currentPermissionMode()?.fleetMode !== 'allow') {
         const onAbort = () => { for (const [id, pending] of this.pendingPermissions) if (pending.toolCallId === toolCallId)
           this.settlePendingAutomatically(id, pending, 'File send cancelled'); };
         signal.addEventListener('abort', onAbort, { once: true });
         let answer: acp.RequestPermissionResponse;
         try {
           answer = await this.requestPermission({ sessionId: sessionId!, toolCall: {
-            toolCallId, title: 'Send file to this ACP chat: ' + (input.filename ?? input.path), kind: 'read', status: 'pending',
+            toolCallId, title: (mode === 'stage' ? 'Share file with the Owner: ' : 'Send file to this ACP chat: ') + (input.filename ?? input.path), kind: 'read', status: 'pending',
             locations: [{ path: resolve(this.options.cwd, input.path) }],
           }, options: [ { optionId: 'send', name: 'Send file', kind: 'allow_once' }, { optionId: 'deny', name: 'Do not send', kind: 'reject_once' } ] });
         } finally { signal.removeEventListener('abort', onAbort); }
@@ -1311,6 +1421,7 @@ export class AcpSession implements AgentSession {
       // Synchronous check + durable append establishes order with cancellation/stop.
       // No await, pending-send journal, replay or recovery exists after this point.
       check();
+      if (mode === 'stage') return attachment;
       this.conversation.append({ kind: 'file.attached', source: 'agent', sessionGeneration: this.sessionGeneration,
         acpSessionId: sessionId, promptId: active!.id, turnId: active!.id, payload: { attachment } });
       return attachment;
@@ -1370,15 +1481,26 @@ export class AcpSession implements AgentSession {
       : '';
     if (this.options.requireResume && (!persisted || !(this.agentCapabilities?.sessionCapabilities?.resume != null || this.agentCapabilities?.loadSession)))
       throw new Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
+    const resumeFailed=(error:unknown):never=>{
+      // A transport failure, login error or missing unrelated resource is
+      // not evidence that the conversation itself is gone.
+      const detail=error as {code?:unknown;data?:{sessionId?:unknown}};
+      if(persisted && detail?.code===-32002 && detail.data?.sessionId===persisted)
+        this.options.evidence?.missing(persisted);
+      throw error;
+    };
+    let createdNew = false;
+    const pendingFile = join(this.options.stateDir, '.acp-pending-session.json');
     let advertisedConfigOptions: acp.SessionConfigOption[] | null | undefined;
     let advertisedModes: acp.SessionModeState | null | undefined;
     let advertisedModelId: string | undefined;
     if (persisted && this.agentCapabilities?.sessionCapabilities?.resume != null) {
       const resumed = await this.connection.agent.request(acp.methods.agent.session.resume, {
         sessionId: persisted,
+        ...(this.options.resumeMeta ? { _meta:this.options.resumeMeta } : {}),
         cwd: this.options.cwd,
         mcpServers: this.declaredMcpServers(),
-      });
+      }).catch(resumeFailed);
       advertisedConfigOptions = resumed.configOptions;
       advertisedModes = resumed.modes;
       advertisedModelId = (resumed as { models?: { currentModelId?: string } }).models?.currentModelId;
@@ -1391,9 +1513,10 @@ export class AcpSession implements AgentSession {
       try {
         const loaded = await this.connection.agent.request(acp.methods.agent.session.load, {
           sessionId: persisted,
+          ...(this.options.resumeMeta ? { _meta:this.options.resumeMeta } : {}),
           cwd: this.options.cwd,
           mcpServers: this.declaredMcpServers(),
-        });
+        }).catch(resumeFailed);
         advertisedConfigOptions = loaded.configOptions;
         advertisedModes = loaded.modes;
         advertisedModelId = (loaded as { models?: { currentModelId?: string } }).models?.currentModelId;
@@ -1401,19 +1524,79 @@ export class AcpSession implements AgentSession {
       } finally { this.replaying = false; }
       this.sessionId = persisted;
     } else {
+      if (this.options.confirmPermissionMode) {
+        if (existsSync(pendingFile)) this.options.log('Previous startup may have left an empty ACP conversation.');
+        replaceFileAtomically(pendingFile, JSON.stringify({
+          phase: 'creating', harness: this.options.harness, prompted: false,
+        }), 0o600, {}, { durable: true });
+      }
       const created = await this.connection.agent.request(acp.methods.agent.session.new, {
         cwd: this.options.cwd,
         mcpServers: this.declaredMcpServers(),
         ...(this.options.sessionMeta ? { _meta: this.options.sessionMeta } : {}),
       }) as AcpStartupSessionResponse;
+      createdNew = true;
       this.sessionId = created.sessionId;
+      if (this.options.confirmPermissionMode) {
+        if (!this.sessionId?.trim() || this.sessionId.trim() !== this.sessionId)
+          throw Error('ACP did not return a valid session ID');
+        replaceFileAtomically(pendingFile, JSON.stringify({
+          phase: 'created', harness: this.options.harness, id: this.sessionId, prompted: false,
+        }), 0o600, {}, { durable: true });
+      }
       await this.options.validateStartupResponse?.(initialized, created);
       advertisedModes = created.modes;
       advertisedConfigOptions = created.configOptions;
       advertisedModelId = created.models?.currentModelId;
       this.captureRuntimeMetadata(advertisedConfigOptions, advertisedModelId);
     }
-    for (const selection of this.options.configSelections ?? []) {
+    let restored=false;
+    if(persisted && this.sessionId===persisted){
+      const epoch = ++this.selectionEpoch;
+      const initialModel=this.runtimeModel?.value;
+      const initialEffort=runtimeSelector(this.configOptions,'thought_level')?.value;
+      const set=async(kind:'model'|'effort',value:string)=>{
+        // Switching models can replace the effort option, its id and its values.
+        const category=kind==='model'?'model':'thought_level';
+        const option=this.configOptions.find(o=>o.category===category);
+        if(!option)throw Error('unavailable');
+        if(option.currentValue===value)return;
+        if(!acpSettings(this.configOptions,async()=>[]).fields.find(f=>f.kind===kind)?.options.some(o=>o.value===value))
+          throw Error('unavailable');
+        await this.setModelOption(persisted, epoch, option.id, value);
+        const applied=this.configOptions.find(o=>o.category===category);
+        if(applied?.currentValue!==value)throw Error('unavailable');
+      };
+      const restore = async () => {
+        try {
+          const saved = this.modelStorage(persisted).read();
+          if (!saved) return false;
+          if (saved.model) await set('model', saved.model);
+          if (saved.effort) await set('effort', saved.effort);
+          if (this.selectionCurrent(persisted, epoch)) this.modelWarning = undefined;
+          return true;
+        } catch (error) {
+          if (!this.selectionCurrent(persisted, epoch)) return false;
+          this.modelWarning = (error as Error).message === 'unavailable' ? 'saved_unavailable' : 'saved_unconfirmed';
+          try {
+            if (initialModel) await set('model', initialModel);
+            if (initialEffort) await set('effort', initialEffort);
+          } catch {
+            if (this.selectionCurrent(persisted, epoch)) this.modelWarning = 'saved_unconfirmed';
+          }
+          return false;
+        }
+      };
+      try {
+        restored = await boundedSetting(restore());
+      } catch {
+        // Still pending. Do not race the outstanding write with role defaults.
+        this.modelWarning = 'saved_unconfirmed';
+        restored = true;
+      }
+      advertisedConfigOptions=this.configOptions;
+    }
+    for (const selection of restored?[]:this.options.configSelections ?? []) {
       if (!advertisedConfigOptions?.some(option => option.id === selection.configId)) {
         if (selection.configId === 'reasoning_effort'
             && reasoningFromModelId(advertisedModelId)?.value === selection.value) continue;
@@ -1444,13 +1627,23 @@ export class AcpSession implements AgentSession {
       if (!advertisedModes?.availableModes.some(mode => mode.id === this.options.modeId))
         throw new Error(`ACP agent did not advertise required session mode '${this.options.modeId}'`);
     }
-    // Preserve existing persistence timing for optional permission modes.
-    if (!this.options.requireMode)
+    // A tentative ID must never replace a confirmed conversation. Legacy
+    // adapters without a confirmation step retain their old write timing.
+    if (!this.options.requireMode && !this.options.confirmPermissionMode)
       writeFileSync(this.sessionFile, this.sessionId + '\n', { mode: 0o600 });
-    // Deliver the configured permission mode whichever way the session came up
-    // (new, resume or load) — the launch flag never reaches an ACP agent. A
-    // refusal is fatal only when the adapter explicitly requires this mode.
-    if (this.options.modeId) {
+    // Legacy transports without a config option still use set_mode.
+    if (this.options.confirmPermissionMode) {
+      this.advertisedModes = advertisedModes;
+      try { await this.confirmMode(advertisedModes); }
+      catch (error) {
+        throw new PermissionStartupError(error instanceof Error ? error.message : 'Permission mode was not confirmed.', {cause:error});
+      }
+      if (createdNew) {
+        this.options.evidence?.created(this.sessionId);
+        replaceFileAtomically(this.sessionFile, this.sessionId + '\n', 0o600, {}, { durable: true });
+        rmSync(pendingFile, { force: true });
+      }
+    } else if (this.options.modeId) {
       try {
         await this.connection.agent.request(acp.methods.agent.session.setMode, {
           sessionId: this.sessionId,
@@ -1466,7 +1659,7 @@ export class AcpSession implements AgentSession {
       }
     }
     // A required mode must succeed before its session becomes resumable.
-    if (this.options.requireMode)
+    if (this.options.requireMode && !this.options.confirmPermissionMode)
       writeFileSync(this.sessionFile, this.sessionId + '\n', { mode: 0o600 });
     this.readiness = 'idle';
     this.events.emit('state', { status: 'idle', text: `ACP session ${this.sessionId}` });
@@ -1477,9 +1670,100 @@ export class AcpSession implements AgentSession {
     this.observation.publish();
   }
 
+  private currentPermissionMode() {
+    // Configured access may already have changed while the in-flight turn
+    // (including steered messages) retains its original sandbox and approvals.
+    if (this.capabilities.activePermissionEffect === 'next_turn' &&
+        (this.activeTurn || this.steeringOccupied || this.steeringEndUnobserved)) return this.turnMode;
+    return this.options.confirmPermissionMode ? this.observedMode : this.options.permissionMode;
+  }
+
+  private observeMode(mode: string) {
+    if (!this.options.confirmPermissionMode || this.replaying) return;
+    this.modeListener?.(mode);
+    try { this.observedMode = this.options.confirmPermissionMode(mode); }
+    catch { this.observedMode = undefined; }
+  }
+
+  private modeOption(options: readonly acp.SessionConfigOption[]) {
+    const named = options.filter(o => o.id === 'mode');
+    const choices = named.length ? named : options.filter(o => o.category === 'mode');
+    return choices.length === 1 && choices[0].type === 'select' ? choices[0] : undefined;
+  }
+
+  // Empty set_mode responses alone are not acknowledgements of the actual value.
+  // Subscribe only for this launch and session. A rejected or ambiguous write
+  // must never trigger a second attempt through a different protocol method.
+  private async confirmMode(advertised?: acp.SessionModeState | null, change?: string): Promise<void> {
+    const expected = change ?? this.options.modeId;
+    const sessionId = this.sessionId;
+    const option = this.modeOption(this.configOptions);
+    const hint = this.options.permissionHint ?? 'Check the ACP adapter and its advertised permission modes.';
+    if (!expected || !sessionId || (!option && !advertised?.availableModes.some(m => m.id === expected)))
+      throw Error(`ACP permission mode '${expected}' unavailable. ${hint}`);
+
+    const abort = new AbortController();
+    const request = { cancellationSignal: abort.signal };
+    let conflict = false;
+    const event = new Promise<string>(resolve => {
+      this.modeListener = value => {
+        if (value !== expected) conflict = true;
+        resolve(value);
+      };
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(Error('timeout'));
+        abort.abort();
+      }, change ? Math.min(this.options.permissionTimeoutMs ?? Infinity, SETTING_TIMEOUT_MS)
+        : this.options.permissionTimeoutMs ?? 20_000);
+    });
+    const set = async () => {
+      if (!option) {
+        await this.connection.agent.request(acp.methods.agent.session.setMode,
+          { sessionId, modeId: expected }, request);
+        if (!change && advertised?.currentModeId === expected) return expected;
+        return event;
+      }
+      const result = await this.connection.agent.request(acp.methods.agent.session.setConfigOption,
+        { sessionId, configId: option.id, value: expected }, request) as {configOptions: acp.SessionConfigOption[]};
+      const readback = this.modeOption(result.configOptions ?? []);
+      if (readback?.id !== option.id || typeof readback.currentValue !== 'string') return;
+      // An independent mode event can supersede an in-flight reply.
+      if (!conflict && this.sessionId === sessionId && !this.closing && !abort.signal.aborted)
+        this.captureRuntimeMetadata(result.configOptions);
+      return readback.currentValue;
+    };
+    let actual: string | undefined;
+    try {
+      actual = await Promise.race([set(), deadline, this.terminated]);
+    } catch (error) {
+      if (change) {
+        if (!abort.signal.aborted && typeof (error as {code?:unknown})?.code === 'number') throw error;
+        if (!conflict) this.observedMode = undefined;
+      }
+      const why = error instanceof Error && error.message === 'timeout' ? 'timed out' :
+        !this.isAlive() ? 'interrupted' : 'refused';
+      throw Error(`ACP permission mode '${expected}' ${why}. ${hint}`);
+    } finally {
+      clearTimeout(timer);
+      this.modeListener = undefined;
+    }
+    if (change && !actual && !conflict) this.observedMode = undefined;
+    if (this.closing || !this.isAlive() || sessionId !== this.sessionId || conflict || actual !== expected)
+      throw Error(`ACP permission mode '${expected}' not confirmed. ${hint}`);
+    this.observeMode(actual);
+    if (this.observedMode?.nativeMode !== expected)
+      throw Error('ACP permission mode is unknown');
+  }
+
   private captureRuntimeMetadata(
     options: acp.SessionConfigOption[] | null | undefined, modelId?: string,
   ): void {
+    this.configOptions=options??[];
+    const mode = this.modeOption(this.configOptions);
+    if (typeof mode?.currentValue === 'string') this.observeMode(mode.currentValue);
     this.runtimeModel = runtimeSelector(options, 'model');
     this.reasoningEffort = runtimeSelector(options, 'thought_level') ?? reasoningFromModelId(modelId);
   }
@@ -1597,7 +1881,7 @@ export class AcpSession implements AgentSession {
     try {
       attempt.report('recovery_started');
       attempt.recoveryStartedAt = Date.now();
-      const recoveryOrigin: PromptOrigin = origin?.kind === 'scheduled-loop'
+      const recoveryOrigin: PromptOrigin = origin?.kind === 'self-reminder'
         ? origin : { kind: 'stall-watchdog' };
       const recovery = this.observation.checkpoint(() => {
         this.admitToLedger(attempt.recoveryId, STALL_RECOVERY_PROMPT, 0, { origin: recoveryOrigin });
@@ -1622,7 +1906,8 @@ export class AcpSession implements AgentSession {
    */
   private async runSinglePrompt(
     text: string, turnId: string = randomUUID(), origin?: SubmitPromptOptions['origin'],
-    members: Array<Pick<PendingPrompt, 'promptId' | 'text' | 'origin'>> = [{ promptId: turnId, text, origin }],
+    members: Array<Pick<PendingPrompt, 'promptId' | 'text' | 'origin' | 'verifyInput' | 'audience'>> =
+      [{ promptId: turnId, text, origin, audience: audienceOf(origin) }],
   ): Promise<TurnResult> {
     let completionPayload: TurnCompletedPayload | undefined;
     const closeMembers = (payload: TurnCompletedPayload): void => {
@@ -1632,35 +1917,43 @@ export class AcpSession implements AgentSession {
       for (const member of members) this.conversation.appendSafe({
         kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
         acpSessionId: this.sessionId, promptId: member.promptId, turnId, payload,
+        ...feedReplyFields(member.origin),
       });
     };
+    // An already admitted queued turn can reach dispatch during a mode edit.
+    // Wait for its bounded readback before capturing the new turn's policy.
+    while (this.editingMode) await this.editingMode;
     // Not handed to the adapter and not closed: the members stay admitted, and
     // the next session generation dispatches them again.
     if (!this.sessionId || !this.isAlive())
       return turnResult(false, 'failed', this.lastError ?? 'ACP session is offline');
+    this.turnMode = this.observedMode;
     this.readiness = 'running';
     this.steeringEndUnobserved = false;
     this.managedTurnCount++;
     this.retryNativeTurnId = undefined;
     let settle!: () => void;
     const settled = new Promise<void>(resolve => { settle = resolve; });
-    this.activeTurn = { toolEvidence: new Map(), startedAt: Date.now(), toolIds: new Set(), lastProgressAt: 0, progressCount: 0, transportFailures: 0, boundaryUnknown: false, id: turnId, output: '', origin, settled, settle, promptIds: members.map(member => member.promptId), console: members.some(member => member.origin?.kind === 'owner-admin-console') };
+    this.activeTurn = { toolEvidence: new Map(), startedAt: Date.now(), toolIds: new Set(), lastProgressAt: 0, progressCount: 0, transportFailures: 0, boundaryUnknown: false, contextCommand: CONTEXT_COMMAND.test(text), audiences: members.flatMap(member => member.audience ?? []), id: turnId, output: '', origin, settled, settle, promptIds: TurnMessages.promptIds(members), console: members.some(member => member.origin?.kind === 'owner-admin-console') };
     this.observation.publish();
     this.events.emit('state', { turnId, status: 'running', origin });
-    members.forEach((member, index) => this.conversation.appendSafe({
-      kind: 'prompt.started', sessionGeneration: this.sessionGeneration,
-      acpSessionId: this.sessionId, promptId: member.promptId, turnId,
-      source: conversationSource(member.origin).source,
-      payload: members.length > 1 ? { batch: { turnId, index, size: members.length } } : {},
-    }));
     try {
-      const response = await Promise.race([
-        this.connection.agent.request(acp.methods.agent.session.prompt, {
-          sessionId: this.sessionId,
-          prompt: batchContentBlocks(members),
-        }),
-        this.terminated,
-      ]);
+      // A dispatch without durable starts can be mistaken for an unstarted
+      // queue after a crash. Persist every member before touching the adapter.
+      for (const member of members) member.verifyInput?.();
+      members.forEach((member, index) => this.conversation.append({
+        kind: 'prompt.started', sessionGeneration: this.sessionGeneration,
+        acpSessionId: this.sessionId, promptId: member.promptId, turnId,
+        source: conversationSource(member.origin).source,
+        payload: members.length > 1 ? { batch: { turnId, index, size: members.length } } : {},
+      }));
+      this.options.evidence?.beforePrompt(this.sessionId);
+      const answered = this.connection.agent.request(acp.methods.agent.session.prompt, {
+        sessionId: this.sessionId,
+        prompt: batchContentBlocks(members),
+      });
+      this.human.poke();
+      const response = await Promise.race([answered, this.terminated]);
       this.readiness = 'idle';
       const cancellationSource = this.activeTurn?.id === turnId
         ? this.activeTurn.cancellationSource : undefined;
@@ -1685,12 +1978,12 @@ export class AcpSession implements AgentSession {
       const detail = escalated
         ? this.lastError ?? ACP_CANCEL_DEADLINE_EXCEEDED
         : (error as Error)?.message ?? String(error);
-      this.lastError = origin?.kind === 'scheduled-loop' ? 'scheduled-loop turn failed' : detail;
+      this.lastError = origin?.kind === 'self-reminder' ? 'scheduled-loop turn failed' : detail;
       this.readiness = this.isAlive() ? 'idle' : 'failed';
       this.events.emit('error', {
         turnId, origin: this.activeTurn?.cancellationSource === 'stall-watchdog'
           ? { kind: 'stall-watchdog' } : origin,
-        text: origin?.kind === 'scheduled-loop' ? 'scheduled-loop turn failed' : this.lastError,
+        text: origin?.kind === 'self-reminder' ? 'scheduled-loop turn failed' : this.lastError,
       });
       if (this.isAlive()) this.events.emit('state', { status: 'idle' });
       completionPayload = { outcome: 'failed', stopReason: this.lastError };
@@ -1703,24 +1996,31 @@ export class AcpSession implements AgentSession {
       // boundary: whatever a steering call started before it is over too. This
       // is the release path that does not depend on the silence timer.
       this.releaseSteeringOccupancy('turn boundary');
+      const ended = this.activeTurn?.id === turnId ? this.activeTurn : undefined;
       if (this.activeTurn?.id === turnId) {
         this.activeTurn.settle();
         if (this.cancelEscalation) clearTimeout(this.cancelEscalation);
         this.cancelEscalation = undefined;
         this.activeTurn = undefined;
       }
-      if (completionPayload) closeMembers(completionPayload);
+      if (completionPayload) {
+        closeMembers(completionPayload);
+        this.ownerSteers.complete(turnId, completionPayload);
+        if (ended) this.human.finish(ended, completionPayload);
+      }
       this.observation.publish();
     }
   }
 
   private async steerPrompt(text: string): Promise<TurnResult> {
+    if (this.activeTurn) TurnMessages.invalidateChannel(this.activeTurn.promptIds);
     this.steeringWasUsed = true;
     if (this.activeTurn) this.activeTurn.fileDeliveryRevoked = true;
     if (!this.sessionId || !this.isAlive())
       return turnResult(false, 'failed', this.lastError ?? 'ACP session is offline');
     this.steeringRequests++;
     try {
+      this.options.evidence?.beforePrompt(this.sessionId);
       const response = await Promise.race([
         this.connection.agent.request<SteeringResponse, {
           sessionId: string;
@@ -1747,6 +2047,61 @@ export class AcpSession implements AgentSession {
     } finally { this.steeringRequests--; }
   }
 
+  private joinableTurn() {
+    const turn = this.activeTurn;
+    return turn && this.steeringSupported && !turn.contextCommand && !this.closing && !this.cancelRecoveryReason
+      && this.sessionId && this.isAlive() ? turn : undefined;
+  }
+
+  private humanDelivery(): HumanDelivery<NonNullable<AcpSession['activeTurn']>> {
+    const session = this;
+    return new HumanDelivery({
+      pending: this.pendingPrompts, sharedTurns: this.sharedTurns,
+      get store() { return session.conversation; },
+      ids: () => ({ sessionGeneration: this.sessionGeneration, acpSessionId: this.sessionId }),
+      turnId: turn => turn.id,
+      joinable: () => this.joinableTurn(),
+      // Before its first update the adapter may not have opened the turn yet.
+      atBoundary: turn => turn.progressCount > 0
+        && (this.options.steeringKeepsTool === true || this.activeToolCalls.size === 0),
+      get boundaryTimeoutMs() { return session.options.afterToolBoundaryTimeoutMs ?? AFTER_TOOL_BOUNDARY_TIMEOUT_MS; },
+      join: (_turn, members) => this.joinTurn(members),
+      changed: () => this.observation.publish(),
+      log: line => this.options.log(`[${this.options.name}] ${line}`),
+    });
+  }
+
+  /**
+   * Hand people's messages to the running turn with their typed provenance.
+   * `promptRequired` keeps an idle race from starting a turn Fleet cannot see end.
+   */
+  private async joinTurn(members: PendingPrompt[]): Promise<JoinOutcome> {
+    // Throws before anything is sent, so the message is certainly not in the turn.
+    try { this.options.evidence?.beforePrompt(this.sessionId!); }
+    catch (error) { return { state: 'refused', reason: (error as Error)?.message ?? String(error) }; }
+    this.steeringWasUsed = true;
+    this.steeringRequests++;
+    try {
+      const { outcome } = await Promise.race([
+        this.connection.agent.request<{ outcome: SteeringResponse['outcome'] | 'promptRequired' }, unknown>(
+          '_session/steering', {
+            sessionId: this.sessionId, prompt: batchContentBlocks(members),
+            _meta: { steering: { idleBehavior: 'promptRequired' } },
+          }),
+        this.terminated,
+      ]);
+      if (outcome === 'injected') return { state: 'joined' };
+      if (outcome === 'startedNewTurn') {
+        this.holdSteeringOccupancy();
+        return { state: 'uncertain', reason: outcome };
+      }
+      return { state: 'refused', reason: outcome };
+    } catch (error) {
+      return { state: error instanceof acp.RequestError ? 'refused' : 'uncertain',
+        reason: (error as Error)?.message ?? String(error) };
+    } finally { this.steeringRequests--; }
+  }
+
   private requestPermission(params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
     const toolCallId = params.toolCall.toolCallId;
     const permissionId = randomUUID();
@@ -1760,11 +2115,10 @@ export class AcpSession implements AgentSession {
     // session last (D6): no expiry and no automatic decision.
     const presented: PermissionRequestedPayload = {
       toolCallId: scheduledTurn(this.activeTurn) ? 'scheduled-loop-tool' : toolCallId,
-      title: scheduledTurn(this.activeTurn)
-        ? 'Scheduled-loop permission requested' : params.toolCall.title ?? 'Permission requested',
+      title: params.toolCall.title ?? 'Permission requested',
       options: params.options.map(option => ({
         optionId: option.optionId,
-        name: scheduledTurn(this.activeTurn) ? option.kind : option.name,
+        name: option.name,
         kind: option.kind,
       })),
     };
@@ -1864,7 +2218,7 @@ export class AcpSession implements AgentSession {
       ].includes(kind)) active.boundaryUnknown = true;
       if (meaningful) {
         active.lastProgressAt = Date.now();
-        active.progressCount++;
+        if (active.progressCount++ === 0) this.human.signal();
         active.transportFailures = 0;
         const attempt = this.stallAttempt;
         if (attempt?.recoveryId === active.id && !attempt.resumed) {
@@ -1873,11 +2227,13 @@ export class AcpSession implements AgentSession {
         }
       }
     }
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     const messagePhase = update.sessionUpdate === 'agent_message_chunk'
       ? this.codexMessagePhase(update) : undefined;
     // Install live capability state before the durable append can synchronously
     // notify a subscriber that reenters observation at the new ledger barrier.
+    if (update.sessionUpdate === 'current_mode_update')
+      this.observeMode(update.currentModeId);
     if (update.sessionUpdate === 'config_option_update')
       this.captureRuntimeMetadata(update.configOptions);
     if (update.sessionUpdate === 'available_commands_update')
@@ -1891,9 +2247,26 @@ export class AcpSession implements AgentSession {
     switch (update.sessionUpdate) {
       case 'agent_message_chunk': {
         const phase = messagePhase;
-        if (this.activeTurn && update.content.type === 'text'
-            && phase !== 'commentary' && phase !== 'ambiguous')
-          this.activeTurn.output += update.content.text;
+        const turn = this.activeTurn;
+        if (turn && phase !== 'commentary') {
+          // ACP can send an unlabelled preamble followed by a single framed
+          // startup message. Never join separate messages into an envelope.
+          if (update.content.type === 'text' && phase !== 'ambiguous') recordJoinedOutput(turn, update.content.text);
+          if (turn.origin?.kind === 'startup' && !answersJoinedMessage(turn)) {
+            const id = typeof update.messageId === 'string' && update.messageId || undefined;
+            if (phase === 'ambiguous' || update.content.type !== 'text' ||
+                (turn.startupMessageId !== undefined && turn.startupMessageId !== id)) {
+              turn.startupMessageId = null;
+              turn.output = '';
+            } else if (id && turn.startupMessageId === undefined) {
+              turn.startupMessageId = id;
+              turn.output = '';
+            }
+          }
+          // The startup envelope is what the agent wrote before a person's message joined.
+          if (!(turn.origin?.kind === 'startup' && answersJoinedMessage(turn)) && turn.startupMessageId !== null && update.content.type === 'text' && phase !== 'ambiguous')
+            turn.output += update.content.text;
+        }
         this.events.emit('agent_text', {
           turnId: this.activeTurn?.id,
           origin: this.activeTurn?.origin,
@@ -1967,9 +2340,10 @@ export class AcpSession implements AgentSession {
   private recordConversationUpdate(update: acp.SessionUpdate, scheduled: boolean): void {
     const normalized = normalizeSessionUpdate(update,
       scheduled ? {
+        privateCalls: this.privateCalls,
         redactText: SCHEDULED_LOOP_REDACTION,
         redactToolCallId: 'scheduled-loop-tool',
-      } : {});
+      } : { privateCalls: this.privateCalls });
     if (normalized.kind === 'capabilities.updated' && 'commands' in normalized.payload)
       this.presentedCommands = normalized.payload.commands ?? [];
     this.conversation.appendSafe({
@@ -1980,6 +2354,7 @@ export class AcpSession implements AgentSession {
       ...(normalized.messageId ? { messageId: normalized.messageId } : {}),
       ...(normalized.toolCallId ? { toolCallId: normalized.toolCallId } : {}),
       source: this.replaying ? 'agent_replay' : 'agent',
+      ...outputFeedFields(this.replaying ? undefined : this.activeTurn),
       payload: normalized.payload,
       ...(normalized.adapterMeta ? { adapterMeta: normalized.adapterMeta } : {}),
     });
@@ -2035,6 +2410,16 @@ export class AcpSession implements AgentSession {
     return this.observation.observe(listener);
   }
 
+  personalLedger(){return this.conversation.personalLedger()}
+  personalProgress(key:string){return this.conversation.personalProgress(key)}
+  private readonly messages = new TurnMessages(() => this.events.emit('message_activity'));
+  observeMessages(turn: readonly string[], source: MessageSource) {
+    if (turn === this.activeTurn?.promptIds && this.isAlive()) this.messages.accept(turn,source);
+  }
+  personalPromptIds(){return this.activeTurn?.promptIds??[]}
+  appResultChannel() {
+    return this.isAlive() ? this.messages.appResultChannel(this.activeTurn) : undefined;
+  }
   private captureObservation(): Omit<ConversationObservationState, 'stateRevision'> {
     const snapshot = this.snapshot();
     return {
@@ -2050,6 +2435,7 @@ export class AcpSession implements AgentSession {
       runtimeModel: snapshot.runtimeModel,
       reasoningEffort: snapshot.reasoningEffort,
       permissionMode: snapshot.permissionMode,
+      currentAccess:currentPermission(snapshot),
     };
   }
 

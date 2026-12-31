@@ -1,3 +1,5 @@
+import { agentId } from './fixtures/agent-id.mjs';
+import { bindAssistantSession } from '../src/assistant-chat/session-binding.js';
 import { fleetHostBackend } from '../src/supervisor/fleet.js';
 import { preparePermanentAssignment } from '../src/agent-ours/service.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -125,14 +127,15 @@ describe('applyRole', () => {
     expect(existsSync(join(d1, 'ROUTINES.md'))).toBe(false);   // absence is meaningful
   });
 
-  it('fresh clears resume markers', () => {
+  it('fresh records a single replacement request and keeps prior IDs pending confirmation', () => {
     writeCfg({ A: { harness: 'fake' } });
     const role = loadConfig().roles[0];
     const d1 = applyRole(role);
     writeFileSync(join(d1, '.booted'), '');
     applyRole(role, { fresh: true });
     expect(existsSync(join(d1, '.booted'))).toBe(false);
-    expect(existsSync(join(d1, '.session-id'))).toBe(false);
+    expect(existsSync(join(d1, '.session-id'))).toBe(true);
+    expect(existsSync(join(d1, '.fresh-request.json'))).toBe(true);
   });
 
   it('embeds briefing_file content', () => {
@@ -171,11 +174,120 @@ describe('applyRole', () => {
 });
 
 describe('up / down / restart', () => {
+  it.each(['OURS_FLEET_PROXY_STATE_DIR', 'OURS_FLEET_PROXY_CALLER'])(
+    'blocks SDK launches from %s before starting the batch', async marker => {
+      writeCfg({ A: { harness: 'fake', identity: 'Original', session: 'acp' } });
+      const requested = loadConfig();
+      const sdk = await import('../src/index.js');
+      const { backend, calls } = fakeBackend();
+      const { d } = deps(backend);
+      const batch = vi.spyOn(sdk.RoleCommandService.prototype, 'executeBatch').mockResolvedValue([]);
+      vi.stubEnv(marker, 'managed');
+      try {
+        await expect(sdk.up(requested, [], d)).rejects.toThrow(/authenticated Fleet mission tools/);
+        for (const mode of ['keep', 'fresh'] as const)
+          await expect(sdk.restartRoles(requested, ['A'], d, mode)).rejects.toThrow(/authenticated Fleet mission tools/);
+        expect(batch).not.toHaveBeenCalled();
+        expect(calls).toEqual([]);
+      } finally {
+        batch.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it.each(['default','separate'])('uses the SDK batch with the %s manifest and preserves install outcomes', async mode => {
+    const path = mode === 'default' ? undefined : join(dir, 'separate.yaml');
+    writeV2Fixture(path ?? join(dir, 'fleet.yaml'), {
+      roles: { A: { harness: 'fake', identity: 'Original', session: 'acp' } },
+      watchdogs: { w: { coordinator: 'A' } },
+    });
+    const requested = loadConfig(path);
+    const sdk = await import('../src/index.js');
+    const { backend } = fakeBackend();
+    const watchdog = fakeWatchdogService();
+    const { d, logs } = deps(backend, watchdog.svc);
+    let running = false, generation = 0;
+    const history: string[] = [];
+    const detail = vi.spyOn(sdk.FleetQueryService.prototype, 'detail').mockImplementation(async () => ({
+      status: { observedAt: 'test', overall: running ? 'ready' : 'offline',
+        supervisor: { liveness: running ? 'running' : 'stopped' },
+        session: running ? { backend: 'acp', runningHarness: 'fake', sessionId: 'original',
+          readiness: 'idle', reachability: 'online', evidence: 'authoritative', generation: String(generation) }
+          : { reachability: 'offline' } },
+    } as never));
+    backend.install = async id => {
+      history.push('install');
+      running = true;
+      generation++;
+      writeFileSync(join(agentDir(id), '.acp-session-id'), 'original');
+      bindAssistantSession(agentDir(id), requested.roles[0], 'ready');
+      return { created: true, detail: 'created on test host' };
+    };
+    backend.restart = async () => { history.push('restart'); generation++; };
+    backend.stop = async () => { history.push('stop'); running = false; };
+    try {
+      expect(await sdk.up(requested, ['A'], d)).toEqual([
+        { role: 'A', created: true, detail: 'created on test host' },
+      ]);
+      expect(await sdk.up(requested, ['A'], d)).toMatchObject([{ role: 'A', created: false }]);
+      await sdk.restartRoles(requested, ['A'], d, 'keep');
+      await sdk.down(requested, ['A'], d);
+      expect(history).toEqual(['install', 'restart', 'stop']);
+      expect(readFileSync(join(agentDir('A'), '.config-path'), 'utf8').trim()).toBe(path ?? '');
+      expect(watchdog.calls).toContain('install:' + d.binPath + ':' + (path ?? ''));
+      expect(logs.filter(line => /^A (start|restart_resume|stop) \S+ succeeded$/.test(line))).toHaveLength(4);
+      expect(readFileSync(join(agentDir('A'), '.acp-session-id'), 'utf8')).toBe('original');
+    } finally { detail.mockRestore(); }
+  }, 12000);
+
+  it.each(['start', 'restart_fresh', 'restart_resume'] as const)(
+    'refuses a revoked %s before the assignment can publish a restart or installation', async action => {
+      writeCfg({ A: {
+        harness: 'fake', session: 'acp', identity: 'RoleIdentity',
+        owner_channel: { identity: 'RoleOwner', owners: [agentId('owner') + '@' + 'a'.repeat(64)] },
+      } });
+      const { calls, backend } = fakeBackend();
+      const { d } = deps(backend);
+      let allowed = true;
+      const exists = vi.fn(async () => { allowed = false; return true; });
+      d.identityProvisioner = { exists };
+      const { RoleCommandService } = await import('../src/application/role-command-service.js');
+      const commands = new RoleCommandService({
+        repository: { get: async () => ({ id: 'A', lifetime: 'permanent' }) } as never,
+        status: async () => ({ overall: 'offline', supervisor: { liveness: 'stopped' } } as never),
+        ops: d, restartTimeoutMs: 40, restartPollMs: 5,
+      });
+      const [result] = await commands.executeBatch({
+        roleIds: ['A'], action, guard: () => { if (!allowed) throw Error('revoked'); },
+      });
+      expect(exists).toHaveBeenCalledOnce();
+      expect(calls.filter(([op]) => ['install','start','restart'].includes(op))).toEqual([]);
+      expect(result.state).toBe('failed');
+      expect(existsSync(join(agentDir('A'), '.session-id'))).toBe(false);
+    },
+  );
+
+  it('refuses stale public SDK selections before operating on a different effective role', async () => {
+    writeCfg({ A: { harness: 'fake', identity: 'Before' } });
+    const requested = loadConfig();
+    writeCfg({ A: { harness: 'fake', identity: 'After' } });
+    const { calls, backend } = fakeBackend();
+    const { d } = deps(backend);
+    const sdk = await import('../src/index.js');
+    await expect(sdk.up(requested, ['Unknown'], d)).rejects.toThrow("no such role");
+    await expect(sdk.rmRole(requested, 'A', d)).rejects.toMatchObject({code: 'stale_state'});
+    await expect(sdk.up(requested, ['A'], d)).rejects.toMatchObject({code: 'stale_state'});
+    await expect(sdk.down(requested, ['A'], d)).rejects.toMatchObject({code: 'stale_state'});
+    await expect(sdk.restartRoles(requested, ['A'], d, 'keep')).rejects.toMatchObject({code: 'stale_state'});
+    expect(calls).toEqual([]);
+  });
+
   it('creates permanent role and owner-channel identities before service installation', async () => {
     writeCfg({ A: {
       harness: 'fake', session: 'acp', identity: 'RoleIdentity', bio: 'Role bio',
       persona: 'Role persona',
-      owner_channel: { identity: 'RoleOwner', owners: ['owner-cid'] },
+      owner_channel: { identity: 'RoleOwner', owners: [agentId('owner') + '@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'] },
     } });
     const present = new Set<string>();
     const created: Array<{ name: string; profile: Record<string, unknown> }> = [];
@@ -202,7 +314,6 @@ describe('up / down / restart', () => {
     expect(created).toEqual([
       { name: 'RoleOwner', profile: {
         bio: 'Authenticated owner channel for the ours-fleet A role.',
-        exposeLocal: false, localAutoAccept: false,
       } },
     ]);
     const briefing = readFileSync(join(agentDir('A'), 'briefing.md'), 'utf8');
@@ -284,13 +395,13 @@ describe('up / down / restart', () => {
     expect(calls).toContainEqual(['restart', 'A']);
   });
 
-  it('fresh defaults force-restart only FleetCoordinator and keep templates inert', async () => {
+  it('fresh defaults force-restart only Assistant and keep templates inert', async () => {
     const configPath = join(dir, 'fleet.yaml'); bootstrapPresets(configPath);
     const config = loadConfig(configPath);
-    expect(config.roles.map(role => role.name)).toEqual(['FleetCoordinator']);
+    expect(config.roles.map(role => role.name)).toEqual(['Assistant']);
     const { calls, backend } = fakeBackend(); const { d } = deps(backend);
     await restartRoles(config, [], d, 'fresh', configPath);
-    expect(calls.filter(call => call[0] === 'restart')).toEqual([['restart', 'FleetCoordinator']]);
+    expect(calls.filter(call => call[0] === 'restart')).toEqual([['restart', 'Assistant']]);
     const before = [...calls];
     await expect(up(config, ['Developer'], d, configPath)).rejects.toThrow(/inert Agent Template/);
     await expect(down(config, ['Developer'], d)).rejects.toThrow(/inert Agent Template/);
@@ -485,30 +596,32 @@ describe('up/down reconcile the supervised watchdog scheduler', () => {
   });
 });
 
-describe('up liveness — only a definite stop discards session context', () => {
-  /** label, systemd ActiveState, SubState, does `up` boot it fresh? */
-  const SHAPES: Array<[string, string, string, boolean]> = [
-    ['running', 'active', 'running', false],
-    ['active (exited)', 'active', 'exited', false],
-    ['inactive (dead)', 'inactive', 'dead', true],
-    ['activating (auto-restart)', 'activating', 'auto-restart', false],
-    ['failed (error)', 'failed', 'failed', true],
+describe('up liveness — a stop preserves session context', () => {
+  /** label, systemd ActiveState, SubState, all states preserve the previous conversation. */
+  const SHAPES: Array<[string, string, string]> = [
+    ['running', 'active', 'running'],
+    ['active (exited)', 'active', 'exited'],
+    ['inactive (dead)', 'inactive', 'dead'],
+    ['activating (auto-restart)', 'activating', 'auto-restart'],
+    ['failed (error)', 'failed', 'failed'],
   ];
 
   const bootedRole = () => {
     writeCfg({ A: { harness: 'fake' } });
     const stateDir = agentDir('A');
     mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, '.acp-session-id'), 'same-conversation');
+    bindAssistantSession(stateDir,loadConfig().roles[0],'ready');
     writeFileSync(join(stateDir, '.booted'), '');
     return stateDir;
   };
 
-  for (const [label, activeState, subState, bootsFresh] of SHAPES) {
-    it(`systemd '${label}' ${bootsFresh ? 'clears' : 'preserves'} .booted`, async () => {
+  for (const [label, activeState, subState] of SHAPES) {
+    it(`systemd '${label}' preserves .booted`, async () => {
       const stateDir = bootedRole();
       const { d, logs } = deps(systemdSaying(activeState, subState));
       await up(loadConfig(), [], d);
-      expect(existsSync(join(stateDir, '.booted'))).toBe(!bootsFresh);
+      expect(existsSync(join(stateDir, '.booted'))).toBe(true);
       expect(logs.join('\n')).not.toContain('liveness unknown');
     });
   }
@@ -543,7 +656,7 @@ describe('up liveness — only a definite stop discards session context', () => 
     expect(logs.join('\n')).toContain('probe exploded');
   });
 
-  it('a stopped role boots fresh and reads the briefing `up` just rewrote', async () => {
+  it('a changed briefing requires explicit fresh consent before replacing the instructions', async () => {
     writeV2Fixture(join(dir, 'fleet.yaml'), { roles: { A: { harness: 'fake', briefing_file: 'brief-1.md' } } });
     const first = join(dir, 'fleet', 'agents', 'brief-1.md');
     writeFileSync(first, 'FIRST BRIEFING BODY');
@@ -551,6 +664,8 @@ describe('up liveness — only a definite stop discards session context', () => 
     const { d: d1 } = deps(systemdSaying('active', 'running'));
     await up(loadConfig(), [], d1);
     const stateDir = agentDir('A');
+    writeFileSync(join(stateDir, '.acp-session-id'), 'same-conversation');
+    bindAssistantSession(stateDir,loadConfig().roles[0],'ready');
     writeFileSync(join(stateDir, '.booted'), '');           // role has since booted
     expect(readFileSync(join(stateDir, 'briefing.md'), 'utf8')).toContain('FIRST BRIEFING BODY');
 
@@ -560,6 +675,11 @@ describe('up liveness — only a definite stop discards session context', () => 
     chmodSync(second, 0o600);
     const { d: d2 } = deps(systemdSaying('inactive', 'dead'));
     await up(loadConfig(), [], d2);
+    await restartRoles(loadConfig(),['A'],d2,'keep');
+    expect(existsSync(join(stateDir, '.booted'))).toBe(true);
+    expect(readFileSync(join(stateDir,'briefing.md'),'utf8')).toContain('FIRST BRIEFING BODY');
+    const {d}=deps(fakeBackend().backend);
+    await restartRoles(loadConfig(),['A'],d,'fresh');
 
     expect(readFileSync(join(stateDir, 'briefing.md'), 'utf8')).toContain('SECOND BRIEFING BODY');
     expect(existsSync(join(stateDir, '.booted'))).toBe(false);   // will re-read it on next start

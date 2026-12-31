@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { gatewayFixture } from './gateway-fixture.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,7 +19,7 @@ function fakeSdkClient(overrides: Partial<Record<string, unknown>> = {}) {
   };
   const client = {
     calls,
-    chooseIdentity: record('chooseIdentity', { name: 'Role-owner', cid: 'x', switchedFrom: null }),
+    chooseIdentity: record('chooseIdentity', { id: agentId('Role-owner'), name: 'Role-owner', address: agentId('Role-owner') + '@' + 'a'.repeat(64), switchedFrom: null }),
     registerCommands: record('registerCommands', undefined),
     listIncomingMessages: record('listIncomingMessages', []),
     getMessages: record('getMessages', { count: 0, messages: [], remaining: 0 }),
@@ -52,11 +53,11 @@ describe('OursSdkClient send verdicts', () => {
     let fail = false;
     const sdk = await started(fakeSdkClient({ chooseIdentity: async () => {
       if (fail) throw new Error('bind unavailable');
-      return { name: 'Role-owner', cid: 'A'.repeat(64), switchedFrom: null };
+      return { id: agentId('Role-owner'), name: 'Role-owner', address: agentId('Role-owner') + '@' + 'A'.repeat(64), switchedFrom: null };
     } }));
     expect(sdk.boundIdentityCid?.()).toBeUndefined();
     await sdk.bindIdentity('Role-owner');
-    expect(sdk.boundIdentityCid?.()).toBe('a'.repeat(64));
+    expect(sdk.boundIdentityCid?.()).toBe(agentId('Role-owner') + '@' + 'a'.repeat(64));
     fail = true;
     await expect(sdk.bindIdentity('Other-owner')).rejects.toThrow('bind unavailable');
     expect(sdk.boundIdentityCid?.()).toBeUndefined();
@@ -89,43 +90,34 @@ describe('OursSdkClient send verdicts', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  // The legacy connector turned exactly one message verdict into a tool error. The
-  // SDK returns every verdict instead, so an adapter that forgot to re-raise
-  // would book a refusal as a delivered owner message.
-  it('raises a refused message verdict and accepts every queued one', async () => {
-    for (const kind of ['migrating', 'e2e', 'deferred', 'sent', 'introduced']) {
+  it('raises a refused message verdict and accepts local and encrypted delivery', async () => {
+    for (const kind of ['e2e', 'sent']) {
       const client = fakeSdkClient({
         sendMessage: async () => ({ kind, wireId: 'w', cid: 'c', queued: 1, text: 'ok' }),
       });
       const sdk = await started(client);
-      await expect(sdk.sendMessage({ contact: 'c', text: 'hi' })).resolves.toBeUndefined();
+      await expect(sdk.sendMessage({ address: 'c', text: 'hi' })).resolves.toBeUndefined();
     }
     const refusing = fakeSdkClient({
       sendMessage: async () => ({ kind: 'refused', wireId: 'w', cid: 'c' }),
     });
     const sdk = await started(refusing);
-    await expect(sdk.sendMessage({ contact: 'c', text: 'hi' }))
+    await expect(sdk.sendMessage({ address: 'c', text: 'hi' }))
       .rejects.toBeInstanceOf(OursSendRefusedError);
   });
 
-  // Files are NOT auto-queued behind an encryption migration, which is why the
-  // MCP surface reported `migrating` as an error for files and as success for
-  // messages. Reporting it as sent would be a false delivery claim.
-  it('raises refused and migrating file verdicts only', async () => {
-    for (const kind of ['refused', 'migrating']) {
-      const client = fakeSdkClient({
-        sendFile: async () => ({ kind, wireId: 'w', cid: 'c', queued: 1 }),
-      });
-      const sdk = await started(client);
-      await expect(sdk.sendFile({ contact: 'c', path: '/tmp/f', filename: 'f' }))
-        .rejects.toBeInstanceOf(OursSendRefusedError);
-    }
-    for (const kind of ['e2e', 'deferred', 'sent', 'introduced']) {
+  it('raises a refused file verdict and accepts local and encrypted delivery', async () => {
+    const refusing = await started(fakeSdkClient({
+      sendFile: async () => ({ kind: 'refused', wireId: 'w', cid: 'c' }),
+    }));
+    await expect(refusing.sendFile({ address: 'c', path: '/tmp/f', filename: 'f' }))
+      .rejects.toBeInstanceOf(OursSendRefusedError);
+    for (const kind of ['e2e', 'sent']) {
       const client = fakeSdkClient({
         sendFile: async () => ({ kind, wireId: 'w', cid: 'c', queued: 1, text: 'ok' }),
       });
       const sdk = await started(client);
-      await expect(sdk.sendFile({ contact: 'c', path: '/tmp/f', filename: 'f' }))
+      await expect(sdk.sendFile({ address: 'c', path: '/tmp/f', filename: 'f' }))
         .resolves.toBeUndefined();
     }
   });
@@ -134,16 +126,27 @@ describe('OursSdkClient send verdicts', () => {
     const client = fakeSdkClient();
     const sdk = await started(client);
     await sdk.sendFile({
-      contact: 'owner', path: '/fleet/private/outbox/report.txt', filename: 'report.txt',
+      address: 'owner', path: '/fleet/private/outbox/report.txt', filename: 'report.txt',
       replyToWireId: 'request-wire',
     });
     expect(client.calls.find(call => call.name === 'uploadFile')?.args)
       .toEqual([expect.any(Uint8Array), { filename: 'report.txt', mime: 'text/plain' }]);
     expect(client.calls).toContainEqual({ name: 'sendFile', args: {
-      contact: 'owner', upload_id: 'upload-1', filename: 'report.txt',
+      address: 'owner', upload_id: 'upload-1', filename: 'report.txt',
       reply_to_wire_id: 'request-wire',
     } });
     expect(JSON.stringify(client.calls)).not.toContain('/fleet/private/outbox');
+  });
+
+  it('binds the saved address after a rename, and the configured name when that agent is gone', async () => {
+    const saved = agentId('Role-owner') + '@' + 'a'.repeat(64);
+    const client = fakeSdkClient({ listIdentities: async () => [{ id: agentId('Role-owner'), name: 'Renamed', address: saved.toUpperCase().replace(/^[^@]+/, id => id.toLowerCase()) }] });
+    const sdk = await started(client);
+    await sdk.bindIdentity('Role-owner', saved);
+    await sdk.bindIdentity('Role-owner', agentId('gone') + '@' + 'a'.repeat(64));
+    expect(client.calls.filter(call => call.name === 'chooseIdentity').map(call => call.args)).toEqual([
+      { id: agentId('Role-owner'), force: false }, { name: 'Role-owner', force: false },
+    ]);
   });
 
   it('never asks the daemon to force a binding, and hands the lease back on close', async () => {
@@ -195,18 +198,18 @@ describe('OursSdkClient send verdicts', () => {
   // its text leaves the host. It must describe the verdict and nothing else.
   it('keeps the contact CID, the body and the filename out of a refusal', async () => {
     const secret = 'OWNER_BODY_MUST_NOT_LEAK';
-    const cid = 'A'.repeat(64);
+    const cid = agentId('Owner') + '@' + 'a'.repeat(64);
     const message = await started(fakeSdkClient({
       sendMessage: async () => ({ kind: 'refused', wireId: 'w', cid }),
-    })).then(sdk => sdk.sendMessage({ contact: cid, text: secret }).catch(error => error as Error));
+    })).then(sdk => sdk.sendMessage({ address: cid, text: secret }).catch(error => error as Error));
     const file = await started(fakeSdkClient({
       sendFile: async () => ({ kind: 'refused', wireId: 'w', cid }),
-    })).then(sdk => sdk.sendFile({ contact: cid, path: `/tmp/${secret}`, filename: secret })
+    })).then(sdk => sdk.sendFile({ address: cid, path: `/tmp/${secret}`, filename: secret })
       .catch(error => error as Error));
     for (const error of [message, file]) {
       expect(error.message).not.toContain(secret);
       expect(error.message).not.toContain(cid);
-      expect(error.message).toMatch(/end-to-end session must be re-established/);
+      expect(error.message).toMatch(/peer encryption bundle is unavailable/);
     }
   });
 

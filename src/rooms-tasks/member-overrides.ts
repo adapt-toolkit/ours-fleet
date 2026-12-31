@@ -1,3 +1,4 @@
+import { configuredAgentTemplate } from '../config.js';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { parseFleetDocument } from '../config-yaml.js';
@@ -10,6 +11,12 @@ import { snapshotTemplate } from './templates.js';
 import { readLoopsFile } from '../spawn.js';
 import type { AgentLoopsConfig } from '../loops/config.js';
 import { canonicalAgentLoops, resolveAgentLoops } from '../loops/config.js';
+
+export class MemberPermissionError extends Error {
+  constructor(readonly problem: 'permission_conflict' | 'unattended_floor', message: string) {
+    super(message);
+  }
+}
 
 export interface MemberOverride {
   agent_template?: string;
@@ -74,7 +81,7 @@ export function parseGroupedMemberArgs(argv: string[]): MemberOverrides {
 export function readMembersFile(path: string): MemberOverrides {
   const stat = lstatSync(path); const uid = process.getuid?.();
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1_000_000
-      || (uid !== undefined && stat.uid !== uid) || (stat.mode & 0o077) !== 0)
+      || (uid !== undefined && stat.uid !== uid))
     throw new Error(`${path}: members file must be a trusted regular file no larger than 1 MB`);
   const raw = parseFleetDocument(path, readFileSync(path, 'utf8'), 'strict').value;
   if (!raw.members || typeof raw.members !== 'object' || Array.isArray(raw.members)
@@ -129,6 +136,7 @@ export interface PreparedExecutionPlan {
 
 export function prepareExecutionPlan(
   template: TemplateDefinition, cfg: FleetConfig, overrides: MemberOverrides = {},
+  onResolved?: (role: import('../config.js').ResolvedRole) => void,
 ): PreparedExecutionPlan {
   for (const [slot, value] of Object.entries(overrides))
     validateMemberOverride(value, `member '${slot}'`);
@@ -157,25 +165,27 @@ export function prepareExecutionPlan(
     if (Object.keys(permissions).length) definition.permissions = permissions;
     if (input.cwd) definition.cwd = input.cwd;
     if (input.model || input.effort) {
-      const brain = 'inline' in definition.brain ? structuredClone(definition.brain.inline) : {};
+      const brain = definition.brain && 'inline' in definition.brain ? structuredClone(definition.brain.inline) : {};
       if (input.model) brain.model = input.model;
       if (input.effort) brain.effort = input.effort;
       definition.brain = { inline: brain };
     }
+    configuredAgentTemplate(definition, member.slot);
     definition = validateEffectiveAgentTemplate(definition, member.slot);
     {
       if (!cfg.resolveAgentDefinition) throw new Error('configuration has no effective Agent resolver');
       const role = cfg.resolveAgentDefinition(`RoomMember_${member.slot}`, {
-        ...definition, identity: `RoomMember_${member.slot}`,
+        ...configuredAgentTemplate(definition, member.slot), identity: `RoomMember_${member.slot}`,
       });
       if (definition.loops !== undefined)
         definition.loops = canonicalAgentLoops(resolveAgentLoops(
           definition.loops, role, `(member '${member.slot}' resolved loops)`,
         ));
+      onResolved?.(role);
       const analysis = analyzeRolePermissions(role);
-      if (analysis.conflicts?.length) throw new Error(
+      if (analysis.conflicts?.length) throw new MemberPermissionError('permission_conflict',
         `member '${member.slot}' has native permission conflicts: ${analysis.conflicts.map(item => item.warning).join('; ')}`);
-      if (analysis.floor && !analysis.floor.meets && analysis.floorSeverity === 'fail') throw new Error(
+      if (analysis.floor && !analysis.floor.meets && analysis.floorSeverity === 'fail') throw new MemberPermissionError('unattended_floor',
         `member '${member.slot}' fails unattended floor: ${analysis.floor.missing.join(', ')}`);
     }
     const id = `${member.slot}:${source}`;

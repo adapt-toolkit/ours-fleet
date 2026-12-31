@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,6 +7,9 @@ import { AgentOursRuntime } from '../src/agent-ours/runtime.js';
 import { RuntimeController } from '../src/agent-ours/controller.js';
 import { RuntimeJournal } from '../src/agent-ours/state.js';
 import type { OursClient } from '@ours.network/sdk/client';
+
+const principalCid = 'a'.repeat(64);
+const address = `${agentId('Agent')}@${principalCid}`;
 
 function fixture(options: { temporary?: boolean; releaseFails?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'fleet-runtime-test-'));
@@ -18,6 +22,7 @@ function fixture(options: { temporary?: boolean; releaseFails?: boolean } = {}) 
     generation: 1,
     daemon: 'daemon',
     name: 'Agent',
+    firstName: 'Agent',
     lifetime: options.temporary ? ('temporary' as const) : ('permanent' as const),
     action: 'action',
     allowCreate: true,
@@ -26,19 +31,18 @@ function fixture(options: { temporary?: boolean; releaseFails?: boolean } = {}) 
     listIdentities: async () => [],
     createIdentity: async () => {
       events.push('create');
-      cid = 'CID';
-      return { hierarchy: 'role', info: { cid } };
+      cid = address;
+      return { info: { address: cid, name: 'Agent', type: 'agent', principal: 'default', principalCid } };
     },
     createTemporaryIdentity: async () => {
       events.push('create-temp');
-      cid = 'CID';
-      return { hierarchy: 'role', info: { cid } };
+      cid = address;
+      return { info: { address: cid, name: 'Agent', type: 'agent', principal: 'default', principalCid } };
     },
     currentIdentity: async () => ({
       name: 'Agent',
-      cid,
+      address: cid, principal: 'default', principalCid, type: 'agent',
       temporary: !!options.temporary,
-      isRoot: false,
     }),
     releaseLease: async () => {
       events.push('release');
@@ -76,10 +80,34 @@ describe('supervisor identity runtime', () => {
   it('reads correspondence under the owning identity fence without consuming unread',async()=>{
     const f=fixture();let contacts=0,history=0,consume=0;
     Object.assign(f.deps.client,{listContacts:async()=>{contacts++;return {contacts:[{name:'Peer',container_id:'P'}]};},listHistory:async(q:unknown)=>{history++;return {items:[],next_cursor:null,query:q};},getMessages:async()=>{consume++;}});
-    try{await f.runtime.prepare();expect(await f.runtime.readContacts()).toMatchObject({identity:{name:'Agent',cid:'CID'},contacts:[{name:'Peer'}]});expect(await f.runtime.readHistory({peer_cid:'P'})).toMatchObject({items:[],query:{peer_cid:'P'}});expect([contacts,history,consume]).toEqual([1,1,0]);
-    Object.assign(f.deps.client,{currentIdentity:async()=>({name:'Wrong',cid:'WRONG',temporary:false})});
+    try{await f.runtime.prepare();expect(await f.runtime.readContacts()).toMatchObject({identity:{name:'Agent',address},contacts:[{name:'Peer'}]});expect(await f.runtime.readHistory({peer_cid:'P'})).toMatchObject({items:[],query:{peer_cid:'P'}});expect([contacts,history,consume]).toEqual([1,1,0]);
+    Object.assign(f.deps.client,{currentIdentity:async()=>({name:'Wrong',address:agentId('Wrong') + '@' + principalCid,temporary:false})});
     await expect(f.runtime.readContacts()).rejects.toThrow();expect(contacts).toBe(1);
     }finally{f.cleanup();}
+  });
+  it('keeps serving an agent that was renamed, and selects it by its saved address after a restart', async () => {
+    const f = fixture();
+    const renamed = { id: agentId('Agent'), name: 'Brian', address, type: 'agent', principal: 'default', principalCid, temporary: false };
+    const chosen: unknown[] = [];
+    try {
+      await f.runtime.prepare();
+      Object.assign(f.deps.client, {
+        currentIdentity: async () => renamed,
+        listContacts: async () => ({ contacts: [] }),
+        // Another agent now carries the old name; the saved address must win.
+        listIdentities: async () => [{ ...renamed, id: agentId('Other'), name: 'Agent', address: `${agentId('Other')}@${principalCid}` }, renamed],
+        chooseIdentity: async (args: unknown) => { chosen.push(args); },
+      });
+      expect(await f.runtime.readContacts()).toMatchObject({ identity: { name: 'Brian', address } });
+      f.events.length = 0;
+      // A permanent agent starts with a fresh journal; only the saved address is carried over.
+      const next = new AgentOursRuntime({ ...f.assignment, generation: 2, expectedCid: address, allowCreate: false },
+        { ...f.deps, journal: new RuntimeJournal(join(f.root, 'next')) });
+      await next.prepare();
+      expect(chosen).toEqual([{ id: agentId('Agent'), force: false }]);
+      expect(next.agentName).toBe('Brian');
+      expect(f.events).not.toContain('create');
+    } finally { f.cleanup(); }
   });
   it('does not start harness before room established; pending retries only observation', async () => {
     const f = fixture({ temporary: true });
@@ -248,14 +276,17 @@ it('malformed release response retains cleanup pending', async () => {
 it('later room admission preserves serving instance and does not rewrite startup room', async () => {
   const f = fixture({ temporary: true });
   try {
-    f.deps.client.addContact = async () => ({ cid: 'ROOM2' }) as any;
+    // The SDK writes the principal CID in upper case, the room record keeps it in lower case.
+    const room = (name: string, cid: string) => agentId(name) + '@' + cid;
+    f.deps.client.addContact = async () => ({ address: room('ROOM2', 'AB'.repeat(32)) }) as any;
     await f.runtime.prepare(); await f.runtime.startHarness(async () => {});
     const before = f.runtime.snapshot;
-    await f.runtime.joinAdditionalRoom('private-invite', 'ROOM2');
+    await f.runtime.joinAdditionalRoom('private-invite', room('ROOM2', 'ab'.repeat(32)));
     expect(f.runtime.snapshot).toEqual(before);
-    await expect(f.runtime.joinAdditionalRoom('private-invite', 'WRONG')).rejects.toThrow('CID_MISMATCH');
+    for (const wrong of [room('OTHER', 'ab'.repeat(32)), room('ROOM2', 'cd'.repeat(32))])
+      await expect(f.runtime.joinAdditionalRoom('private-invite', wrong)).rejects.toThrow('CID_MISMATCH');
     await f.runtime.terminal();
-    await expect(f.runtime.joinAdditionalRoom('private-invite', 'ROOM2')).rejects.toThrow('NOT_READY');
+    await expect(f.runtime.joinAdditionalRoom('private-invite', room('ROOM2', 'ab'.repeat(32)))).rejects.toThrow('NOT_READY');
   } finally { f.cleanup(); }
 });
 
@@ -264,7 +295,7 @@ it('identity mismatch fences profile writes before readiness or harness', async 
   try {
     const runtime = new AgentOursRuntime({ ...f.assignment, persona: 'contract', bio: 'bio' }, f.deps);
     Object.assign(f.deps.client, {
-      currentIdentity: async () => ({ name: 'Wrong', cid: 'OTHER', temporary: false, isRoot: false }),
+      currentIdentity: async () => ({ name: 'Wrong', cid: 'OTHER', temporary: false, type: 'agent' }),
       setBio: async () => { writes++; }, setPersona: async () => { writes++; },
     });
     await expect(runtime.prepare()).rejects.toThrow('IDENTITY_PROOF_MISMATCH');

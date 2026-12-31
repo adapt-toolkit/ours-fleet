@@ -1,12 +1,13 @@
-import { chmodSync, mkdirSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { replaceFileAtomically, withFileLock } from '../atomic-file.js';
-import { agentDir, stateRoot, watchdogsRoot } from '../paths.js';
+import { agentDir, resolveConfigPath, stateRoot, watchdogsRoot } from '../paths.js';
 import { realExec, type Exec } from '../exec.js';
 import type { TaskSupervisorOwner } from '../temp-lifecycle.js';
 import { assertSafeAncestors } from '../rooms-tasks/workspace.js';
 import type { Liveness } from './types.js';
+import { assertFleetAdmission } from '../external-worker-fence.js';
 
 export interface FleetMember {
   version: 1;
@@ -17,6 +18,11 @@ export interface FleetMember {
   desired: 'running' | 'stopped';
   retiring?: boolean;
   incarnation: string;
+  /** A reservation published atomically with the member, never supplied by a caller. */
+  personalScope?: string;
+  /** Reserved at first enrollment only. Existing agents keep their original policy. */
+  personalText?: true;
+  chatEnrollmentUnknown?: true;
   taskOwner?: TaskSupervisorOwner;
   launchId?: string;
   configPath?: string;
@@ -74,6 +80,8 @@ function validateMember(record: FleetMember, key: string): void {
       || memberKey(record.name, record.kind) !== key || record.key !== key
       || !['running', 'stopped'].includes(record.desired)
       || !/^[a-f0-9-]{36}$/.test(record.incarnation)
+      || (record.personalScope !== undefined && (record.kind !== 'permanent' || !/^ap_[a-f0-9-]{36}$/.test(record.personalScope)))
+      || (record.personalText !== undefined && (record.personalText !== true || !record.personalScope))
       || record.dir !== resolve(record.dir) || record.dir !== expectedDir
       || (record.environment !== undefined && (typeof record.environment !== 'object' || record.environment === null
           || Object.entries(record.environment).some(([key, value]) => !MEMBER_ENV_KEYS.includes(key) || typeof value !== 'string' || value.includes('\0'))))
@@ -86,7 +94,6 @@ export function writeMember(record: FleetMember): void {
   validateMember(record, record.key);
   assertSafeAncestors(catalogRoot());
   mkdirSync(catalogRoot(), { recursive: true, mode: 0o700 });
-  chmodSync(catalogRoot(), 0o700);
   replaceFileAtomically(memberPath(record.key), JSON.stringify(record) + '\n');
 }
 export function listMemberKeys(): string[] {
@@ -109,6 +116,7 @@ export type MemberRegistration = Pick<FleetMember, 'name' | 'kind' | 'dir' | 'ta
 export async function registerMember(input: MemberRegistration, options: { initialDesired?: FleetMember['desired']; preserveExisting?: boolean } = {}): Promise<{ created: boolean; member: FleetMember }> {
   const key = memberKey(input.name, input.kind);
   return withMemberLock(key, () => {
+    assertFleetAdmission(`Fleet member ${key}`);
     const previous = readMember(key);
     if (previous && (previous.dir !== input.dir || previous.launchId !== input.launchId
         || JSON.stringify(previous.taskOwner) !== JSON.stringify(input.taskOwner)))
@@ -120,6 +128,18 @@ export async function registerMember(input: MemberRegistration, options: { initi
       ? { ...previous, desired, configPath: input.configPath ?? previous.configPath,
           environment: previous.kind === 'task' ? previous.environment : input.environment ?? previous.environment, retryAt: 0 }
       : { ...input, version: 1, key, desired, incarnation: randomUUID() };
+    if (!previous) {
+      delete member.personalScope;
+      delete member.personalText;
+      delete member.chatEnrollmentUnknown;
+      if (member.kind === 'permanent') {
+        // Every persistent agent talks to the owner in its personal chat. Assistant keeps its own scope file.
+        if (member.name !== 'Assistant') {
+          member.personalScope = 'ap_' + randomUUID();
+          member.personalText = true;
+        }
+      }
+    }
     writeMember(member);
     return { created: !previous, member };
   });
@@ -179,8 +199,9 @@ export async function waitMember(key: string, desired: 'running' | 'stopped', de
   } while (Date.now() < deadline);
   throw Error(desired === 'stopped' ? 'FLEET_MEMBER_STOP_UNPROVEN' : 'FLEET_MEMBER_START_UNPROVEN');
 }
-export async function stopMember(key: string, deps: CatalogDeps = {}): Promise<void> {
+export async function stopMember(key: string, deps: CatalogDeps = {},beforeStop?:()=>void): Promise<void> {
   await withMemberLock(key, () => {
+    beforeStop?.();
     const record = readMember(key);
     if (record) writeMember({ ...record, desired: 'stopped' });
   });
@@ -188,12 +209,17 @@ export async function stopMember(key: string, deps: CatalogDeps = {}): Promise<v
   // Never signal an arbitrary recorded pid or erase a record on timeout.
   await waitMember(key, 'stopped', deps);
 }
-export async function unregisterMember(key: string, deps: CatalogDeps = {}): Promise<boolean> {
+export async function unregisterMember(key: string, deps: CatalogDeps & {beforeRetire?:()=>void} = {},
+  expected?:{incarnation:string;generation:string}): Promise<boolean> {
   const original = readMember(key);
+  if (!original && expected) throw Error('FLEET_MEMBER_RETIREMENT_CONFLICT');
   if (!original) return false;
   await withMemberLock(key, () => {
     const current = readMember(key);
-    if (!current || current.incarnation !== original.incarnation) throw Error('FLEET_MEMBER_RETIREMENT_CONFLICT');
+    if (!current || current.incarnation !== original.incarnation ||
+        (expected && (current.incarnation!==expected.incarnation || current.generation!==expected.generation)))
+      throw Error('FLEET_MEMBER_RETIREMENT_CONFLICT');
+    deps.beforeRetire?.();
     writeMember({ ...current, desired: 'stopped', retiring: true });
   });
   await waitMember(key, 'stopped', deps);

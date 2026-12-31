@@ -2,8 +2,7 @@
 import { openChatFile } from '../file-delivery/reader.js';
 import { createHash } from 'node:crypto';
 import { connect } from 'node:net';
-import { access, mkdir, open, readFile, type FileHandle } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { mkdir, open, readFile, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MAX_CHUNK_BYTES, MAX_FRAME_BYTES, Wire } from './wire.js';
@@ -67,7 +66,8 @@ export async function runBridge(descriptorPath: string): Promise<void> {
           let value: unknown;
           if (op === 'probe') {
             try {
-              await access(args.path, constants.R_OK);
+              // An actual read open: real OS errors decide, not permission bits.
+              await (await open(args.path, 'r')).close();
               value = true;
             } catch {
               value = false;

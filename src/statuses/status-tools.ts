@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -6,12 +7,13 @@ import { TaskReviewError } from '../rooms-tasks/task-review.js';
 import { TaskStateError } from '../rooms-tasks/task-state.js';
 import { PUBLISHABLE_STATUS_KINDS } from './status-kinds.js';
 import {
-  closeStatus, findStatus, publishStatus, StatusError, STATUS_ATTACHMENTS_MAX, STATUS_BODY_MAX_BYTES, STATUS_TITLE_MAX,
+  closeStatus, findStatus, lessonUpdate, publishStatus, statusSeen, StatusError, STATUS_ATTACHMENTS_MAX, STATUS_BODY_MAX_BYTES, STATUS_TITLE_MAX,
   type StatusAttachment, type StatusAuthorBinding, type StatusRecord,
 } from './status-store.js';
 
 /** The calling agent, from its supervisor and runtime; never from tool arguments. */
 export interface StatusToolBinding {
+  personal?: import('../assistant-chat/binding.js').ChatBinding;
   role: string;
   identityCid?: string;
   displayName?: string;
@@ -45,20 +47,25 @@ const failure = (code: string, message: string) => ({ content: [{ type: 'text' a
 function author(bound: StatusToolBinding): StatusAuthorBinding {
   if (!bound.identityCid) throw new StatusError('forbidden', 'this agent has no verified identity CID yet; nothing was published');
   if (bound.task) verifiedTaskAuthor(bound.task);
-  return { identityCid: bound.identityCid, role: bound.role, ...(bound.displayName ? { displayName: bound.displayName } : {}),
+  return { ...(bound.personal?{personal:bound.personal}:{}), identityCid: bound.identityCid, role: bound.role, ...(bound.displayName ? { displayName: bound.displayName } : {}),
     ...(bound.task ? { taskId: bound.task.taskId } : {}) };
 }
 /** What the agent sees of its status: the stored envelope. */
 const publicStatus = (status: StatusRecord) => {
-  const { version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, ...visible } = status;
-  return visible;
+  const { personal: _personal, version: _version, request_key: _key, seen_revision: _seen, seen_notified: _notified, notification_events: _events, ...visible } = status;
+  if (visible.answer) {
+    const { delivery_actor: _actor, ...answer } = visible.answer;
+    visible.answer = answer;
+  }
+  // The owner agreed to open a lesson's card, so only that one tells whether they did.
+  return {...visible,...(_personal?{personalMessageId:_personal.id}:{}),...(lessonUpdate(status)?{seen:statusSeen(status)}:{})};
 };
 
 /**
  * Status tools on the agent's own managed MCP endpoint. Every agent can publish, with or without a mission; the
  * author is the agent's identity and the mission comes only from its supervisor's task binding.
  */
-export function registerStatusTools(server: McpServer, binding: StatusBindingResolver, admit: () => Promise<() => void>, options: { native?: boolean } = {}): void {
+export function registerStatusTools(server: McpServer, binding: StatusBindingResolver, admit: () => Promise<() => void>, options: { native?: boolean; personal?: boolean } = {}): void {
   /** `storeFailure` describes what an unexpected store error may have left behind for this operation. */
   const run = async (extra: StatusToolExtra, operation: (bound: StatusToolBinding) => unknown, storeFailure: string) => {
     let release: () => void;
@@ -86,21 +93,24 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
 
   server.registerTool('fleet_status_publish', {
     description: options.native
-      ? 'Publish an update, alert or question card to the Owner App feed only when the user asks for a Fleet/App status or explicitly requests status updates. '
+      ? 'Publish an update, alert, secret request or question card only when the user asks for a Fleet/App status or explicitly requests status updates. '
         + 'Keep ordinary progress, answers and decisions in this native conversation; do not proactively replace chat with statuses or assume the App is watched. '
         + 'Uses this session own verified identity; no author/task overrides or attachments. Questions need interaction; read answers with fleet_status_get. '
         + 'Confirm the returned status ID in conversation. Repeating identical content with the same request_key returns the original card.'
-      : 'Publish ONE self-contained status to the Owner\'s feed and devices: an "update" (progress worth knowing), an "alert" '
-      + '(blocked or failed, needs attention) or a "question" (you need the Owner\'s input). Works with or without a mission. '
-      + 'Use it by default for anything that needs the Owner\'s attention or decision (including choosing a template, team or '
-      + 'preset), instead of asking in plain text. Every status is pushed to the Owner, so do not post routine chatter. A question waits for the Owner\'s answer, which is '
+      : 'Publish ONE self-contained status to the Owner\'s selected channel: a "question" (you need the Owner\'s input), a "secret" '
+      + '(save a credential to secret_path), an "alert" (only the Owner can unblock it or must look) or an "update" (a finished result '
+      + 'they want to know about). Works with or without a mission. Every status interrupts the Owner: never use it for '
+      + 'routine steps, acknowledgements, timed updates, the Owner\'s own words, or news already in chat or To review. A mission Progress entry is already shown to the Owner as a status: never publish one that repeats it. In a '
+      + 'mission only the agent that speaks to the Owner publishes (its LocalCoordinator, or the Assistant without one). An identical '
+      + 'update or alert the Owner has not seen yet is not published again; the result then has duplicate: true. A question waits for the Owner\'s answer, which is '
       + 'delivered to your session as a message and is readable with fleet_status_get. To replace your own open question, '
       + 'publish a new question with supersedes. Repeating a call with the same request_key and content returns the original status.',
     inputSchema: {
       kind: z.string().describe(`One of ${PUBLISHABLE_STATUS_KINDS.join(', ')}.`),
       title: z.string().describe(`One line, at most ${STATUS_TITLE_MAX} characters; the card heading and push title.`),
       body: z.string().describe(`Markdown body, at most ${STATUS_BODY_MAX_BYTES / 1024} KiB. Longer content is refused, not cut.`),
-      attachment_ids: z.array(z.string()).optional().describe(`Up to ${STATUS_ATTACHMENTS_MAX} IDs of files you already sent in this conversation with send_file (send each file first; up to 20 MiB). The Owner sees photos (PNG, JPEG, GIF, WebP) inline, previews Markdown and HTML, and can download any file.`),
+      secret_path: z.string().optional().describe('Required for kind secret. Absolute path of a new file in an existing directory on the Fleet host. Only a receipt is delivered. Never read or echo the secret.'),
+      attachment_ids: z.array(z.string()).optional().describe(options.personal ? "Use IDs from fleet_assistant_stage_file. Supply a stable request_key for the card." : `Up to ${STATUS_ATTACHMENTS_MAX} IDs of files you already sent in this conversation with send_file (send each file first; up to 20 MiB). The Owner sees photos (PNG, JPEG, GIF, WebP) inline, previews Markdown and HTML, and can download any file.`),
       interaction: z.object({
         mode: z.enum(['text', 'single', 'multi']),
         options: z.array(z.object({ id: z.string(), label: z.string(), description: z.string().optional(), recommended: z.boolean().optional() })).optional(),
@@ -125,7 +135,7 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
     const attachmentStores = Object.fromEntries((resolved ?? []).flatMap(a => a.store ? [[a.id, a.store]] : []));
     const published = publishStatus({ ...who, ...(Object.keys(attachmentStores).length ? { attachmentStores } : {}) },
       { ...input, ...(attachments ? { attachments } : {}) });
-    return { status: publicStatus(published.status), replayed: published.replayed,
+    return { status: publicStatus(published.status), replayed: published.replayed, ...(published.duplicate ? { duplicate: true } : {}),
       ...(published.superseded ? { superseded: publicStatus(published.superseded) } : {}) };
   }, 'the status store failed while publishing; the status (and any supersede) may have been stored in part. '
     + 'Repeat the same call with the same request_key to complete it without a duplicate, or check with fleet_status_get.'));
@@ -146,7 +156,8 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
     const who = author({ ...bound, task: undefined });
     const status = findStatus(args.status_id);
     if (!status) throw new StatusError('not_found', `status ${args.status_id} not found`);
-    if (status.author.identity_cid !== who.identityCid.toUpperCase()) throw new StatusError('forbidden', 'an agent can read only its own statuses');
+    if(status.personal && status.personal.scope!==who.personal?.scope)throw new StatusError('forbidden','different conversation');
+    if (status.author.identity_cid !== canonicalAddress(who.identityCid)) throw new StatusError('forbidden', 'an agent can read only its own statuses');
     return { status: publicStatus(status) };
   }, 'the status store could not be read; nothing was changed.'));
 }

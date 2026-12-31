@@ -1,3 +1,4 @@
+import { isProvider, type SubscriptionProvider } from '../subscriptions/store.js';
 import { join, relative, resolve, sep } from 'node:path';
 import { agentsRoot, tmpRoot, stateRoot, defaultConfigPath, fleetDDir } from '../paths.js';
 import { splitRootFor } from '../config.js';
@@ -143,6 +144,8 @@ export class ResourceOutput {
         const item = this.#active;
         for (const frame of ('views' in item.envelope ? [{event:'resource-coverage' as const,data:item.envelope as unknown as Record<string,unknown>}] : resourceFrames(item.envelope))) {
           if (this.#closed) break;
+          if ('payload' in item.envelope && !currentResourcePayload(item.envelope.payload))
+            throw new ResourceBindingError(409,'resource access changed');
           const writable = this.response.write(`event: ${frame.event}\ndata: ${JSON.stringify(frame.data)}\n\n`);
           if (!writable) await this.#drain();
         }
@@ -174,10 +177,10 @@ export class ResourceOutput {
 
 export interface ResourceDescriptor {
   viewId: string;
-  resource: 'runtime-activity' | 'directory' | 'roles' | 'tasks' | 'task-lists' | 'configuration' | 'previews' | 'task-layout' | 'creation-action' | 'action' | 'member-addition' | 'login' | 'onboarding-health' | 'subscriptions' | 'statuses';
+  resource: 'runtime-activity' | 'directory' | 'roles' | 'tasks' | 'task-lists' | 'configuration' | 'previews' | 'task-layout' | 'creation-action' | 'action' | 'member-addition' | 'login' | 'onboarding-health' | 'subscriptions' | 'statuses' | 'assistant-chat' | 'agent-chats' | 'channel-access';
   entityId?: string;
   receiptId?: string;
-  provider?: 'claude' | 'codex';
+  provider?: SubscriptionProvider;
   includeTemporary?: boolean;
   includeDefinitions?: boolean;
   ids?: string[];
@@ -193,7 +196,7 @@ export interface ResourceDescriptor {
 export function canonicalResourceDescriptor(input: unknown): ResourceDescriptor {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('invalid resource descriptor');
   const value = input as ResourceDescriptor;
-  if (!/^[A-Za-z0-9_-]{1,128}$/.test(value.viewId) || !['runtime-activity','directory','roles','tasks','task-lists','configuration','previews','task-layout','creation-action','action','member-addition','login','onboarding-health','subscriptions','statuses'].includes(value.resource)
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(value.viewId) || !['runtime-activity','directory','roles','tasks','task-lists','configuration','previews','task-layout','creation-action','action','member-addition','login','onboarding-health','subscriptions','statuses','assistant-chat','agent-chats','channel-access'].includes(value.resource)
     || Object.keys(value).some(key => !['viewId','resource','includeTemporary','includeDefinitions','ids','state','list','groupByList','includeDeleting','entityId','receiptId','provider','activityOnly','scope'].includes(key))) throw Error('invalid resource descriptor');
   if (value.scope !== undefined && value.resource !== 'statuses') throw Error('invalid resource descriptor');
   if (value.resource === 'statuses' && ((value.scope ?? 'global') === 'global' ? value.entityId !== undefined : !['agent','mission'].includes(value.scope!) || !value.entityId)) throw Error('invalid statuses scope');
@@ -205,14 +208,15 @@ export function canonicalResourceDescriptor(input: unknown): ResourceDescriptor 
   for (const key of ['entityId','receiptId'] as const) if (value[key] !== undefined && (typeof value[key] !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(value[key]!))) throw Error('invalid resource target');
   if (['task-layout','creation-action','action','member-addition','login'].includes(value.resource) && !value.entityId) throw Error('resource target required');
   if (value.resource==='member-addition' && !value.receiptId) throw Error('receipt required');
-  if (value.resource==='login' && !['claude','codex'].includes(value.provider??'')) throw Error('provider required');
+  if (value.resource==='login' && !isProvider(value.provider)) throw Error('provider required');
   return { ...value, ...(value.ids ? { ids: [...new Set(value.ids)] } : {}) };
 }
 interface View {
   descriptor: ResourceDescriptor; epoch: number; baselineId: string; controller: AbortController;
   revision: number; sequence: number; dirty: boolean; running: boolean; failed: boolean;
   initial: Promise<BoundProjection>; resolveInitial(value: BoundProjection): void; rejectInitial(error: Error): void;
-  payload?: unknown; covered?: FleetResourceState; qualifiedAt?: number;
+  /** The last published payload, serialized when captured: a projection may return an object its owner later changes. */
+  published?: string; covered?: FleetResourceState; qualifiedAt?: number;
   source: ViewSource; scheduledPosition: number;
   captureSource: ViewSource;
   /** Runtime-sourced views (live activity) never depend on filesystem observation. */
@@ -340,7 +344,8 @@ export class FleetResourceViews {
     const connection=this.get(owner,connectionId),view=connection.views.get(viewId);
     if (!view || view.epoch!==epoch || view.baselineId!==baselineId) throw new ResourceBindingError(409,'resource binding mismatch');
     const baseline=await view.initial;
-    if (!this.current(connection,view) || view.failed) throw new ResourceBindingError(409,'resource binding retired');
+    if (!this.current(connection,view) || view.failed || !currentResourcePayload(baseline.payload))
+      throw new ResourceBindingError(409,'resource binding retired');
     return baseline;
   }
   close() {for(const connection of this.connections.values())connection.close();}
@@ -361,7 +366,7 @@ export class FleetResourceViews {
   }
   /** Certify each view's last projected source; never a position its capture did not read. */
   private cover(connection:Connection,candidates:View[],now:number) {
-    const eligible=candidates.filter(view=>this.current(connection,view)&&!view.failed&&view.payload!==undefined&&view.covered&&view.covered.health==='healthy');
+    const eligible=candidates.filter(view=>this.current(connection,view)&&!view.failed&&view.published!==undefined&&view.covered&&view.covered.health==='healthy');
     if(!eligible.length)return Promise.resolve();
     const views=eligible.map(view=>({protocolVersion:1 as const,producerGeneration:this.producerGeneration,viewId:view.descriptor.viewId,subscriptionEpoch:view.epoch,baselineId:view.baselineId,sequence:view.sequence+1,revision:view.revision,source:view.covered!}));
     return connection.output.send({protocolVersion:1,producerGeneration:this.producerGeneration,views},()=>{for(const view of eligible){view.sequence++;view.qualifiedAt=now;}});
@@ -395,13 +400,24 @@ export class FleetResourceViews {
     const roleProjection = ['directory', 'roles', 'previews'].includes(descriptor.resource);
     const inside = (candidate: string, parent: string) => { const local = relative(resolve(parent), resolve(candidate)); return local === '' || (local !== '..' && !local.startsWith('..' + sep)); };
     const inRoleRoot = roots.some(root => inside(path, root));
+    if(descriptor.resource==='channel-access'){
+      if(this.configurationDependency(path))return true;
+      const inputs=[join(stateRoot(),'private-ours'),join(stateRoot(),'supervisor','members')];
+      if(inputs.some(input=>inside(input,path)||inside(path,input)))return true;
+      return roots.some(root=>{
+        if(inside(root,path))return true;
+        if(!inside(path,root))return false;
+        const parts=relative(root,path).split(sep);
+        return parts.length<=1||['.ours-bridge','.temp-supervisor.json'].includes(parts[1]);
+      });
+    }
     // Directory and roles read only role roots, configuration and the task/room
     // records below. Other writes under the observed tree (subscription homes,
     // telemetry databases, web bookkeeping, workspaces) are not their inputs.
     // Ancestors of an input remain wakes: replacing one replaces the input.
     if (descriptor.resource === 'directory' || descriptor.resource === 'roles') {
       const state = stateRoot();
-      const inputs = [...roots, ...['tasks', 'rooms', 'layouts', 'layout-bindings', 'member-additions', 'deletion-receipts', 'task-review-artifacts', 'watchdogs', 'native-participation'].map(name => join(state, name)), join(state, 'task-lists.json')];
+      const inputs = [...roots, join(state,'assistant-chat','agents'), join(state,'supervisor','members'), ...['tasks', 'rooms', 'layouts', 'layout-bindings', 'member-additions', 'deletion-receipts', 'task-review-artifacts', 'watchdogs', 'native-participation'].map(name => join(state, name)), join(state, 'task-lists.json')];
       if (!inputs.some(input => inside(path, input) || inside(input, path)) && !this.configurationDependency(path)) return false;
     }
     if (roleProjection && !inRoleRoot && (
@@ -438,7 +454,7 @@ export class FleetResourceViews {
       // (restart ledger, exit, daemon recovery, control endpoint, monitor owner) and
       // runner bookkeeping no projection reads. Neither changes membership; while
       // members start, fencing on them left no stable directory capture.
-      if (structural && parts.length === 2 && ['.restart-ledger.json', '.exit-status', '.daemon-recovery.json', '.control-token', '.control.sock', '.monitor-owner', '.booted', '.supervisor-run.json', '.subscription-pin.json', '.session-ownership.json', '.managed-recovery.json', '.acp-session-id', '.self-reminders.json', 'supervisor.log', 'WORKLOG.md'].includes(parts[1])) return false;
+      if (structural && parts.length === 2 && ['.restart-ledger.json', '.exit-status', '.daemon-recovery.json', '.control-token', '.control.sock', '.monitor-owner', '.booted', '.supervisor-run.json', '.subscription-pin.json', '.session-ownership.json', '.managed-recovery.json', '.acp-session-id', '.self-reminders.json', '.schedules.json', 'supervisor.log', 'WORKLOG.md'].includes(parts[1])) return false;
       if (structural && parts.length >= 2 && ['.ours-bridge', '.task-supervisor'].includes(parts[1])) return false;
       if (parts.length < 3 || parts[1] !== '.conversation') continue;
       if (structural && (descriptor.resource === 'directory' || descriptor.resource === 'roles')) return false;
@@ -505,9 +521,10 @@ export class FleetResourceViews {
       }
       if(!source)throw Error('resource projection unstable');
       if(!this.current(connection,view))return;
-      const first=view.payload===undefined,changed=first||JSON.stringify(payload, (key,value)=>key==='observedAt'?undefined:value)!==JSON.stringify(view.payload, (key,value)=>key==='observedAt'?undefined:value);
+      const content=JSON.stringify(payload, (key,value)=>key==='observedAt'?undefined:value)??'';
+      const first=view.published===undefined,changed=first||content!==view.published;
       view.covered=source;
-      if(changed) {view.revision++;await this.emit(connection,view,'snapshot',payload,source);if(!this.current(connection,view))return;view.payload=payload;}
+      if(changed) {view.revision++;await this.emit(connection,view,'snapshot',payload,source);if(!this.current(connection,view))return;view.published=content;}
       // Sustained activity can keep a view dirty at every health tick while its payload is
       // unchanged; the completed capture still qualifies the source it read.
       else if(Date.now()-(view.qualifiedAt??0)>=COVERAGE_INTERVAL_MS)await this.cover(connection,[view],Date.now());
@@ -521,4 +538,14 @@ export class FleetResourceViews {
       await this.emit(connection,view,'resync',{reason:'projection_unavailable'}).catch(connection.close);
     }
   }
+}
+
+// Keep access checks beside captured projections without changing their wire format.
+const accessChecks = new WeakMap<object, () => boolean>();
+export function guardResourcePayload<T extends object>(payload: T, allowed: () => boolean): T {
+  accessChecks.set(payload, allowed);
+  return payload;
+}
+export function currentResourcePayload(payload: unknown): boolean {
+  return typeof payload !== 'object' || !payload || (accessChecks.get(payload)?.() ?? true);
 }

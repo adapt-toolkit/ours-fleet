@@ -59,3 +59,61 @@ describe('control socket connection diagnostics', () => {
     expect(error.message).not.toContain('private-fixture-token');
   });
 });
+
+describe('managed participation MCP startup', () => {
+  function run(args: string[], delayed: boolean) {
+    const dir = mkdtempSync(join(tmpdir(), 'mcp-audit-'));
+    dirs.push(dir);
+    writeFileSync(controlTokenPath(dir),'test-only',{mode:0o600});
+    // Start the local supervisor socket only after the CLI has observed it
+    // missing. No model, account, MCP tool or real Fleet state is involved.
+    const preload = join(dir,'delayed.cjs');
+    writeFileSync(preload,`
+      const fs=require('node:fs'), net=require('node:net');
+      const path=process.env.OURS_FLEET_PROXY_STATE_DIR+'/.control.sock';
+      const original=fs.lstatSync;
+      let probes=0, connections=0;
+      process.on('exit',()=>console.error('probes='+probes+' connections='+connections));
+      fs.lstatSync=(file,...args)=>{
+        if(file===path && ++probes===1 && process.env.START_LISTENER==='1'){
+          setTimeout(()=>{
+            const server=net.createServer(socket=>{
+              connections++;
+              socket.once('data',data=>{
+                const msg=JSON.parse(data.toString());
+                console.error('audit='+msg.command+' '+msg.audit.argv.join(' '));
+                socket.end(JSON.stringify({ok:false,kind:'rejected',error:'fixture refusal'})+'\\n');
+              });
+            });
+            server.listen(path);
+            server.unref();
+          },100);
+        }
+        return original(file,...args);
+      };
+      require('node:module').syncBuiltinESMExports();
+    `);
+    const result = spawnSync(process.execPath,['--require',preload,resolve('dist/cli.js'),...args],{
+      env:{PATH:process.env.PATH,HOME:dir,OURS_FLEET_HOME:dir,OURS_FLEET_PROXY_CALLER:'Fixture',
+        OURS_FLEET_PROXY_STATE_DIR:dir,START_LISTENER:delayed?'1':'0'},
+      encoding:'utf8',timeout:10000,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).not.toContain('test-only');
+    return result.stderr;
+  }
+  it('waits for the socket and respects one audit refusal without replay',()=>{
+    const stderr=run(['participation','mcp'],true);
+    expect(stderr).toContain('audit=fleet_audit_begin participation mcp');
+    expect(stderr).toContain('fixture refusal');
+    expect(stderr).toContain('connections=1');
+  });
+  it('stays fail-closed when no supervisor arrives and leaves other commands alone',()=>{
+    expect(run(['participation','mcp-config','claude'],false)).toContain('probes=0 connections=0');
+    const stderr=run(['participation','mcp'],false);
+    expect(stderr).toContain('ENOENT');
+    expect(stderr).toMatch(/probes=[1-9]\d{0,2} connections=0/);
+  },20000);
+});

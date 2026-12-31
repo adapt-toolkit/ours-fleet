@@ -1,7 +1,9 @@
+import { PermissionPolicyError, requirePermissionPolicy } from './permissions.js';
+import { requireManualLaunch } from './application/team-authority.js';
 import { retireNotificationTarget } from './notifications/target-cleanup.js';
 import { withTaskFolderUseFence } from './rooms-tasks/workspace-removal.js';
 import {
-  chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, unlinkSync,
+  existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, unlinkSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -10,8 +12,9 @@ import type { FleetConfig, ResolvedRole } from './config.js';
 import { findRole } from './config.js';
 import type { ResolvedWatchdog } from './watchdog/config.js';
 import { getAdapter } from './harness/registry.js';
-import { generateBriefing } from './briefing.js';
-import { managedCliBriefing } from './managed-cli.js';
+import { startsNewConversation } from './harness/registry.js';
+import { continuation, ContinuationError, launchBriefing } from './application/continuation.js';
+import { requestFreshSession, instructionsPending, pendingReplacement } from './assistant-chat/session-binding.js';
 import { resetRestartLedger, loadTempRole } from './runner.js';
 import type { InstallOutcome as BackendInstallOutcome, SupervisorBackend } from './supervisor/types.js';
 import {
@@ -28,6 +31,8 @@ import { provesGeneratedAgentSource } from './generated-agent-source.js';
 export interface InstallOutcome extends BackendInstallOutcome { role: string }
 
 export interface OpsDeps {
+  beforeInstall?():void;
+  onReplacement?(token:string):void;
   backend: SupervisorBackend;
   binPath: string;
   log(line: string): void;
@@ -72,7 +77,7 @@ export interface OpsDeps {
 export function applyRole(
   role: ResolvedRole,
   opts: {
-    fresh?: boolean; temp?: boolean; configPath?: string;
+    fresh?: boolean; temp?: boolean; configPath?: string; onReplacement?: OpsDeps["onReplacement"];
     identityGuarantee?: 'verified' | 'created' | 'unverified';
   } = {},
 ): string {
@@ -84,7 +89,7 @@ export function applyRole(
 function applyRoleUnfenced(
   role: ResolvedRole,
   opts: {
-    fresh?: boolean; temp?: boolean; configPath?: string;
+    fresh?: boolean; temp?: boolean; configPath?: string; onReplacement?: OpsDeps["onReplacement"];
     identityGuarantee?: 'verified' | 'created' | 'unverified';
   } = {},
 ): string {
@@ -93,6 +98,8 @@ function applyRoleUnfenced(
   if (errs.length)
     throw new Error(`role '${role.name}': ` + errs.map(e => `${e.path}: ${e.message}`).join('; '));
   const dir = agentDir(role.name, opts.temp === true);
+  const resume=!opts.temp && !opts.fresh && continuation(role)==='resume';
+  const briefing=resume ? undefined : launchBriefing(role,dir,opts);
   mkdirSync(dir, { recursive: true });
   // systemd's shared unit template invokes `_run <name>` on every restart with no
   // -c (see supervisor/systemd.ts) — record which config this permanent role was
@@ -104,16 +111,14 @@ function applyRoleUnfenced(
   if (role.cwd) writeFileSync(join(dir, '.cwd'), role.cwd + '\n');
   if (!existsSync(join(dir, '.session-id'))) writeFileSync(join(dir, '.session-id'), randomUUID() + '\n');
   if (!existsSync(join(dir, 'WORKLOG.md'))) writeFileSync(join(dir, 'WORKLOG.md'), '');
-  const briefingBody = role.briefing_file ? readFileSync(role.briefing_file, 'utf8') : undefined;
-  writeFileSync(join(dir, 'briefing.md'), generateBriefing(role, adapter.vocabulary, {
-    stateDir: dir, worklogPath: join(dir, 'WORKLOG.md'),
-    routinesPath: join(dir, 'ROUTINES.md'), briefingBody,
-    identityGuarantee: opts.identityGuarantee,
-    temporaryIdentity: opts.temp === true,
-    managedCli: managedCliBriefing(role, opts.configPath, opts.temp === true),
-  }));
-  if (opts.fresh)
-    for (const f of ['.booted', '.session-id', '.exit-status']) rmSync(join(dir, f), { force: true });
+  if (briefing!==undefined) writeFileSync(join(dir, 'briefing.md'), briefing);
+  if (opts.fresh) {
+    // A replacement may fail while negotiating permissions. Keep the existing
+    // backend ID until a new conversation is confirmed.
+    const token=requestFreshSession(dir,role);
+    opts.onReplacement?.(token);
+    for (const f of ['.booted', '.exit-status']) rmSync(join(dir,f),{force:true});
+  }
   return dir;
 }
 
@@ -126,33 +131,42 @@ export async function up(
   cfg: FleetConfig, names: string[], deps: OpsDeps, configPath?: string,
   identityGuarantee?: 'verified' | 'created' | 'unverified',
 ): Promise<InstallOutcome[]> {
+  requireManualLaunch();
   const outcomes: InstallOutcome[] = [];
+  const refused:string[]=[];
   for (const role of selectRoles(cfg, names)) {
+    try { requirePermissionPolicy(role); continuation(role); }
+    catch (error) {
+      if (names.length || !(error instanceof ContinuationError || error instanceof PermissionPolicyError)) throw error;
+      refused.push(error.message);
+      deps.log(error.message);
+      continue;
+    }
+    deps.beforeInstall?.();
     const guarantee = await reconcilePermanentRoleIdentities(
-      role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log, identityGuarantee);
+      role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log, identityGuarantee, deps.beforeInstall);
+    deps.beforeInstall?.();
     const dir = applyRole(role, { configPath, identityGuarantee: guarantee });
-    // Only a *definite* stop boots fresh so the role reads the briefing we just
-    // wrote. A running, restarting, or unprobeable role keeps its context —
-    // guessing "stopped" from an unanswered probe silently discards a live
-    // conversation.
+    // Stopping a process never authorizes a new conversation.
     // An explicit operator `up` is the sanctioned way to release a held-down
     // role: the still-alive runner polls this file and resumes.
     resetRestartLedger(dir);
     const live = await deps.backend.liveness(role.name)
       .catch(e => ({ state: 'unknown' as const, detail: e instanceof Error ? e.message : String(e) }));
-    if (live.state === 'stopped') rmSync(join(dir, '.booted'), { force: true });
-    else if (live.state === 'unknown')
+    if (live.state === 'unknown')
       deps.log(`  ! ${role.name}: liveness unknown, keeping session context — ${live.detail}`);
     // Report what each install actually did, so a creation transaction can undo
     // only the registrations IT made. Announced immediately as well as
     // returned: a later role in this same loop can throw, and the registrations
     // already made must still be undoable.
+    deps.beforeInstall?.();
     const outcome = { ...await deps.backend.install(role.name, deps.binPath), role: role.name };
     if (outcome.created) deps.onInstalled?.(outcome);
     outcomes.push(outcome);
     deps.log(`↑ up: ${role.name} (harness: ${role.harness}, identity: ${role.identity}${role.cwd ? `, cwd: ${role.cwd}` : ''})`);
   }
   await reconcileWatchdogScheduler(cfg, deps, configPath);
+  if (refused.length) throw new Error(refused.join('\n'));
   return outcomes;
 }
 
@@ -186,7 +200,6 @@ function readStoredFingerprint(): string | undefined {
 function writeFingerprint(fingerprint: string): void {
   mkdirSync(watchdogsRoot(), { recursive: true, mode: 0o700 });
   writeFileSync(fingerprintPath(), fingerprint + '\n', { mode: 0o600 });
-  chmodSync(fingerprintPath(), 0o600);   // mkdirSync/writeFileSync's mode is masked by umask; force it
 }
 
 /**
@@ -210,7 +223,7 @@ function writeFingerprint(fingerprint: string): void {
  * signal true -> restart(); neither -> the idempotent start() (a no-op if
  * already active, otherwise brings up a stopped unit).
  */
-async function reconcileWatchdogScheduler(cfg: FleetConfig, deps: OpsDeps, configPath?: string): Promise<void> {
+export async function reconcileWatchdogScheduler(cfg: FleetConfig, deps: OpsDeps, configPath?: string): Promise<void> {
   const svc = deps.watchdogService;
   if (!svc) return;
   const enabled = cfg.watchdogs.filter(w => w.enabled);
@@ -264,7 +277,10 @@ export async function down(cfg: FleetConfig, names: string[], deps: OpsDeps): Pr
   // supervised() gates the call itself: on an
   // unsupervised platform/config there is nothing installed to stop, and
   // Linux's stop() throws for a unit that was never loaded.
-  if (names.length === 0 && deps.watchdogService?.supervised()) {
+  if (!names.length) await stopWatchdogScheduler(deps);
+}
+export async function stopWatchdogScheduler(deps:OpsDeps) {
+  if (deps.watchdogService?.supervised()) {
     try { await deps.watchdogService.stop(); }
     catch (e) {
       deps.log(`  ! could not stop watchdogs scheduler: ${e instanceof Error ? e.message : String(e)}`);
@@ -272,21 +288,33 @@ export async function down(cfg: FleetConfig, names: string[], deps: OpsDeps): Pr
   }
 }
 
-/** Re-sync from config + bounce. mode 'keep' resumes context; 'fresh' wipes it. */
+/** Re-sync from config + bounce. mode 'keep' follows the adapter policy; 'fresh' requests replacement. */
 export async function restartRoles(
   cfg: FleetConfig, names: string[], deps: OpsDeps, mode: 'keep' | 'fresh', configPath?: string,
 ): Promise<void> {
+  requireManualLaunch();
+  for (const role of selectRoles(cfg,names)) requirePermissionPolicy(role);
+  if (mode==='keep') for(const role of selectRoles(cfg,names)) {
+    if(pendingReplacement(agentDir(role.name)))
+      throw Error('A new conversation is pending. Cancel the request in App session settings before resuming.');
+    continuation(role);
+  }
   for (const role of selectRoles(cfg, names)) {
+    deps.beforeInstall?.();
     const guarantee = await reconcilePermanentRoleIdentities(
-      role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log);
+      role, deps.identityProvisioner ?? daemonIdentityProvisioner(), deps.log, undefined, deps.beforeInstall);
+    deps.beforeInstall?.();
     const dir = applyRole(role, {
-      fresh: mode === 'fresh', configPath, identityGuarantee: guarantee,
+      fresh: mode === 'fresh', configPath, identityGuarantee: guarantee, onReplacement:deps.onReplacement,
     });
     resetRestartLedger(dir);                    // explicit restart closes the circuit
+    deps.beforeInstall?.();
     await deps.backend.restart(role.name);
-    deps.log(mode === 'fresh'
-      ? `↻ ${role.name} — force-restarted (FRESH — context cleared, briefing reloaded)`
-      : `↻ ${role.name} — restarted (resumes; briefing re-synced)`);
+    deps.log(mode === 'fresh' || startsNewConversation(role.harness)
+      ? `↻ ${role.name} — new conversation requested. Check readiness before continuing.`
+      : instructionsPending(dir,role)
+        ? `↻ ${role.name} — restart requested. Instructions are still pending.`
+        : `↻ ${role.name} — restart with resume requested.`);
   }
 }
 

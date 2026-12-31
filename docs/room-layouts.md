@@ -16,24 +16,63 @@ Owner CID before reporting Active. Starting a saved layout likewise initializes 
 its rooms and required agents automatically, in definition order. Shared
 participants are reused across their rooms. The HTTP request accepts startup
 promptly and a detached worker completes it; the task remains Provisioning until
-all rooms are ready. No agents are spawned. Owner attachment must be
+all rooms are ready. For an empty mission, Owner attachment must be
 enabled and an Owner invite configured; an empty ownerless room is rejected.
 Saving with `backlog: true` creates no native room or agents until Start. Unknown
 native mutation outcomes retain the existing reconciliation marker and are not
 blindly replayed. Repeated requests with the same idempotency key reuse the task.
 
-An active built-in empty mission accepts agents later through
-`POST /api/v1/tasks/:id/members` and the existing durable member-addition receipt
-API. These explicit additions retain their own launch snapshots alongside the
-original empty definition. They use the mission workspace and existing agent
-ownership, admission, assignment and retirement checks. A repeated request ID
-observes the original receipt; an uncertain launch requires inspection, not a
-second automatic launch. The retained room-opening endpoint remains available for recovery of older
-active tasks whose rooms were declared but never initialized. New missions do not
-require a separate room-opening action.
+## Adding an agent to a mission
 
-Layout YAML may also describe a single Owner room using `participants: {}` and
-`members: []`. Other layouts continue to require valid participant references.
+The App uses the active room identified by `member_addition_room_key`.
+The built-in empty and template layouts use `mission`. A planned team uses
+`task`. Original seats stay in the pinned definition. Additional agents get
+their own reservations. Custom saved layouts retain their declared roster.
+Previously launched single rooms retain their original receipts.
+
+Send `slot`, `role`, `agentTemplate` and a unique `requestId` to
+`POST /api/v1/tasks/:id/members`. A Brain can be a saved name or an inline
+selection. Omit it to use the template default. Agents call `member.add`
+through `fleet_owner` and put the stable ID in `request.requestId`. The
+connection identifies the agent. Follow standing model and cost preferences.
+
+Optionally inspect the same selection first via the URL ending in
+`/members/preview` or `member.preview`. This reserves no seat. Supply
+`previewHash` to check the inspected plan, and `configurationRevision`
+to require a specific configuration. Keep any supplied revision consistent
+between preview and addition. No message ID or manual proposal is required.
+
+A new request without an active room returns `room_unavailable`. Other refusal
+reasons distinguish a missing Role, Brain or template and permission conflicts.
+If acceptance is unknown, inspect the original receipt with
+`GET /api/v1/tasks/:id/member-additions/:requestId` or `member.get`. Keep the
+accepted request ID and payload unchanged.
+
+Replay the same ID and fields after a lost response. Changing the payload
+with the same ID conflicts. A separate participant needs a separate slot and
+request ID. Fleet checks the live reservation and selected profile at launch.
+Only retry after a definite refusal or a receipt showing a retryable failure.
+Inspect the original agent first if the outcome is uncertain.
+
+An interruption while preparing an Empty mission can leave the room in
+`provisioning`. Start the existing task or reopen the mission room to check
+the reservation. Fleet restores the previous membership only if the task,
+room, request and agent name still match, no launch was attempted and no
+membership or runtime evidence conflicts. The original receipt then records
+a retryable failure. Recovery never starts the missing member.
+
+## Starting a mission with a template
+
+`task create`, `task start` and `task work` accept a room template. Fleet
+pins the selected member definitions and room policy in the mission and
+uses the layout engine for new launches. This also applies when choosing a
+template for a backlog item. Repeating Start uses the existing run. A worker
+cannot launch an extra member from an old reservation. Existing single rooms
+retain their original protocol for resuming and closing.
+
+Standalone `room create` uses the selected members directly. Fleet verifies the
+caller and rechecks the configuration, subscription and room reservation
+before starting members. Retry with current settings if they change.
 
 ## Saved layouts
 
@@ -259,3 +298,12 @@ replayed. Only direct loopback HTTP origins (`127.0.0.1`) are supported;
 redirects, external hosts and forwarded requests are rejected. No cross-host
 support, discovery protocol, mission service, or room conversation limits are
 introduced.
+
+## Mission-owned runs
+
+Standalone layout commands cannot create or change a run named
+`task-<mission-id>` with a canonical mission ID. Use the mission's room
+controls to open or archive its rooms. Inspect the mission with
+`ours-fleet task show <mission-id>`. Read-only `layout status` remains available.
+If the mission record is missing or corrupt, preserve the run and mission
+files for manual review before attempting recovery.

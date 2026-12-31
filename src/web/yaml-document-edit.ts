@@ -260,6 +260,9 @@ function planCollapseOntoKey(
 
 /** Remove a whole `key: value` entry, including the line it sits on. */
 function planDelete(node: Node, source: string, key: string, plan: Splice[]): boolean {
+  // A flow entry shares its line with siblings and delimiters. As for flow
+  // insertions, let the parsed document handle its separators and comments.
+  if (!isMap(node) || node.flow) return false;
   const pair = findPair(node, key);
   if (!pair || !isNodeWithRange(pair.key)) return false;
   const end = isNodeWithRange(pair.value) ? pair.value.range[2] : pair.key.range[2];

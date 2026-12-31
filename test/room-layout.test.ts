@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,6 +46,31 @@ function fixture() {
   const layout = new RoomLayout(file, cowork, supervisor);
   return { file, layout, supervisor, cowork, running, rooms, reload: () => new RoomLayout(file, cowork, supervisor) };
 }
+
+describe('member removal', () => {
+  it('takes a borrowed instance out of every open room without stopping it', async () => {
+    const f = fixture(), borrowed = instance('Personal'); f.running.set(borrowed.launch, borrowed);
+    Object.assign(f.cowork, { removeParticipant: vi.fn(async (id: string, cid: string) => {
+      const seat = f.rooms.get(id).seats.find((item: any) => item.identity_cid === cid);
+      if (seat) seat.seat_state = 'removed';
+      return { removed: !!seat };
+    }) });
+    await f.layout.create(definition(), 'operator', { developer: borrowed });
+    await f.layout.activate('operator', 'design');
+    await f.layout.activate('operator', 'delivery');
+    await f.layout.removeMember('operator', 'developer');
+    await f.reload().removeMember('operator', 'developer'); // already done
+    expect(f.cowork.removeParticipant).toHaveBeenCalledTimes(2);
+    expect(f.supervisor.retire).not.toHaveBeenCalled();
+    expect(f.running.get(borrowed.launch)).toEqual(borrowed);
+    expect(f.layout.snapshot().rooms.design.spec.members).toEqual(['architect', 'doctor']);
+    expect(await f.layout.readiness()).toBeUndefined();
+    // The pinned source is unchanged, and a room opened later omits the removed member.
+    expect(f.layout.snapshot().definition).toEqual(definition());
+    await expect(f.layout.removeMember('operator', 'unknown')).rejects.toThrow('unknown participant');
+    await expect(f.layout.removeMember('someone-else', 'doctor')).rejects.toThrow('controller authorization');
+  });
+});
 
 describe('explicit layout deletion', () => {
   it('persists boot-service intent before a spawn with an unknown outcome', async () => {
@@ -281,6 +307,9 @@ it.each(['accepted', 'refused'])('waits for one notification registration attemp
   expect(f.cowork.acceptInvite).not.toHaveBeenCalled();
   expect(f.supervisor.assign).not.toHaveBeenCalled();
   settle(); await activation;
+  expect(f.cowork.setRoleCommands).toHaveBeenCalledWith('room-1', { role: 'Owner', commands: ['*'] });
+  expect(vi.mocked(f.cowork.setRoleCommands).mock.invocationCallOrder[0])
+    .toBeLessThan(vi.mocked(f.cowork.acceptInvite).mock.invocationCallOrder[0]);
   expect(engine().snapshot()).toMatchObject({ rooms: { product: { state: 'active', owner_ready: true, ready: ['architect', 'doctor'] } } });
   expect(engine().snapshot().uncertain).toBeUndefined();
   expect(f.cowork.acceptInvite).toHaveBeenCalledOnce();
@@ -305,8 +334,9 @@ it('pins room owner attachment and preserves the invite only in memory', async (
   expect(f.cowork.createRoom).toHaveBeenCalledTimes(1);
 });
 
-describe('Owner hexadecimal CID equality', () => {
-  const cid = 'abcdef01'.repeat(8);
+describe('Owner address equality', () => {
+  const cid = agentId('Owner') + '@' + 'abcdef01'.repeat(8);
+  const upperCid = agentId('Owner') + '@' + 'ABCDEF01'.repeat(8);
   function ownerFixture(configured: string, native: string, role = 'Owner', seatState = 'active') {
     const f = fixture();
     f.cowork.acceptInvite = vi.fn(async (id) => {
@@ -318,7 +348,7 @@ describe('Owner hexadecimal CID equality', () => {
     const engine = () => new RoomLayout(f.file, f.cowork, f.supervisor, owner);
     return { ...f, engine };
   }
-  it.each([[cid, cid.toUpperCase()], [cid.toUpperCase(), cid], [cid, 'AbCdEf01'.repeat(8)]])
+  it.each([[cid, upperCid], [upperCid, cid], [cid, agentId('Owner') + '@' + 'AbCdEf01'.repeat(8)]])
     ('admits equivalent CID casing and reopens without admission or assignment replay', async (configured, native) => {
       const f = ownerFixture(configured, native);
       await f.engine().create(scopedDefinition(), 'operator');
@@ -329,9 +359,9 @@ describe('Owner hexadecimal CID equality', () => {
       expect(f.supervisor.assign).toHaveBeenCalledTimes(2);
     });
   it.each([
-    ['different identity', '12345678'.repeat(8), 'Owner', 'active'],
-    ['different role', cid.toUpperCase(), 'owner', 'active'],
-    ['removed seat', cid.toUpperCase(), 'Owner', 'removed'],
+    ['different identity', agentId('owner') + '@' + 'abcdef01'.repeat(8), 'Owner', 'active'],
+    ['different role', upperCid, 'owner', 'active'],
+    ['removed seat', upperCid, 'Owner', 'removed'],
   ])('rejects %s before assignment', async (_label, native, role, state) => {
     const f = ownerFixture(cid, native, role, state);
     await f.engine().create(scopedDefinition(), 'operator');
@@ -449,4 +479,55 @@ describe('sealed Role labels for agent names', () => {
       { label: undefined, source: 'template_ref' }, { label: 'architect', source: 'room_role' },
       { label: 'architect', source: 'participant_key' }]);
   });
+});
+
+it('stops before each effect without marking a denied attempt uncertain, then resumes only missing work',async()=>{
+ const {file,cowork,supervisor}=fixture();
+ const effects:string[]=[];
+ let denied='spawn:doctor';
+ const engine=new RoomLayout(file,cowork,supervisor,undefined,undefined,async (_state,effect)=>{
+  effects.push(effect);
+  if(effect===denied)throw Error('recheck');
+ });
+ await engine.create(definition(),'local');
+ await expect(engine.activate('local','product')).rejects.toThrow('recheck');
+ expect(engine.snapshot().uncertain).toBeUndefined();
+ expect(supervisor.spawn).toHaveBeenCalledTimes(1);
+ expect(cowork.createRoom).not.toHaveBeenCalled();
+ denied='assignment:product:doctor';
+ await expect(engine.activate('local','product')).rejects.toThrow('recheck');
+ expect(engine.snapshot().uncertain).toBeUndefined();
+ expect(supervisor.spawn).toHaveBeenCalledTimes(2);
+ expect(supervisor.assign).toHaveBeenCalledTimes(1);
+ denied='';
+ await Promise.all([engine.activate('local','product'),engine.activate('local','product')]);
+ expect(supervisor.spawn).toHaveBeenCalledTimes(2);
+ expect(supervisor.assign).toHaveBeenCalledTimes(2);
+ expect(cowork.createRoom).toHaveBeenCalledTimes(1);
+ expect(effects).toContain('create:product');
+});
+
+it('carries the same admission from the layout mutation to the seat launcher',async()=>{
+ const {file,cowork,supervisor}=fixture();
+ const check=vi.fn(()=>{throw Error('seat changed')});
+ const engine=new RoomLayout(file,cowork,supervisor,undefined,undefined,async (_state,effect)=>{
+   if(effect.startsWith('spawn:'))return check;
+ });
+ supervisor.spawn.mockImplementationOnce(async (...args:unknown[])=>{
+   const recheck=args[4] as ()=>void;
+   recheck();
+   throw Error('missing admission');
+ });
+ await engine.create(definition(),'local');
+ await expect(engine.activate('local','product')).rejects.toThrow('seat changed');
+ expect(check).toHaveBeenCalledOnce();
+ expect(cowork.createRoom).not.toHaveBeenCalled();
+});
+
+it('launches the template checked under the room lock',async()=>{
+ const {layout,supervisor}=fixture();
+ const choice={brain:{inline:{harness:'codex',model:'chosen'}},role:{inline:{}}};
+ await layout.create(definition(),'local',{}, {architect:choice,doctor:choice});
+ await layout.activate('local','product');
+ for(const args of supervisor.spawn.mock.calls as unknown[][])expect(args[2]).toEqual(choice);
 });

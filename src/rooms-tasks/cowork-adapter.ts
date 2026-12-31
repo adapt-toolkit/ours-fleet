@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 /**
  * Typed client for the ours-cowork v1 gateway management protocol.
  *
@@ -77,6 +78,7 @@ export interface CoworkAdapter {
     role: string;
     expected_cid: string;
   }): Promise<CoworkInviteAcceptResult>;
+  admitLocal(roomId: string, opts: { identity: string; role: string }): Promise<CoworkInviteAcceptResult>;
   issueInvite(roomId: string, opts: {
     mode?: 'one_time' | 'public';
     role: string;
@@ -100,6 +102,11 @@ export interface CoworkAdapter {
   closeRoom(roomId: string): Promise<void>;
   deleteRoom(roomId: string): Promise<void>;
   getSeats(roomId: string): Promise<CoworkSeatInfo[]>;
+  /**
+   * Remove this identity's active or pending seat (`room.participant.remove`). Resolves with whether a seat was removed;
+   * an identity with no seat is already out of the room.
+   */
+  removeParticipant?(roomId: string, identity: string): Promise<{ removed: boolean }>;
   recoverRoom(roomId: string): Promise<CoworkRoomInfo>;
 }
 
@@ -172,6 +179,12 @@ function boolean(value: unknown, operation: string, label: string): boolean {
   return value;
 }
 
+function address(value: unknown, operation: string, field: string): string {
+  const identity = string(value, operation, field);
+  if (!OURS_ADDRESS.test(identity)) throw new CoworkProtocolError(operation, `${field} is not an identity address`);
+  return canonicalAddress(identity);
+}
+
 function seatState(value: unknown, operation: string): CoworkSeatInfo['seat_state'] {
   if (value !== 'pending' && value !== 'active' && value !== 'removed')
     throw new CoworkProtocolError(operation, 'seat state is invalid');
@@ -181,7 +194,7 @@ function seatState(value: unknown, operation: string): CoworkSeatInfo['seat_stat
 function projectSeat(value: unknown, operation: string): CoworkSeatInfo {
   const seat = object(value, operation, 'seat');
   return {
-    identity_cid: string(seat.identity, operation, 'seat.identity'),
+    identity_cid: address(seat.identity, operation, 'seat.identity'),
     display_name: string(seat.display_name, operation, 'seat.display_name'),
     invite_id: string(seat.invite_id, operation, 'seat.invite_id'),
     role: string(seat.role, operation, 'seat.role'),
@@ -212,7 +225,7 @@ function projectRoom(value: unknown, operation: string): CoworkRoomInfo {
     identity_name: string(room.identity_name, operation, 'room.identity_name'),
     // Cowork reserves an empty CID only for its durable packet_pending
     // recovery sentinel; list/show must preserve that recoverable state.
-    identity_cid: text(room.identity_cid, operation, 'room.identity_cid'),
+    identity_cid: room.identity_cid ? address(`${room.identity_agent_id}@${room.identity_cid}`, operation, 'room address') : '',
     room_name: string(room.room_name, operation, 'room.room_name'),
     state: roomState(room.state, operation),
     anonymous: room.anonymous === undefined ? false : boolean(room.anonymous, operation, 'room.anonymous'),
@@ -332,9 +345,18 @@ export function createCoworkAdapter(options: CoworkAdapterOptions = {}): CoworkA
       const state = seatState(receipt.state, 'room.accept');
       if (state === 'removed') throw new CoworkProtocolError('room.accept', 'accepted seat cannot be removed');
       return {
-        seat_cid: string(receipt.identity, 'room.accept', 'receipt.identity'),
+        seat_cid: address(receipt.identity, 'room.accept', 'receipt.identity'),
         seat_state: state,
       };
+    },
+    async admitLocal(roomId, opts) {
+      const operation = 'room.admit-local';
+      const receipt = object(await call(operation, { room_id: roomId, ...opts }), operation, 'receipt');
+      const identity = address(receipt.identity, operation, 'receipt.identity');
+      if (receipt.room_id !== roomId || receipt.state !== 'active' || receipt.role !== opts.role
+          || identity !== canonicalAddress(opts.identity))
+        throw new CoworkProtocolError(operation, 'receipt does not match the requested admission');
+      return { seat_cid: identity, seat_state: 'active' };
     },
     async issueInvite(roomId, opts) {
       const receipt = object(await call('room.invite', {
@@ -409,6 +431,21 @@ export function createCoworkAdapter(options: CoworkAdapterOptions = {}): CoworkA
       const result = await call('room.participants', { room_id: roomId });
       if (!Array.isArray(result)) throw new CoworkProtocolError('room.participants', 'result must be an array');
       return result.map((seat) => projectSeat(seat, 'room.participants'));
+    },
+    async removeParticipant(roomId, identity) {
+      const operation = 'room.participant.remove';
+      const room = object(await call('room.show', { room_id: roomId }), 'room.show', 'room');
+      if (!Array.isArray(room.seats)) throw new CoworkProtocolError('room.show', 'room.seats must be an array');
+      const wanted = canonicalAddress(identity);
+      const seat = (room.seats as unknown[]).map(value => object(value, 'room.show', 'seat')).find(value =>
+        typeof value.identity === 'string' && canonicalAddress(value.identity) === wanted
+        && ['active', 'pending'].includes(String(value.state ?? value.seat_state)));
+      if (!seat) return { removed: false };
+      const participant = string(seat.participant_id, 'room.show', 'seat.participant_id');
+      const receipt = object(await call(operation, { room_id: roomId, participant }), operation, 'receipt');
+      if (receipt.participant_id !== participant)
+        throw new CoworkProtocolError(operation, 'receipt does not match the requested removal');
+      return { removed: true };
     },
     async setRoleCommands(roomId, opts) {
       const result = await call('room.command.role.set', {

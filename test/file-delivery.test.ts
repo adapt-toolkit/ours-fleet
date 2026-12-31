@@ -1,4 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import {codexAdapter} from '../src/harness/codex.js';
+import '../src/harness/claude-code.js';
+import '../src/harness/hermes.js';
+import {registerAdapter} from '../src/harness/registry.js';
 import fs from 'node:fs';
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, linkSync, rmSync, appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -107,7 +111,22 @@ linuxIt('Fleet private state is refused by provided path before approval and by 
  expect(approvals).toBe(0);
  await expect(handler({path:'alias/token'},extra(),files)).rejects.toThrow('PRIVATE_STATE_CANNOT_BE_SENT');expect(approvals).toBe(1);expect(copies).toBe(0);
 });
-it.each([['codex','tmux'],['claude-code','tmux'],['gemini','acp'],['opencode','acp']])('unsupported backend %s/%s gets a precise result, never a read',async(harness,session)=>{
+it('enables current chat files only for the transports declared by a registered harness', async()=>{
+ const harness='file-transfer-fixture';
+ const role={harness,session:'acp' as const,permissions:policy};
+ const sender=vi.fn(async()=>{throw Error('test delivery reached');});
+ const fail=vi.fn(async()=>{throw Error('unexpected read');});
+ const handler=currentChatFileHandler({role,cwd:'/work',sender:()=>sender as never,privateState:[],store:{copy:fail}});
+ const run=()=>handler({path:'test.txt'},extra(),{readChatFile:fail} as never);
+ registerAdapter({...codexAdapter,id:harness,currentChatFiles:undefined});
+ await expect(run()).rejects.toThrow('CURRENT_CHAT_DELIVERY_UNAVAILABLE');
+ expect(sender).not.toHaveBeenCalled();
+ registerAdapter({...codexAdapter,id:harness,currentChatFiles:['acp']});
+ await expect(run()).rejects.toThrow('test delivery reached');
+ expect(sender).toHaveBeenCalledOnce();
+ expect(fail).not.toHaveBeenCalled();
+});
+it.each([['codex','tmux'],['claude-code','tmux'],['gemini','acp'],['opencode','acp'],['hermes','acp'],['codex','codex-app-server']])('unsupported backend %s/%s gets a precise result, never a read',async(harness,session)=>{
  let touched=0;const fail=()=>{touched++;throw Error('unexpected');};
  const handler=currentChatFileHandler({role:{harness,session,permissions:policy} as never,cwd:'/work',sender:()=>fail as never,privateState:[],store:{copy:fail as never}});
  await expect(handler({path:'x'},extra(),{readChatFile:fail} as never)).rejects.toThrow(`CURRENT_CHAT_DELIVERY_UNAVAILABLE: sending a file to this chat requires a Codex or Claude ACP session; this Agent runs ${harness}/${session}. Pass contact to send through Ours instead`);
@@ -188,6 +207,18 @@ it.each(['ask','auto'] as const)('resolved restricted %s retains the Owner decis
  void sending.catch(()=>{});
  for(let i=0;i<100&&!s.conversationPage({}).events.some(e=>e.kind==='permission.requested');i++)await new Promise(r=>setTimeout(r,5));
  const requested=s.conversationPage({}).events.find(e=>e.kind==='permission.requested')!;expect(requested).toBeDefined();expect(copies).toBe(0);
+ expect(s.respondPermission(requested.permissionId!,'send')).toBe(true);await sending;expect(copies).toBe(1);
+ await s.interrupt();await task;
+});
+
+it.each(['ask','auto'] as const)('scheduled report with restricted %s retains the Owner decision despite configured allow',async mode=>{
+ const {s}=await live({fleetMode:mode,nativeMode:mode==='ask'?'read-only':'agent'});const task=s.submitPrompt('block 20000',{origin:{kind:'self-reminder',eventId:'rev_test',reminderId:'rem_test',revision:1}});
+ for(let i=0;i<100&&s.snapshot().readiness!=='running';i++)await new Promise(r=>setTimeout(r,5));
+ let copies=0;
+ const sending=s.sendFileToChat({path:'deliverables/x'},signal(),async b=>{copies++;return {id:randomUUID(),name:'x',mimeType:'text/plain',size:1,sha256:'x',...b};},policy);
+ void sending.catch(()=>{});
+ for(let i=0;i<100&&!s.conversationPage({}).events.some(e=>e.kind==='permission.requested');i++)await new Promise(r=>setTimeout(r,5));
+ const requested=s.conversationPage({}).events.find(e=>e.kind==='permission.requested')!;expect(requested?.payload).toMatchObject({title:'Send file to this ACP chat: deliverables/x'});expect(copies).toBe(0);
  expect(s.respondPermission(requested.permissionId!,'send')).toBe(true);await sending;expect(copies).toBe(1);
  await s.interrupt();await task;
 });
@@ -281,4 +312,38 @@ it('full access holds the tool boundary during copy and releases it before monit
   expect((await wake).safeBoundary).toMatchObject({state:'after_tool',activeToolCount:0});
   expect(s.snapshot().activity?.activeToolCalls).toBe(0);
  } finally {release();await sending.catch(()=>{});await s.interrupt();await task;}
+});
+it('Assistant staging asks once and never emits a second file into ACP',async()=>{
+ const {s}=await live();ownerSends(s);const {task}=await running(s);
+ try {
+  const attachment=await s.sendFileToChat({path:'x'},signal(), async b=>({...b,id:'stage',name:'file',size:1,mimeType:'text/plain',sha256:'x'}),policy,'stage');
+  expect(attachment.id).toBe('stage');
+  expect(s.conversationPage({}).events.some(e=>e.kind==='file.attached')).toBe(false);
+ }finally{await s.interrupt();await task}
+});
+
+it('downloads check exact publication without decoding unrelated message bodies',async()=>{
+ const state=temp(),dir=join(state,'.conversation');mkdirSync(dir);
+ const file=join(dir,'events-000001.jsonl');
+ const attachment={id:randomUUID(),name:'report',mimeType:'text/plain',sha256:'a'.repeat(64),size:5,...binding};
+ const event={kind:'file.attached',source:'agent',...binding,payload:{attachment}};
+ const text=JSON.stringify(event);
+ const noise=Array.from({length:5000},(_,i)=>JSON.stringify({kind:'message.chunk',seq:i+2,payload:{text:'noise '+i}})).join('\n');
+ writeFileSync(file,text+'\n'+noise+'\n');
+ let parsed=0;const parse=JSON.parse;
+ try{
+  JSON.parse=((...args:Parameters<typeof JSON.parse>)=>{if(args[0].includes('noise '))parsed++;return parse(...args);}) as typeof JSON.parse;
+  expect(await conversationHasAttachment(state,attachment)).toBe(true);
+  expect(parsed).toBe(0);
+ }finally{JSON.parse=parse;}
+ // Split the UUID across the reverse read boundary. Neither half alone
+ // contains the token; the retained leading fragment must complete it.
+ const suffix=text.length-text.indexOf(attachment.id)-12;
+ writeFileSync(file,text+'\n'+'x'.repeat(256*1024-suffix-2)+'\n');
+ expect(await conversationHasAttachment(state,attachment)).toBe(true);
+ expect(await conversationHasAttachment(state,{...attachment,name:'wrong'})).toBe(false);
+ writeFileSync(file,text.replace('file.attached','file.\\u0061ttached').replace(attachment.id,'\\u00'+attachment.id.charCodeAt(0).toString(16)+attachment.id.slice(1))+'\n');
+ expect(await conversationHasAttachment(state,attachment)).toBe(true);
+ writeFileSync(file,JSON.stringify({...event,source:'owner_admin_console'})+'\n'+JSON.stringify({...event,turnId:'wrong'})+'\n'+JSON.stringify({...event,kind:'message.chunk'})+'\n');
+ expect(await conversationHasAttachment(state,attachment)).toBe(false);
 });

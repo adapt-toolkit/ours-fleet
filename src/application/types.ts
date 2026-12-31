@@ -15,18 +15,35 @@ export interface ResolvedRoleView {
   cwd?: string;
   /** Absent when native terminal permissions are not controlled or observed by Fleet. */
   permissions?: CommonPermissions;
+  savedAccess?:import('../permission-status.js').PermissionStatus['saved'];
+  approvalSource?: import('../config.js').ApprovalSource;
   nativeRuntime?: { approval?: string; permissionMode?: string; sandbox?: string };
   oversee?: Array<{ agent: string; interval: string }>;
 }
 
 export interface RoleRecord {
   /** Independent native runtime; mail is addressed by CID, never a managed supervisor. */
-  nativeParticipation?: { harness: 'claude' | 'codex'; cid: string };
+  /** nativeId: the exact native session (Claude session UUID, Codex thread id) this participant is. */
+  nativeParticipation?: { harness: 'claude' | 'codex'; cid: string; nativeId?: string; generation?: string };
   id: string;
   lifetime: RoleLifetime;
   configured: boolean;
   /** Read-only display ownership; never authorizes lifecycle operations. */
   taskId?: string;
+  /** The mission created this member itself (its taskId is fixed at launch); it is never attached or detached. */
+  missionOwned?: true;
+  /** An attach/detach in progress or settled for a session that joined a mission later (see session-missions.ts). */
+  missionAssociation?: { taskId: string; state: 'joining' | 'attached' | 'leaving' | 'unwinding' };
+  /** The mission this session was last in, for its history row. */
+  lastMissionId?: string;
+  /** A session started in Ours: kept when its worker ends and started again with the same identity and context. */
+  durableSession?: true;
+  /** `false` when this session's harness cannot continue a conversation (Hermes): Start begins a new one. */
+  contextResume?: false;
+  /** Native sessions: `hosted` when Fleet runs it (a resume from Ours), `external` when its terminal or app does. */
+  nativeRuntime?: 'hosted' | 'external';
+  /** Native sessions: where it runs, as its own client reports it; absent when unknown. */
+  nativeClient?: 'terminal' | 'claude-app' | 'codex-app';
   config?: ResolvedRoleView;
   stateRef?: { lifetime: 'permanent' | 'temporary' };
   stateHealth: 'present' | 'missing' | 'corrupt';
@@ -68,9 +85,16 @@ export interface RoleStatus {
     evidence: 'authoritative' | 'inferred';
     sessionId?: string;
     lastError?: string;
+    errorCode?: import('./errors.js').FleetErrorCode;
+    alive?: boolean;
+    launchModel?: string;
+    activePromptSource?: SessionSnapshot['activePromptSource'];
     pendingPermissionId?: string;
     protocolVersion?: number;
     features?: string[];
+    generation?:string;
+    confirmed?:SessionSnapshot['confirmed'];
+    runningHarness?:string;
     runtimeModel?: SessionSnapshot['runtimeModel'];
     reasoningEffort?: SessionSnapshot['reasoningEffort'];
     permissionMode?: SessionSnapshot['permissionMode'];
@@ -87,6 +111,8 @@ export interface RoleStatus {
     };
   };
   restart: {
+    startupFailure?: 'permissions' | 'adapter';
+    updatedAt?: string;
     circuit: 'closed' | 'open';
     consecutiveImmediateFailures: number;
     nextDelayMs: number;

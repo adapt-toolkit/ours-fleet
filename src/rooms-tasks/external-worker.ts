@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV } from '../fleet-proxy.js';
 import type { FleetAuditPresentation } from '../fleet-command-audit.js';
 import { controlRequest } from '../session/control.js';
+import { FLEET_EXTERNAL_WORKER_ENV } from '../external-worker-fence.js';
 import { SessionControlError } from '../session/types.js';
 
 /** Lifecycle-only return path for a trusted worker; never authorizes a fresh Fleet attempt. */
@@ -61,9 +62,10 @@ export function launchFleetWorker(
 ): Promise<void> {
   const cli = [binPath, ...args, ...(configPath ? ['-c', configPath] : [])];
   const env = fleetWorkerEnv();
+  const safeOperation = operation.replace(/[^A-Za-z0-9_.-]/g, '-');
+  env[FLEET_EXTERNAL_WORKER_ENV] = safeOperation; // registers the run; see external-worker-fence.ts
   const inherited = Object.entries(env).map(([key, value]) => `${key}=${value}`);
   const suffix = randomUUID().slice(0, 8);
-  const safeOperation = operation.replace(/[^A-Za-z0-9_.-]/g, '-');
   return new Promise((resolve, reject) => {
     if (process.env.OURS_FLEET_SUPERVISOR !== 'none' && process.platform === 'linux') {
       execFile('systemd-run', [

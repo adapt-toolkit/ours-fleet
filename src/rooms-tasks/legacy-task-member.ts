@@ -1,3 +1,5 @@
+import { establishedConversation } from '../session/retained-conversation.js';
+import { canonicalAddress } from '../ours-address.js';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -34,8 +36,7 @@ async function verifyIdentity(name: string, cid: string, env: NodeJS.ProcessEnv)
     credentialPath: profile.credentialPath, sessionMode: 'external', env: {}, leaseToken: `task-migration-${randomUUID()}` });
   try {
     const identities = await client.listIdentities();
-    const found = identities.find(value => value.name === name);
-    if (!found || !('cid' in found) || found.cid.toLowerCase() !== cid.toLowerCase())
+    if (!identities.some(value => canonicalAddress(value.address) === canonicalAddress(cid)))
       throw Error('LEGACY_TASK_MEMBER_IDENTITY_MISMATCH');
   } finally { try { await client.releaseLease(); } finally { await client.close(); } }
 }
@@ -89,20 +90,21 @@ export async function adoptLegacyTaskMember(
     const launch = JSON.parse(bounded(join(stateRoot(), 'private-ours', 'launches', binderKey('temporary', name) + '.json')));
     if (!seat.identity_cid || state.name !== name || state.daemon !== profile.expectedInstanceId
         || state.lifetime !== 'temporary' || state.action !== owner.creationActionId
-        || state.cid?.toLowerCase() !== seat.identity_cid.toLowerCase()
+        || canonicalAddress(state.cid ?? '') !== canonicalAddress(seat.identity_cid ?? '')
         || !['READY', 'SERVING', 'RECOVERING'].includes(state.phase)
         || instance.role !== name || instance.temporary !== true || instance.instance !== state.instance
         || externalOwner.instance !== state.instance || typeof externalOwner.token !== 'string' || !externalOwner.token
         || state.room?.id !== owner.roomId || state.room.cid !== owner.roomIdentityCid
-        || state.room.agentCid.toLowerCase() !== seat.identity_cid.toLowerCase() || state.room.action !== seat.invite_id
+        || canonicalAddress(state.room.agentCid ?? '') !== canonicalAddress(seat.identity_cid ?? '') || state.room.action !== seat.invite_id
         || launch.role !== name || launch.identity !== name || launch.action !== owner.creationActionId)
       throw Error('LEGACY_TASK_MEMBER_RUNTIME_NOT_RESUMABLE');
-    const sessionPath = join(dir, role.session === 'codex-app-server' ? '.session-id' : '.acp-session-id');
-    if (!bounded(sessionPath).trim()) throw Error('LEGACY_TASK_MEMBER_CONVERSATION_MISSING');
+    const retained = establishedConversation(dir, role.session);
     if (deps.verifyIdentity) await deps.verifyIdentity(name, seat.identity_cid);
     else await verifyIdentity(name, seat.identity_cid, env);
     assertMemberNotPermanent(name);
-    if (bounded(rolePath) !== roleBytes || JSON.stringify(readTempSupervisor(dir)) !== JSON.stringify(supervisor))
+    const current = establishedConversation(dir, role.session);
+    if (current.runner !== retained.runner || current.conversation !== retained.conversation
+        || bounded(rolePath) !== roleBytes || JSON.stringify(readTempSupervisor(dir)) !== JSON.stringify(supervisor))
       throw Error('LEGACY_TASK_MEMBER_STATE_CHANGED');
     // Crash after this write is healed by retrying the same stopped adoption.
     startup.task_id = owner.taskId;

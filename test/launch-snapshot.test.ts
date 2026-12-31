@@ -39,7 +39,7 @@ describe('sealed room launch snapshots', () => {
     expect(readFileSync(file, 'utf8')).not.toContain('secret-unrelated');
   });
 
-  it('fails closed on missing, corrupt, or permission-weakened sealed state', () => {
+  it('fails closed on missing or corrupt sealed state and reads 0644/0664 snapshots (M1)', () => {
     const hash = sealLaunchSnapshot({ Used: definitions.Used });
     const file = join(root, '.ours-fleet', 'launch-snapshots', `${hash}.json`);
     writeFileSync(file, '{}\n');
@@ -47,19 +47,23 @@ describe('sealed room launch snapshots', () => {
     rmSync(file);
     expect(() => readLaunchSnapshot(hash)).toThrow();
     const restored = sealLaunchSnapshot({ Used: definitions.Used });
-    chmodSync(join(root, '.ours-fleet', 'launch-snapshots', `${restored}.json`), 0o644);
-    expect(() => readLaunchSnapshot(restored)).toThrow(/unsafe ownership or permissions/);
+    for (const mode of [0o644, 0o664]) {
+      chmodSync(join(root, '.ours-fleet', 'launch-snapshots', `${restored}.json`), mode);
+      expect(readLaunchSnapshot(restored)).toBeTruthy();
+    }
   });
 
-  it('refuses unsafe directories and corrupt pre-existing content before reuse', () => {
+  it('refuses symlinked directories and corrupt pre-existing content before reuse; accepts 0755/0775 (M1)', () => {
     const dir = join(root, '.ours-fleet', 'launch-snapshots');
-    mkdirSync(dir, { recursive: true, mode: 0o755 });
-    expect(() => sealLaunchSnapshot({ Used: definitions.Used })).toThrow(/unsafe ownership or permissions/);
-    rmSync(dir, { recursive: true });
+    for (const mode of [0o755, 0o775]) {
+      mkdirSync(dir, { recursive: true, mode }); chmodSync(dir, mode);
+      expect(sealLaunchSnapshot({ Used: definitions.Used })).toMatch(/^[a-f0-9]{64}$/);
+      rmSync(dir, { recursive: true });
+    }
     const elsewhere = join(root, 'elsewhere');
     mkdirSync(elsewhere);
     symlinkSync(elsewhere, dir);
-    expect(() => sealLaunchSnapshot({ Used: definitions.Used })).toThrow(/unsafe ownership or permissions/);
+    expect(() => sealLaunchSnapshot({ Used: definitions.Used })).toThrow(/unsafe ownership/);
     rmSync(dir);
     const hash = sealLaunchSnapshot({ Used: definitions.Used });
     writeFileSync(join(root, '.ours-fleet', 'launch-snapshots', `${hash}.json`), '{}\n');

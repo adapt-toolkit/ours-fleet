@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { agentDir } from '../../src/paths.js';
 import { makeFleetBackend } from '../../src/supervisor/fleet.js';
-import { StructuredLogService } from '../../src/application/log-service.js';
+import { StructuredLogService, redactLogLine } from '../../src/application/log-service.js';
 import { join } from 'node:path';
 
 describe('per-member structured logs under the shared parent', () => {
@@ -18,4 +18,10 @@ describe('per-member structured logs under the shared parent', () => {
     expect(query).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(page)).not.toContain('fixture-private-value');
   });
+});
+
+it('redacts quoted and prefixed credentials and keeps bare secrets free of replacement offsets', () => {
+  const text = JSON.stringify({ authorization:'Bearer private value', access_token:'private', botToken:'private', capability:'private' });
+  expect(redactLogLine(text).text).toBe(JSON.stringify({ authorization:'[REDACTED]', access_token:'[REDACTED]', botToken:'[REDACTED]', capability:'[REDACTED]' }));
+  expect(redactLogLine('API_KEY=private ours_1234567890123456').text).toBe('API_KEY=[REDACTED] [REDACTED]');
 });

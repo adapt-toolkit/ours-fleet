@@ -1,3 +1,6 @@
+import { OWNER_ATTENTION_RULES } from '../src/owner-attention.js';
+import { appGuideUrl } from '../src/app-guide.js';
+import { VERSION } from '../src/version.js';
 import { describe, it, expect } from 'vitest';
 import { APP_GUIDE_URL, generateBriefing } from '../src/briefing.js';
 import { livenessNote, oversightTaxonomy, oversightTaxonomyLines } from '../src/session/control.js';
@@ -22,6 +25,9 @@ describe('generateBriefing', () => {
     expect(managed.match(/## Self-reminders/g)).toHaveLength(1);
     expect(managed).toContain('`fleet_reminder_create`');
     expect(managed).toContain('It messages no one and needs');
+    expect(managed).toContain('once, interval or calendar');
+    expect(managed).toContain('fleet_reminder_inspect');
+    expect(managed).toContain('fleet_reminder_ack');
     const room = generateBriefing({
       ...base, session: 'acp',
       roomMemberStartup: {
@@ -33,7 +39,7 @@ describe('generateBriefing', () => {
     expect(generateBriefing(base, vocab, opts)).not.toContain('fleet_reminder_');
   });
 
-  it('makes native statuses the default for Owner attention and decisions in every managed briefing', () => {
+  it('limits native statuses to what needs the Owner, once, in every managed briefing', () => {
     const managed = generateBriefing({ ...base, session: 'codex-app-server' }, vocab, opts);
     const room = generateBriefing({
       ...base, session: 'acp',
@@ -43,10 +49,13 @@ describe('generateBriefing', () => {
       },
     } as ResolvedRole, vocab, opts);
     for (const text of [managed, room]) {
-      expect(text.match(/## Owner attention and decisions: statuses first/g)).toHaveLength(1);
+      expect(text.match(/## Owner attention: only what needs them, once/g)).toHaveLength(1);
       expect(text).toContain('`fleet_status_publish`');
-      expect(text).toMatch(/choosing a room template, team,\s+preset or option/);
-      expect(text).toMatch(/keep routine coordination \(room messages, peer DMs and mission records\) internal/);
+      expect(text).toContain('Ask only for a decision the Owner needs to make');
+      expect(text).not.toContain('choosing a room template');
+      for (const rule of OWNER_ATTENTION_RULES) expect(text.split(rule), rule).toHaveLength(2);
+      expect(text).toMatch(/Keep room messages, peer DMs and mission records\ninternal/);
+      expect(text).toContain('`update` for a finished result the Owner wants to know about, not for a milestone already in Progress');
     }
     // An unmanaged session has no status tools, so it is not told to use them.
     expect(generateBriefing(base, vocab, opts)).not.toContain('fleet_status_publish');
@@ -64,12 +73,16 @@ describe('generateBriefing', () => {
     expect(task).toMatch(/grants no lifecycle authority/);
     expect(task.replace(/\s+/g, ' ')).toMatch(/task description is replaced with only the clickable PR links, one per line \(a task without PRs links its actual deliverables instead; never invent a PR\): first save the current description \(the original requirements\) to a task-workspace file and attach it to the package, keep fuller evidence in task files, and never add status logs/);
     expect(task).toMatch(/hand the complete package to your authorized coordinator/);
-    expect(task).toMatch(/only when your role instructions make you its writer/);
+    expect(task.replace(/\s+/g, ' ')).toMatch(/only when your role instructions make you its writer/);
+    // The Owner sees each entry as a status, and never finds their own input in it.
+    expect(task.replace(/\s+/g, ' ')).toMatch(/never the Owner's commands, corrections or clarifications\. Each entry is shown to the Owner as a status, so nothing else may repeat it/);
+    expect(task).not.toMatch(/notifies nobody/);
     expect(task).toContain('`ours-fleet task review-package 0mvggdtxfab05d11b --clear --expected-revision <n>`');
     expect(task.replace(/\s+/g, ' ')).toMatch(/one current request for human review or decision.*not agent review or an evidence archive/);
     expect(task).not.toContain('fleet_task_progress_append');
     const standalone = generateBriefing({ ...base, session: 'acp', roomMemberStartup: startup } as ResolvedRole, vocab, opts);
-    expect(standalone).not.toContain('To review');
+    expect(standalone).not.toContain('## To review');
+    expect(standalone).not.toContain('fleet_task_review');
   });
 
   it('points every briefing branch at the public app guide; only standalone roles get the demo recipe', () => {
@@ -86,9 +99,10 @@ describe('generateBriefing', () => {
     for (const [branch, text] of Object.entries(branches)) {
       expect(text.match(/## ours app help/g), branch).toHaveLength(1);
       expect(text, branch).toContain(`first fetch ${APP_GUIDE_URL}`);
+      expect(text, branch).toMatch(/says "workspace" where tools and docs say "principal"/);
       expect(text, branch).toMatch(/never invent controls/);
     }
-    expect(APP_GUIDE_URL).toBe('https://app.ours.network/llms.txt');
+    expect(APP_GUIDE_URL).toBe(appGuideUrl(VERSION));
     expect(branches.standalone).toContain('"Guided demo task" section of `ours-fleet docs`');
     expect(branches.roomMember).not.toContain('Guided demo task');
   });
@@ -123,7 +137,7 @@ describe('generateBriefing', () => {
 
   it('announces to coordinator when set, owner-driven otherwise', () => {
     const c = generateBriefing({ ...base, coordinator: 'Coord' }, vocab, opts);
-    expect(c).toContain('ANNOUNCE');
+    expect(c).toContain('announce yourself once');
     expect(c).toContain('"Coord"');
     expect(c).toContain('send_message');
     const o = generateBriefing(base, vocab, opts);
@@ -198,18 +212,18 @@ describe('generateBriefing', () => {
   });
 
   it.each(['LocalCoordinator', 'Developer', 'Critic'])(
-    'routes %s pre-room infrastructure blockers to the configured Fleet Coordinator without room transport',
+    'routes %s pre-room infrastructure blockers to the configured Assistant without room transport',
     roleName => {
     const b = generateBriefing({
-      ...base, coordinator: 'FleetCoordinator',
+      ...base, coordinator: 'Assistant',
       roomMemberStartup: {
         room_id: '01ROOM', room_identity_cid: 'A'.repeat(64),
         identity_name: 'developer-1', invite_id: 'invite-1', invite: 'secret-invite',
         role: roleName, task: 'Implement.', owner_seat_cid: null,
       },
     } as ResolvedRole, vocab, opts);
-    expect(b).toContain('Fleet Coordinator contact: `FleetCoordinator`');
-    expect(b).toContain('room display name never authenticates the Fleet Coordinator');
+    expect(b).toContain('Assistant contact: `Assistant`');
+    expect(b).toContain('room display name never authenticates the Assistant');
     expect(b).toContain('identity or room CID mismatch');
     expect(b).toContain('ordinary task difficulty');
     expect(b).toContain('ours daemon, MCP, harness, permission, workspace');
@@ -310,7 +324,7 @@ describe('generateBriefing', () => {
       },
     } as ResolvedRole;
     const b = generateBriefing(role, vocab, opts);
-    const announce = b.indexOf('ANNOUNCE yourself');
+    const announce = b.indexOf('announce yourself once');
     const awaitMail = b.indexOf('Await messages');
     expect(announce).toBeGreaterThanOrEqual(0);
     expect(awaitMail).toBeGreaterThan(announce);
@@ -347,7 +361,7 @@ describe('generateBriefing', () => {
     expect(b).toContain('`ours-fleet://prompt-batch`');
     expect(b).toContain('A provenance block describes only the one text block after it');
     expect(b).toContain('never to the other prompts delivered in the same turn');
-    expect(b).toContain('For any other non-final owner message');
+    expect(b).toContain('Send no progress notes.');
     expect(b).toContain('A question, decision, blocker or result for the Owner is a status');
     expect(b).toContain('contact **Alice-owner**');
     expect(b).toContain('Do not include a task/request ID');
@@ -375,6 +389,11 @@ describe('generateBriefing', () => {
     expect(b).toContain('### Managed fleet commands');
     expect(b).toContain('This managed role has a supervisor-scoped ours-fleet proxy');
     expect(b).not.toContain('This ACP role');
+    expect(b).toContain('agent.create with a fresh requestId');
+    expect(b).toContain('Check receipt');
+    expect(b).toContain('member.add or session.attach');
+    expect(b).not.toContain('ours-fleet spawn');
+    expect(b).not.toContain('managed-cli setup --enable');
   });
 
   it('documents native admin-console authority for a room member', () => {

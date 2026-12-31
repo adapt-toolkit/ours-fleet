@@ -1,3 +1,4 @@
+import { describePermissionMode } from './permissions.js';
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import type {
@@ -54,7 +55,7 @@ export interface AgentLaunchConfiguration {
   /** Present only for temporary agents; prompt bodies are never presented. */
   loops?: {
     source: 'agent-template' | 'cli' | 'omitted';
-    policy: 'skip-if-busy';
+    policy: 'coalesce-on-idle' | 'skip-if-busy';
     entries: Array<{
       name: string; enabled: boolean; intervalMs: number; initialDelayMs: number; jitterMs: number;
       prompt: { bytes: number; sha256: string };
@@ -129,7 +130,7 @@ export function summarizeResolvedLaunch(role: ResolvedRole, origins: {
     } } : {}),
     ...(role.temporaryLoopSource ? { loops: {
       source: role.temporaryLoopSource,
-      policy: 'skip-if-busy' as const,
+      policy: 'coalesce-on-idle' as const,
       entries: (role.temporaryLoops ?? role.loops ?? []).map(loop => ({
         name: loop.name, enabled: loop.enabled, intervalMs: loop.intervalMs,
         initialDelayMs: loop.initialDelayMs, jitterMs: loop.jitterMs,
@@ -182,7 +183,8 @@ function mandatoryComponents(configuration: AgentLaunchConfiguration): string[] 
     configuration.effort ? `effort ${markdownProse(configuration.effort)}` : undefined,
     `approval=${configuration.approval}, filesystem=${configuration.filesystem}`
       + (configuration.unattended ? `, unattended=${configuration.unattended}` : ''),
-    `mode ${configuration.permissionMode.fleetMode}/${markdownProse(configuration.permissionMode.nativeMode)}`,
+    describePermissionMode(configuration.harness,configuration.permissionMode) ??
+      `mode ${configuration.permissionMode.fleetMode}/${markdownProse(configuration.permissionMode.nativeMode)}`,
   ].filter((part): part is string => Boolean(part));
 }
 
@@ -203,7 +205,7 @@ function optionalComponents(configuration: AgentLaunchConfiguration): string[] {
           ? `temporary loops disabled (source ${configuration.loops.source})`
           : `temporary loops ${configuration.loops.entries.map(loop => `${loop.name}:${loop.enabled ? 'enabled' : 'disabled'}`
             + ` interval=${loop.intervalMs}ms delay=${loop.initialDelayMs}ms jitter=${loop.jitterMs}ms`
-            + ` prompt=${loop.prompt.bytes}B/${loop.prompt.sha256.slice(0, 12)}`).join(', ')}; policy skip-if-busy; source ${configuration.loops.source}`
+            + ` prompt=${loop.prompt.bytes}B/${loop.prompt.sha256.slice(0, 12)}`).join(', ')}; policy ${configuration.loops.policy}; source ${configuration.loops.source}`
       : undefined,
   ].filter((part): part is string => Boolean(part));
 }

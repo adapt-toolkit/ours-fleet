@@ -461,7 +461,7 @@ describe('removing a Done task working folder', () => {
     await refused(t.task_id, /foreign git metadata/);
     expect(workingFilesSummary(getTask(t.task_id)).state).toBe('failed');
     rmSync(join(t.workspace!.path, 'repo'), { recursive: true });
-    chmodSync(locked, 0o000);
+    chmodSync(locked, 0o755);
     const outcome = await removeTaskWorkspace(t.task_id, actor, deps);
     expect(outcome.result).toBe('removed');
     expect(workingFilesSummary(outcome.task).state).toBe('removed');

@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { agentId } from './fixtures/agent-id.mjs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -6,9 +7,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { listFeed } from '../src/statuses/status-feed.js';
 import { findStatus, markStatusSeen, publishStatus, recordAnswer, recordPermissionRequest, recordPermissionResolution, resolveSeenNotifications, statusesDir } from '../src/statuses/status-store.js';
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
-import { createTask, updateTaskMembers } from '../src/rooms-tasks/task-state.js';
+import { createTask, tasksDir, updateTaskMembers } from '../src/rooms-tasks/task-state.js';
+import { stateRoot } from '../src/paths.js';
+import { layoutRunPath } from '../src/rooms-tasks/layout-service.js';
 
-const AGENT = 'A'.repeat(64), MEMBER = 'B'.repeat(64), OUTSIDER = 'C'.repeat(64);
+const AGENT = agentId('agent') + '@' + 'a'.repeat(64), MEMBER = agentId('member') + '@' + 'b'.repeat(64), OUTSIDER = agentId('outsider') + '@' + 'c'.repeat(64);
 const at = (minute: number) => new Date(Date.UTC(2026, 11, 3, 12, minute));
 let previous: string | undefined, root: string;
 beforeEach(() => { previous = process.env.OURS_FLEET_HOME; root = mkdtempSync(join(tmpdir(), 'status-eligible-')); process.env.OURS_FLEET_HOME = root; });
@@ -70,6 +73,27 @@ describe('eligible listing (filter=eligible)', () => {
   });
 });
 
+function patchTask(taskId: string, change: object) {
+  const path = join(tasksDir(), `${taskId}.json`);
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), ...change }));
+}
+/** A running layout mission: its participants are in the layout run and its attached sessions in their links. */
+function layoutMission() {
+  const task = createTask({ title: 'Layout mission', origin: { type: 'cli' }, start: false });
+  const run_id = `task-${task.task_id}`;
+  patchTask(task.task_id, { state: 'active', layout: { name: 'pair', run_id, definition_hash: 'x' } });
+  const runPath = layoutRunPath(run_id);
+  const links = join(stateRoot(), 'session-associations', 'links');
+  mkdirSync(links, { recursive: true });
+  return {
+    task, runPath,
+    saveRun: (participants: object) => writeFileSync(runPath, JSON.stringify({ version: 1, participants }), { mode: 0o600 }),
+    link: (state: string | undefined, taskId = task.task_id) => state
+      ? writeFileSync(join(links, 'attached.json'), JSON.stringify({ version: 1, roleId: 'attached', cid: AGENT, taskId, roomId: 'r', state, requestId: 'request-1', updatedAt: '' }))
+      : rmSync(join(links, 'attached.json')),
+  };
+}
+
 describe('mission scope holds its members', () => {
   it('includes statuses members published outside any mission, not their other missions\' statuses or outsiders', () => {
     const task = createTask({ title: 'Mission', origin: { type: 'cli' }, start: false });
@@ -80,6 +104,61 @@ describe('mission scope holds its members', () => {
     publishStatus({ identityCid: OUTSIDER, role: 'x' }, { kind: 'update', title: 'outsider', body: '' }, at(4));
     expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.filter(item => !item.projected).map(item => item.status_id))
       .toEqual([bound.status_id, loose.status_id]);
+  });
+
+  it('includes a layout mission\'s permanent agents and attached sessions while they are in it', () => {
+    const { task, saveRun, link } = layoutMission();
+    const ask = (identityCid: string, title: string, second: number) =>
+      publishStatus({ identityCid, role: title }, { kind: 'question', title, body: '', interaction: { mode: 'text' } }, at(second)).status.status_id;
+    const permanent = ask(MEMBER, 'permanent', 1), attached = ask(AGENT, 'attached', 2);
+    ask(OUTSIDER, 'outsider', 3);
+    publishStatus({ identityCid: AGENT, role: 'attached', taskId: 'task_other' }, { kind: 'alert', title: 'other mission', body: '' }, at(4));
+    const waiting = () => listFeed({ kind: 'mission', taskId: task.task_id }, { eligible: true }).open_questions;
+    expect(waiting()).toEqual([]);
+    saveRun({ permanent: { owned: false, instance: { agent: 'permanent', cid: MEMBER } } });
+    expect(waiting()).toEqual([permanent]);
+    link('joining');
+    expect(waiting()).toEqual([permanent]);
+    link('attached');
+    expect(waiting()).toEqual([permanent, attached]);
+    // An attached session belongs to its own mission only.
+    link('attached', 'task_other');
+    expect(waiting()).toEqual([permanent]);
+    link('leaving');
+    expect(waiting()).toEqual([permanent, attached]);
+    link(undefined);
+    saveRun({ permanent: { owned: false, removed: { at: at(5).toISOString() }, instance: { agent: 'permanent', cid: MEMBER } } });
+    expect(waiting()).toEqual([]);
+    expect(listFeed({ kind: 'global' }).open_questions).toEqual(expect.arrayContaining([permanent, attached]));
+  });
+
+  it('gives permanent agents and sessions back their own statuses once the layout mission has ended', () => {
+    const { task, saveRun, link } = layoutMission();
+    saveRun({ permanent: { owned: false, instance: { agent: 'permanent', cid: MEMBER } } });
+    link('attached');
+    publishStatus({ identityCid: MEMBER, role: 'permanent' }, { kind: 'alert', title: 'later work', body: '' }, at(1));
+    publishStatus({ identityCid: AGENT, role: 'attached' }, { kind: 'alert', title: 'later session', body: '' }, at(2));
+    const titles = () => listFeed({ kind: 'mission', taskId: task.task_id }).items.map(item => item.title);
+    expect(titles()).toEqual(['later work', 'later session']);
+    patchTask(task.task_id, { state: 'done' });
+    expect(titles()).toEqual([]);
+  });
+
+  it('one damaged session link leaves the other sessions and the mission\'s own statuses in place', () => {
+    const { task, link } = layoutMission();
+    link('attached');
+    for (const [name, text] of [['torn', '{'], ['no-identity', JSON.stringify({ version: 1, roleId: 'x', taskId: task.task_id, state: 'attached' })]])
+      writeFileSync(join(stateRoot(), 'session-associations', 'links', `${name}.json`), text!);
+    const attached = publishStatus({ identityCid: AGENT, role: 'attached' }, { kind: 'alert', title: 'attached', body: '' }, at(1)).status;
+    const bound = publishStatus({ identityCid: OUTSIDER, role: 'dev', taskId: task.task_id }, { kind: 'alert', title: 'bound', body: '' }, at(2)).status;
+    expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.map(item => item.status_id)).toEqual([attached.status_id, bound.status_id]);
+  });
+
+  it('stays readable when the layout run cannot be read', () => {
+    const { task, runPath } = layoutMission();
+    writeFileSync(runPath, '{');
+    const bound = publishStatus({ identityCid: AGENT, role: 'dev', taskId: task.task_id }, { kind: 'update', title: 'bound', body: '' }, at(1)).status;
+    expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.map(item => item.status_id)).toEqual([bound.status_id]);
   });
 });
 

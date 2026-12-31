@@ -1,4 +1,4 @@
-import { WorkspaceDeviceStore, WorkspaceDeviceAuthError, WorkspaceRefreshReuseError } from './workspace-devices.js';
+import { WorkspaceDeviceStore, WorkspaceDeviceAuthError } from './workspace-devices.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import type { WebSocket } from 'ws';
@@ -12,8 +12,6 @@ export interface BrowserSession {
   createdAt: number;
   lastSeenAt: number;
   absoluteExpiresAt: number;
-  /** A workspace access credential, which cannot create further device links. */
-  rotating?: boolean;
 }
 
 export interface AuthResult {
@@ -27,9 +25,13 @@ interface Ticket {
   purpose: 'events' | 'conversation';
   roleId?: string;
   expiresAt: number;
-  /** When the credential that minted this ticket stops authorizing; a socket opened with it ends then. */
-  authorizedUntil: number;
 }
+/** A linked device's authority has no end of its own; this is the last moment a date can name. */
+const NO_EXPIRY = 8_640_000_000_000_000;
+/** Headers cloudflared and Cloudflare's edge put on everything that came through a tunnel. */
+const TUNNEL_HEADERS = ['cf-ray', 'cf-connecting-ip', 'cf-visitor', 'cdn-loop', 'cf-warp-tag-id'];
+/** True for a request that was readable to whoever runs the tunnel: it carries no authority here. */
+export const throughTunnel = (headers: Record<string, unknown>): boolean => TUNNEL_HEADERS.some(name => headers[name] !== undefined);
 
 const token = (bytes = 32) => randomBytes(bytes).toString('base64url');
 const same = (a: string, b: string) => {
@@ -47,8 +49,11 @@ export class WebAuth {
   private readonly tickets = new Map<string, Ticket>();
   private readonly rates = new Map<string, { count: number; resetAt: number }>();
   private readonly transports = new Map<string, Set<() => void>>();
-  private readonly renewals = new Map<string, { sessionId: string; deadline: number }>();
   private readonly sockets = new Map<string, Set<WebSocket>>();
+  /** In memory only: how this process's own gateway names the device a sealed channel proved. */
+  private readonly deviceTokens = new Map<string, string>();
+  private readonly deviceTokenOf = new Map<string, string>();
+  private readonly deviceEnded = new Set<(id: string) => void>();
 
   constructor(
     private _origin: string,
@@ -58,6 +63,8 @@ export class WebAuth {
     private readonly access: WebAccessConfig = { version: 1, mode: 'pairing' },
     private readonly workspaceDevices?: WorkspaceDeviceStore,
     readonly appOrigin?: string,
+    /** The bound account deployment's path on appOrigin; absent for the root deployment. */
+    readonly accountBasePath?: '/nightly',
   ) {}
   get bootstrapSecret(): string { return this._bootstrapSecret; }
   get origin(): string { return this._origin; }
@@ -80,24 +87,22 @@ export class WebAuth {
     return this._bootstrapSecret;
   }
 
-  /** The configured account origin, when this request comes from it and workspace devices are enabled. */
-  accountOrigin(request: Pick<FastifyRequest, 'headers'>): string | undefined {
-    return this.workspaceDevices && this.appOrigin && request.headers.origin === this.appOrigin ? this.appOrigin : undefined;
-  }
+  /** True when this installation is bound to an account workspace, and so has a tunnel others control. */
+  get workspaceBound(): boolean { return Boolean(this.workspaceDevices && this.appOrigin); }
 
   validateBoundary(request: FastifyRequest, requireOrigin: boolean): void {
+    // Whoever runs the tunnel chooses where it leads and which Host it names. Nothing it carries
+    // readably is served, whichever listener of this process it reaches.
+    if (this.workspaceBound && throughTunnel(request.headers)) throw new FleetError('forbidden', 'this workspace answers through its sealed channel only');
     const host = request.headers.host;
     const hosts = this.allowedHosts.size ? this.allowedHosts : new Set([this.host]);
     const origins = this.allowedOrigins.size ? this.allowedOrigins : new Set([this.origin]);
     if (!host || !hosts.has(host)) throw new FleetError('forbidden',
       `This address is not configured for the fleet console. Open ${this.origin} or set --public-origin.`);
-    if(this.workspaceDevices && String(request.headers.authorization ?? '').startsWith('Bearer ') && request.headers.origin && request.headers.origin!==this.appOrigin && !origins.has(request.headers.origin))throw new FleetError('forbidden','workspace request Origin does not match configured account origin');
-    const workspaceRequest = Boolean(this.workspaceDevices) && Boolean(this.appOrigin) && request.headers.origin === this.appOrigin
-      && (String(request.headers.authorization ?? '').startsWith('Bearer ') || (request.url ?? '').split('?')[0] === '/api/v1/devices/enroll' || request.method === 'OPTIONS');
-    if (requireOrigin && !workspaceRequest && (!request.headers.origin || !origins.has(request.headers.origin)))
+    if (requireOrigin && !this.sealedDevice(request) && (!request.headers.origin || !origins.has(request.headers.origin)))
       throw new FleetError('forbidden', 'request Origin does not match the configured control-panel origin');
     const fetchSite = request.headers['sec-fetch-site'];
-    if (!workspaceRequest && fetchSite && !['same-origin', 'none'].includes(String(fetchSite)))
+    if (fetchSite && !['same-origin', 'none'].includes(String(fetchSite)))
       throw new FleetError('forbidden', 'cross-site request rejected');
   }
 
@@ -141,20 +146,18 @@ export class WebAuth {
   }
 
   authenticate(request: FastifyRequest, mutation = false): BrowserSession {
-    const authorization = String(request.headers.authorization ?? '');
-    if (authorization.startsWith('Bearer ')) {
+    if (String(request.headers.authorization ?? '').startsWith('Bearer ')) {
+      const deviceId = this.sealedDevice(request);
+      if (!deviceId) throw new WorkspaceDeviceAuthError();
       this.validateBoundary(request, mutation);
-      if(!this.workspaceDevices)throw new WorkspaceDeviceAuthError('workspace bearer credential is invalid');
-      const device = this.requireWorkspaceDevices().authenticate(authorization.slice(7));
+      const device = this.requireWorkspaceDevices().use(deviceId);
       const id = `workspace:${device.id}`;
-      // A transport opened with this credential ends when this credential does, whatever replaces it.
-      const session = { id, csrf: '', createdAt: device.createdAt, lastSeenAt: this.now(), absoluteExpiresAt: device.authorizedUntil, rotating: device.rotating };
+      const session = { id, csrf: '', createdAt: device.createdAt, lastSeenAt: this.now(), absoluteExpiresAt: NO_EXPIRY };
       this.sessions.set(id,session); this.sessionDevices.set(id,id);
       if (mutation) this.consumeRate(`mutation:${id}`,120,60000);
       return session;
     }
     this.validateBoundary(request, mutation);
-    if (this.appOrigin && request.headers.origin === this.appOrigin && !this.allowedOrigins.has(this.appOrigin)) throw new FleetError('unauthorized','workspace bearer credential required');
     const id = parseCookies(request.headers.cookie ?? '').ofs_session;
     const session = id ? this.sessions.get(id) : undefined;
     const now = this.now();
@@ -171,6 +174,19 @@ export class WebAuth {
     return session;
   }
 
+  /** The device named by this process's own gateway. The name never leaves this computer. */
+  private sealedDevice(request: Pick<FastifyRequest, 'headers'>): string | undefined {
+    const authorization = String(request.headers.authorization ?? '');
+    return authorization.startsWith('Bearer ') ? this.deviceTokens.get(authorization.slice(7)) : undefined;
+  }
+  /** For the gateway only: the credential that stands for a device whose channel is open now. */
+  deviceToken(id: string): string {
+    if (!this.workspaceDevices?.valid(id)) throw new WorkspaceDeviceAuthError();
+    let value = this.deviceTokenOf.get(id);
+    if (!value) { value = token(); this.deviceTokenOf.set(id, value); this.deviceTokens.set(value, id); }
+    return value;
+  }
+
   /** Check a transport's opening lease without refreshing cookie idle activity. */
   sessionValid(session: Pick<BrowserSession, 'id' | 'absoluteExpiresAt'>): boolean {
     const current = this.sessions.get(session.id), now = this.now();
@@ -180,10 +196,14 @@ export class WebAuth {
   }
 
   logout(request: FastifyRequest): void {
-    const session = this.authenticate(request, true);
+    this.logoutSession(this.authenticate(request, true));
+  }
+
+  logoutSession(session: Pick<BrowserSession, 'id' | 'absoluteExpiresAt'>): void {
+    if (!this.sessionValid(session)) throw new FleetError('unauthorized','Session has expired');
     const deviceId = this.sessionDevices.get(session.id);
-    if (session.id.startsWith('workspace:')) this.workspaceDevices?.revoke(session.id.slice(10));
-    else if (deviceId && deviceId !== 'unprotected') this.devices.revokeId(deviceId);
+    if (session.id.startsWith('workspace:')) { this.revokeWorkspaceDevice(session.id.slice(10)); return; }
+    if (deviceId && deviceId !== 'unprotected') this.devices.revokeId(deviceId);
     this.removeSession(session.id);
   }
 
@@ -195,7 +215,6 @@ export class WebAuth {
     const ticket: Ticket = {
       value, sessionId: session.id, purpose, roleId,
       expiresAt: Math.min(this.now() + 30_000, session.absoluteExpiresAt),
-      authorizedUntil: session.absoluteExpiresAt,
     };
     this.tickets.set(value, ticket);
     return { ticket: value, expiresAt: new Date(ticket.expiresAt).toISOString() };
@@ -212,57 +231,39 @@ export class WebAuth {
       throw new FleetError('unauthorized', 'WebSocket ticket is invalid, expired, or already used');
     const session = this.sessions.get(ticket.sessionId);
     if (!session || (session.id.startsWith('workspace:') && !this.workspaceDevices?.valid(session.id.slice(10)))) throw new FleetError('unauthorized', 'browser session expired');
-    if (!session.id.startsWith('workspace:')) return session;
-    // A workspace device's session entry is replaced by each newer credential; the ticket carries
-    // the deadline of the credential that minted it, and nothing newer extends it.
-    if (ticket.authorizedUntil <= this.now()) throw new FleetError('unauthorized', 'WebSocket ticket is invalid, expired, or already used');
-    return { ...session, absoluteExpiresAt: ticket.authorizedUntil };
+    return session;
   }
 
-  /**
-   * `session` is what authenticate() or consumeTicket() returned for this connection. A workspace
-   * device shares one session id across credentials, so the socket ends at that credential's own
-   * deadline; revocation still ends everything the device has open.
-   */
-  bindSocket(session: Pick<BrowserSession, 'id' | 'absoluteExpiresAt'>, socket: WebSocket): void {
-    const sessionId = session.id, deadline = sessionId.startsWith('workspace:') ? session.absoluteExpiresAt : undefined;
+  /** Whether the authority behind a session still stands; a device's ends only by removal. */
+  private lapsed(sessionId: string): boolean {
+    const current = this.sessions.get(sessionId);
+    return !current || (sessionId.startsWith('workspace:') ? !this.workspaceDevices?.valid(sessionId.slice(10)) : current.absoluteExpiresAt <= this.now());
+  }
+
+  bindSocket(session: Pick<BrowserSession, 'id'>, socket: WebSocket): void {
+    const sessionId = session.id;
     let sockets = this.sockets.get(sessionId);
     if (!sockets) { sockets = new Set(); this.sockets.set(sessionId, sockets); }
     sockets.add(socket);
-    const expiry = setInterval(() => { const current=this.sessions.get(sessionId); if (!current || (deadline !== undefined ? !this.workspaceDevices?.valid(sessionId.slice(10)) : current.absoluteExpiresAt<=this.now())) this.removeSession(sessionId); else if (deadline !== undefined && deadline<=this.now()) { clearInterval(expiry); socket.close(4401, 'authentication expired'); } },1000);
+    const expiry = setInterval(() => { if (this.lapsed(sessionId)) this.removeSession(sessionId); },1000);
     expiry.unref();
     socket.once('close', () => { clearInterval(expiry); sockets?.delete(socket); });
   }
 
   /** Raw service streams share the same logout/revocation boundary as native sockets. */
-  bindTransport(session: Pick<BrowserSession, 'id' | 'absoluteExpiresAt'>, close: () => void, renewal?: string): () => void {
-    const sessionId = session.id, workspace = sessionId.startsWith('workspace:');
+  bindTransport(session: Pick<BrowserSession, 'id'>, close: () => void): () => void {
+    const sessionId = session.id;
     let transports = this.transports.get(sessionId);
     if (!transports) { transports = new Set(); this.transports.set(sessionId, transports); }
     transports.add(close);
-    const lease = { sessionId, deadline: session.absoluteExpiresAt };
-    if (workspace && renewal) this.renewals.set(renewal, lease);
-    const expiry = setInterval(() => { const current=this.sessions.get(sessionId); if (!current || (workspace ? !this.workspaceDevices?.valid(sessionId.slice(10)) : current.absoluteExpiresAt<=this.now())) this.removeSession(sessionId); else if (workspace && lease.deadline<=this.now()) { clearInterval(expiry); transports.delete(close); if (renewal) this.renewals.delete(renewal); close(); } },1000);
+    const expiry = setInterval(() => { if (this.lapsed(sessionId)) this.removeSession(sessionId); },1000);
     expiry.unref();
-    return () => { clearInterval(expiry); transports.delete(close); if (renewal) this.renewals.delete(renewal); if (!transports.size) this.transports.delete(sessionId); };
-  }
-
-  /**
-   * Keep one open transport past the credential that opened it. Only its own reader knows the
-   * name it was given, and it must authenticate with a newer credential of the same device while
-   * the transport is still open: a copied credential cannot renew after it has expired.
-   */
-  renewTransport(request: FastifyRequest, renewal: string): { authorizedUntil: number } {
-    const session = this.authenticate(request, true), lease = this.renewals.get(renewal);
-    if (!lease || lease.sessionId !== session.id || lease.deadline <= this.now()) throw new FleetError('resource_not_found', 'transport is not open');
-    lease.deadline = Math.max(lease.deadline, session.absoluteExpiresAt);
-    return { authorizedUntil: lease.deadline };
+    return () => { clearInterval(expiry); transports.delete(close); if (!transports.size) this.transports.delete(sessionId); };
   }
 
   clearSessions(): void {
     for (const transports of this.transports.values()) for (const close of transports) close();
     this.transports.clear();
-    this.renewals.clear();
     for (const sockets of this.sockets.values())
       for (const socket of sockets) socket.close(4401, 'authentication revoked');
     this.sockets.clear();
@@ -273,66 +274,40 @@ export class WebAuth {
 
   revokeAllTrustedDevices(): number {
     const count = this.devices.revokeAll();
-    for (const device of this.workspaceDevices?.list() ?? []) this.workspaceDevices?.revoke(device.id);
+    const linked = this.workspaceDevices?.list().filter(device => device.revokedAt === null) ?? [];
+    this.workspaceDevices?.revokeAll();
+    for (const device of linked) this.endWorkspaceDevice(device.id);
     this.clearSessions();
     return count;
   }
 
-  workspaceIdentity() { return {workspaceId:this.requireWorkspaceDevices().workspaceId}; }
+  /** Public readiness identity; accountBasePath tells deployments sharing appOrigin apart and is omitted for the root one. */
+  workspaceIdentity() { return {workspaceId:this.requireWorkspaceDevices().workspaceId,...(this.accountBasePath?{accountBasePath:this.accountBasePath}:{})}; }
   workspaceEnrollment(issuer: string | null = null) { return this.requireWorkspaceDevices().mint(issuer?.startsWith('workspace:') ? issuer.slice(10) : null); }
-  enrollWorkspace(request: FastifyRequest, input: { enrollment: string; workspaceId: string; label: string; credential?: unknown }) {
-    if (input.credential === 2) {
-      this.machineOnly(request); this.consumeRate('workspace-enrollment',30,60000);
-      return this.requireWorkspaceDevices().enroll(input.enrollment,input.workspaceId,input.label,true);
-    }
-    this.validateBoundary(request,true); this.consumeRate('workspace-enrollment',30,60000);
-    return this.requireWorkspaceDevices().enroll(input.enrollment,input.workspaceId,input.label);
+  /** Link the device whose key opened this channel. A device already linked gets the same answer again. */
+  pairWorkspaceDevice(publicKey: string, input: { enrollment?: unknown; workspaceId?: unknown; label?: unknown }) {
+    this.consumeRate('workspace-enrollment',30,60000);
+    const devices = this.requireWorkspaceDevices();
+    return { device: devices.pair(publicKey,{enrollment:input.enrollment,workspaceId:input.workspaceId,label:input.label}), workspaceId: devices.workspaceId };
   }
-  /**
-   * Refresh credentials are exchanged between the account server and this host only. A browser
-   * always states where a request comes from, so a request that does is refused: no page can be
-   * handed refresh material, whichever origin it runs on.
-   */
-  private machineOnly(request: FastifyRequest): void {
-    this.validateBoundary(request,false);
-    if (request.headers.origin !== undefined || Object.keys(request.headers).some(name => name.startsWith('sec-fetch-')) || request.headers.cookie !== undefined)
-      throw new FleetError('forbidden','this endpoint does not accept browser requests');
-  }
-  refreshWorkspace(request: FastifyRequest, refreshToken: string) {
-    this.machineOnly(request); this.consumeRate('workspace-refresh',240,60000);
-    try { return this.requireWorkspaceDevices().refresh(refreshToken); }
-    catch (error) {
-      if (error instanceof WorkspaceRefreshReuseError) for (const id of error.revoked) this.removeSession(`workspace:${id}`);
-      throw error;
-    }
-  }
-  exchangeWorkspace(request: FastifyRequest) {
-    this.machineOnly(request); this.consumeRate('workspace-enrollment',30,60000);
-    const authorization = String(request.headers.authorization ?? '');
-    const issued = this.requireWorkspaceDevices().exchange(authorization.startsWith('Bearer ') ? authorization.slice(7) : '');
-    // Whatever the fixed bearer had open ends with it.
-    this.removeSession(`workspace:${issued.device.id}`);
-    return issued;
-  }
-  revokeWorkspaceRefresh(request: FastifyRequest, refreshHash: string): boolean {
-    this.machineOnly(request); this.consumeRate('workspace-revoke',120,60000);
-    const id = this.requireWorkspaceDevices().revokeByRefreshHash(refreshHash);
-    if (id) this.removeSession(`workspace:${id}`);
-    return Boolean(id);
-  }
-  /** A link code for another browser, for the issuing link's own current refresh credential, which it rotates. */
-  linkWorkspaceDevice(request: FastifyRequest, refreshToken: string) {
-    this.machineOnly(request); this.consumeRate('workspace-link',10,60000);
-    try { return this.requireWorkspaceDevices().link(refreshToken); }
-    catch (error) {
-      if (error instanceof WorkspaceRefreshReuseError) for (const id of error.revoked) this.removeSession(`workspace:${id}`);
-      throw error;
-    }
-  }
+  identifyWorkspaceDevice(publicKey: string) { return this.workspaceDevices?.identify(publicKey); }
   listWorkspaceDevices() { return this.requireWorkspaceDevices().list(); }
-  revokeWorkspaceDevice(id: string): void {
-    this.requireWorkspaceDevices().revoke(id);
+  /** Called for each device whose link ended, so that its open channels close with it. */
+  onDeviceEnded(listener: (id: string) => void): () => void { this.deviceEnded.add(listener); return () => { this.deviceEnded.delete(listener); }; }
+  /** Ends the link first, then everything the device has open. False when it was not linked. */
+  revokeWorkspaceDevice(id: string): boolean {
+    const ended = this.requireWorkspaceDevices().revoke(id);
+    this.endWorkspaceDevice(id);
+    return ended;
+  }
+  /** Ends a device's authority at once; endWorkspaceDevice() then closes what it still has open. */
+  retireWorkspaceDevice(id: string): boolean { return this.requireWorkspaceDevices().revoke(id); }
+  endWorkspaceDevice(id: string): void {
+    const value = this.deviceTokenOf.get(id);
+    this.deviceTokenOf.delete(id);
+    if (value) this.deviceTokens.delete(value);
     this.removeSession(`workspace:${id}`);
+    for (const listener of this.deviceEnded) listener(id);
   }
   private requireWorkspaceDevices(): WorkspaceDeviceStore {
     if (!this.workspaceDevices) throw new FleetError('capability_unavailable','workspace device access is not configured');
@@ -354,7 +329,6 @@ export class WebAuth {
   private removeSession(id: string): void {
     for (const close of this.transports.get(id) ?? []) close();
     this.transports.delete(id);
-    for (const [renewal, lease] of this.renewals) if (lease.sessionId === id) this.renewals.delete(renewal);
     this.sessions.delete(id);
     this.sessionDevices.delete(id);
     for (const [ticket, value] of this.tickets)

@@ -1,5 +1,5 @@
 import {
-  closeSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
+  closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
   writeSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -55,6 +55,8 @@ export interface WriteDeps {
 }
 
 export interface ReplaceOptions {
+  /** Publish only if the destination does not exist. Never replace a concurrent writer. */
+  exclusive?: boolean;
   /**
    * Fail closed unless the rename itself is known durable. Callers whose
    * recovery treats the previous contents as proof that something did NOT
@@ -73,6 +75,15 @@ export function fsyncDirectory(dir: string): void {
 const DEFAULT_STALE_MS = 10_000;
 const SYNCHRONOUS_LOCK_TIMEOUT = 'Timed out acquiring synchronous journal lock';
 const POLL_MS = 25;
+
+/** Detach the whole claim before deleting any file. Once the canonical
+ * directory is empty a competing rename can replace it, so recursive removal
+ * at that path can otherwise race or delete the next owner's claim. */
+function retireClaim(lockPath: string): void {
+  const retired = `${lockPath}.retired.${randomUUID()}`;
+  renameSync(lockPath, retired);
+  rmSync(retired, { recursive: true, force: true });
+}
 
 /**
  * Run `fn` holding a cross-process lock. A fully populated private claim directory
@@ -99,10 +110,10 @@ export async function withFileLock<T>(
   mkdirSync(dirname(lockPath), { recursive: true });
   /** The exact bytes that identify one holder, so a reclaim never removes its successor. */
   const holder = (): string | null => {
-    let owner = '', stamp = '';
+    let owner: string | undefined, stamp: string | undefined;
     try { owner = readFileSync(ownerPath, 'utf8'); } catch { /* legacy or incomplete lock */ }
     try { stamp = readFileSync(stampPath, 'utf8'); } catch { /* holder died between mkdir and stamp */ }
-    return owner || stamp ? `${stamp}\0${owner}` : null;
+    return owner !== undefined || stamp !== undefined ? JSON.stringify([stamp, owner]) : null;
   };
 
   for (let waited = 0; ;) {
@@ -138,7 +149,7 @@ export async function withFileLock<T>(
         }
       } catch { /* legacy or incomplete lock */ }
       const expired = (held !== null && now() - held > staleMs) || waited > staleMs * 2;
-      if (!ownerAlive && expired && reclaimDeadHolder(reclaimPath, lockPath, observed, holder, deps)) continue;
+      if (observed !== null && !ownerAlive && expired && reclaimDeadHolder(reclaimPath, lockPath, observed, holder, deps)) continue;
       if (unverifiable !== undefined && expired && waited > staleMs * 2)
         throw new FileLockOwnerUnverifiableError(lockPath, unverifiable);
       await sleep(POLL_MS);
@@ -151,7 +162,7 @@ export async function withFileLock<T>(
   } finally {
     try {
       const owner = JSON.parse(readFileSync(ownerPath, 'utf8')) as { token?: string };
-      if (owner.token === token) rmSync(lockPath, { recursive: true, force: true });
+      if (owner.token === token) retireClaim(lockPath);
     } catch { /* never remove a lock whose ownership cannot be proved */ }
   }
 }
@@ -165,13 +176,13 @@ export async function withFileLock<T>(
  * contender has since claimed.
  */
 function reclaimDeadHolder(
-  reclaimPath: string, lockPath: string, observed: string | null,
+  reclaimPath: string, lockPath: string, observed: string,
   holder: () => string | null, deps: LockDeps,
 ): boolean {
   try {
     withSynchronousFileLock(reclaimPath, () => {
       deps.beforeReclaim?.();
-      if (holder() === observed) rmSync(lockPath, { recursive: true, force: true });
+      if (holder() === observed) retireClaim(lockPath);
     });
     return true;
   } catch (error) {
@@ -221,7 +232,10 @@ export function replaceFileAtomically(
     throw e;
   }
   try {
-    renameSync(tmp, path);
+    if (options.exclusive) {
+      linkSync(tmp, path);
+      rmSync(tmp);
+    } else renameSync(tmp, path);
   } catch (e) {
     rmSync(tmp, { force: true });
     throw e;

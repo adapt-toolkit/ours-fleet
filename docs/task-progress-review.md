@@ -7,18 +7,22 @@ before this feature, or that never use it, have neither and behave as before.
   entries, each with a stable ID, the time it was recorded and its author. The
   browser response also includes `unread` per entry from the same task snapshot,
   based on persisted entry-ID acknowledgments. Legacy records without read state
-  report all existing entries as read; retry keys remain private. It is
-  for significant verified facts the Owner should know: delivered behavior, a
+  report all existing entries as read; retry keys remain private. Each
+  new entry is shown to the Owner as a status: a Feed card, one notification
+  (or a Telegram message, when statuses go there) and one unread item until
+  viewed. No status or message may repeat it, and it never replaces asking the
+  Owner. It is only for milestones from the agents' side: delivered behavior, a
   concrete root cause, a measured improvement with a valid comparison, a PR or
-  publication milestone, an important blocker, a changed scope or a required
-  Owner decision. It is not for room chat, routine status, handoffs or internal
+  publication milestone or an important blocker. The Owner's commands,
+  corrections and clarifications are never recorded in it; they reach the team
+  by direct message, in the mission's room or to the member they concern. It is not for room chat, routine status, handoffs or internal
   review rounds. Each entry holds one fact in at most 400 characters (see
-  [Limits](#limits-retries-and-concurrency)), leads with the result or the
-  required action, names the actor and uses the task's language. Entries cannot
+  [Limits](#limits-retries-and-concurrency)), leads with the result, names the actor and uses the task's language. Entries cannot
   be edited or removed.
 - **To review** holds one *current* request for human review or decision: the
-  final acceptance package, or one specific Owner decision that blocks or steers
-  the work. It is not ongoing agent review, an evidence archive or a growing list
+  final acceptance package, or one specific Owner decision that needs files or
+  long material. A decision that fits on a card is a `question` status instead.
+  The package is itself the Owner's card, so no status is published about it. It is not ongoing agent review, an evidence archive or a growing list
   of materials. Markdown plus retained files gather everything needed for that
   decision in one place. The final package lets the Owner review without reading
   the room or the task description: concise outcome, clickable PR and
@@ -35,19 +39,19 @@ before this feature, or that never use it, have neither and behave as before.
 | "After a lot of investigation we think the cache might be the cause." | "Developer found the root cause: the cache key omits the workspace ID." |
 | "Critic reviewed PR #42 and asked for two changes, then approved." | "Critic approved PR #42 after the review rounds." (only the outcome) |
 | A 900-character summary of three results | Three entries, one result each. |
-| — | "Owner review required: choose the deployment option in To review." |
+| "Owner clarified that the button must stay as it is." | Nothing in Progress: send it to the team by direct message. |
+| An `update` status that repeats a Progress entry | Nothing: the entry is already shown as a status. |
+| "Owner review required: choose the deployment option in To review." | Nothing: ask with a `question` status, or in To review. |
 
 ### To review lifecycle
 
 1. **Request.** The responsible agent writes the request into To review
-   (`fleet_task_review_set`, attachments with the CLI) and appends a Progress
-   entry that sends the Owner there, for example "Owner review required: choose
-   the deployment option in To review." Final acceptance also uses the Review
+   (`fleet_task_review_set`, attachments with the CLI). Fleet shows it in the
+   Feed and notifies the Owner once. Final acceptance also uses the Review
    lifecycle; an interim decision never marks unfinished work done.
 2. **Answer.** Opening To review marks it read but does not resolve it. The
    Owner's answer in the room does.
-3. **Clear.** The agent that owns the request records the decision in Progress or
-   the room, reads the package `revision` with `fleet_task_review_show`, and
+3. **Clear.** The agent that owns the request reads the package `revision` with `fleet_task_review_show`, and
    calls `fleet_task_review_clear` with that `expected_revision` (CLI:
    `ours-fleet task review-package TASK --clear --expected-revision N`). The next
    request replaces the cleared one, in the same change when `markdown` (CLI:
@@ -58,8 +62,16 @@ the package revision is still the one the writer read. Any Markdown edit, attach
 or detach since then, including an edit back to the same Markdown, makes it a
 conflict and nothing is removed. A file attached after the clear committed is
 kept. Clearing an empty package at its current revision changes nothing. Like
-every package change, a clear gets the next revision: readers see an updated
-package until they view it, and read markers stay valid.
+every package change, a clear gets the next revision, so read markers stay valid.
+A cleared package asks nothing: it does not count as unread and does not notify.
+
+A request notifies when its text changes, or when files arrive in an empty
+package. While the Owner has not opened it, further edits only change what they
+will see. Attaching or removing files around the same text never notifies again, and
+a package they already read stays read; only new text makes it new. When added
+files change what the Owner has to review, say so in the text.
+With statuses delivered to Telegram there is no read state, so each text change
+sends one message.
 
 The web App shows both as compact **Progress** and **To review** buttons with
 counts on the task screen, each opening its own view. Review links use the same
@@ -71,10 +83,10 @@ The packaged default roles divide the work so milestones are not duplicated:
 
 | Role | Progress | To review |
 | --- | --- | --- |
-| LocalCoordinator | The only writer when present: extracts Owner-relevant facts from room discussion during turns it already takes. Its 15-minute continuity pass never writes Progress. | Makes sure members prepare the package before a Review handoff; hands it to the Fleet Coordinator. Directs the Owner to an interim decision request and clears it after the answer. |
+| LocalCoordinator | The only writer when present: extracts Owner-relevant facts from room discussion during turns it already takes. Its 15-minute continuity pass never writes Progress. | Makes sure members prepare the package before a Review handoff; hands it to the Assistant. Directs the Owner to an interim decision request and clears it after the answer. |
 | Developer, Engineer | Writer only in a room without a LocalCoordinator; otherwise posts such facts in the room. | Prepare and keep the package current before reporting completion or asking for Review; clear a request they wrote once the Owner answered. |
 | Critic | Never; posts findings in the room. | Check that the package matches what was verified; withhold sign-off while it is missing, stale or misleading. Review rounds stay in the room. |
-| Coordinator (Fleet Coordinator) | Not by default. | Before `task review`, check that the package is one current acceptance request and attaches the original description; if not, ask the room to complete it instead of writing it. Then replace the description with only the PR links (or deliverable links when there are no PRs). Finish only when the Owner accepts or asks. |
+| Coordinator (Assistant) | Not by default. Passes the Owner's commands, corrections and clarifications to the team by direct message and never records them here. `fleet_assistant_task` `clarify` adds an entry like any other. | Before `task review`, check that the package is one current acceptance request and attaches the original description; if not, ask the room to complete it instead of writing it. Then replace the description with only the PR links (or deliverable links when there are no PRs). Finish only when the Owner accepts or asks. |
 
 This is default instruction policy, not an access rule: any agent bound to the
 task, and the local operator, can use the surfaces below. Preparing a package
@@ -90,14 +102,29 @@ to review, including the original task description as an attached file. Package
 authors save and attach that file before the handoff, the Critic checks it, and
 the Coordinator replaces the description only once the package has it.
 
-Fresh installations get these instructions with preset revision 13. An existing
-configuration keeps its installed copies until you run
-`ours-fleet migrate-role-defaults -c FILE` (a zero-write plan) and then with
-`--write`: untouched revision-11 and revision-12 copies of the Developer, Critic,
-Engineer, LocalCoordinator and Coordinator roles, and the revision-11
-LocalCoordinator Agent Template, adopt the new text, and edited copies are
-preserved byte-for-byte. Running
-agents keep the instructions they started with until they are restarted.
+## Updating an existing installation
+
+Fresh installations get the current instructions (preset revision 19). They reach
+an existing installation in three parts:
+
+1. **Fleet itself** (Feed, notifications, duplicate handling, tool descriptions and
+   the generated part of every briefing) changes with the package. Restart Fleet's
+   manager and web service, then the agents, so supervisors run the new version.
+2. **Role files** in the configuration keep their installed copies until you run
+   `ours-fleet migrate-role-defaults -c FILE` (a zero-write plan) and then with
+   `--write`. Untouched packaged copies of the Developer, Critic, Engineer,
+   LocalCoordinator and Coordinator roles, of the LocalCoordinator Agent Template
+   and of the Room Templates and Room Layouts adopt the new text. Edited copies are preserved byte-for-byte and
+   reported; copy the rules from "When agents write to the Owner" in
+   `ours-fleet docs` into them by hand.
+3. **Briefing files** are generated: never edit them. Each agent's `briefing.md` is
+   written again when it starts. An agent that resumes its conversation has read
+   the old one, so tell it once to reread its briefing, or use
+   `ours-fleet force-restart <Agent>` for a fresh conversation. Members of a running
+   mission keep the role text saved with that mission; new missions use the new one.
+
+Progress entries written while Progress was kept out of the Feed appear there with
+the update if they were not viewed on their mission.
 
 ## Agent tools
 

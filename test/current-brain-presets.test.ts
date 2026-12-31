@@ -43,23 +43,23 @@ describe('current Brain presets', () => {
 
   it.each(['low', 'xhigh', 'ultra'])('creates the GPT-6.1 Sol purpose Brains with exactly %s effort', effort => {
     const choice: PurposeChoice = { harness: 'codex', session: 'acp', model: 'gpt-6.1-sol', effort };
-    const setup = generateSetup({ subscriptions: ['codex'], assignmentStrategy: 'one-model',
+    const setup = generateSetup({ assistantName: 'Max', subscriptions: ['codex'], assignmentStrategy: 'one-model',
       models: { development: choice, review: choice, coordination: choice } });
     for (const id of ['development', 'critic', 'coordination'])
       expect(parse(setup.files.get(`brains/${id}.yaml`)!)).toEqual({ harness: 'codex', session: 'acp', model: 'gpt-6.1-sol', effort });
     expect(setup.files.get('agent_templates/Developer.yaml')).toContain('brain: { ref: development }');
     expect(setup.files.get('agent_templates/Critic.yaml')).toContain('brain: { ref: critic }');
-    expect(setup.files.get('agents/FleetCoordinator.yaml')).toContain('brain: { ref: coordination }');
+    expect(setup.files.get('agents/Assistant.yaml')).toContain('brain: { ref: coordination }');
   });
 
   it('keeps Haiku effort-free and rejects assigning an effort to it', () => {
     const haiku = (effort: string | null): PurposeChoice =>
       ({ harness: 'claude-code', session: 'acp', model: 'claude-haiku-4-5-20251001', effort });
     expect(claudeModelCatalog().models.find(item => item.id === 'claude-haiku-4-5-20251001')?.reasoningEfforts).toEqual([]);
-    expect(() => generateSetup({ subscriptions: ['claude'], assignmentStrategy: 'one-model',
+    expect(() => generateSetup({ assistantName: 'Max', subscriptions: ['claude'], assignmentStrategy: 'one-model',
       models: { development: haiku('medium'), review: haiku('medium'), coordination: haiku('medium') } }))
       .toThrow(/has no effort setting/);
-    const setup = generateSetup({ subscriptions: ['claude'], assignmentStrategy: 'one-model',
+    const setup = generateSetup({ assistantName: 'Max', subscriptions: ['claude'], assignmentStrategy: 'one-model',
       models: { development: haiku(null), review: haiku(null), coordination: haiku(null) } });
     expect(parse(setup.files.get('brains/critic.yaml')!)).toEqual({ harness: 'claude-code', session: 'acp', model: 'claude-haiku-4-5-20251001' });
   });

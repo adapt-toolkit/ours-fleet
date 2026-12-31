@@ -341,3 +341,44 @@ it('rebuilds cached receipt generation from original admission across a replacem
   });
   reopened.close();
 });
+
+it('syncs imported transcript segments before notification and recovers exact order across rotation', () => {
+  const { dir, store } = open(makeDir(), { segmentBytes: 1200 });
+  const emitted: number[] = [];
+  const committed: number[] = [];
+  store.subscribe(e => {
+    expect(committed).toContain(e.seq);
+    emitted.push(e.seq);
+  });
+  const rows = Array.from({ length: 48 }, (_, index) => ({ kind: 'message.replace' as const,
+    sessionGeneration: 'gen', messageId: 'native:' + index,
+    payload: { role: 'assistant', content: { type: 'text', text: String(index) } } }));
+  store.appendTranscript(rows, e => committed.push(e.seq));
+  store.close();
+  expect(readdirSync(join(dir, '.conversation')).filter(f => f.endsWith('.jsonl')).length).toBeGreaterThan(1);
+  const reopened = open(dir).store;
+  const events = reopened.page().events;
+  expect(emitted).toEqual(rows.map((_, i) => i + 1));
+  expect(events.map(e => e.seq)).toEqual(emitted);
+  expect(events.map(e => e.messageId)).toEqual(rows.map(r => r.messageId));
+  reopened.close();
+});
+
+it('recovers personal App provenance only from the authenticated actor and pinned recipient', async () => {
+  const {recoverPrompts}=await import('../src/session/conversation-input.js');
+  const {dir,store}=open();
+  for (const id of ['app','missing','other']) {
+    store.append({kind:'prompt.admitted',sessionGeneration:'old',commandId:id,promptId:id,
+      source:'owner_admin_console',actor:{browserSession:id==='other'?'console':'personal-chat'},
+      recipientDigest:id==='missing'?undefined:ConversationEventStore.bodyDigest('recipient'),
+      payload:{queuedBehind:0,text:{type:'text',text:'personal-chat',bytes:13}}});
+  }
+  store.close();
+  const next=open(dir).store;
+  const personal:string[]=[];
+  recoverPrompts(next,'new',({origin,promptId})=>{
+    if (origin.kind==='owner-admin-console' && origin.personalApp) personal.push(promptId);
+  });
+  expect(personal).toEqual(['app']);
+  next.close();
+});

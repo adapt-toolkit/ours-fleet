@@ -10,12 +10,16 @@ import {
   acpAdapterState, type AcpSessionTransport,
 } from './acp-session-transport.js';
 
+export const CODEX_PROXY_REAL_PATH_ENV = 'OURS_FLEET_REAL_CODEX_PATH';
+export const CODEX_PROXY_MANIFEST_ENV = 'OURS_FLEET_CODEX_ACP_MANIFEST';
+
 export interface CodexSessionStrategy {
   resolveBrain: AgentSessionAdapter['resolveBrain'];
   modelEnvironmentVariable: AgentSessionAdapter['modelEnvironmentVariable'];
   prepareLaunch(role: ResolvedRole, prep: SessionPrep): PreparedAgentSessionLaunch;
   sessionConfigSelections(role: ResolvedRole): ReturnType<AgentSessionAdapter['sessionConfigSelections']>;
   permissionModeId(role: ResolvedRole): string | undefined;
+  observedMode(role: ResolvedRole, mode: string): AgentSessionStartOptions['permissionMode'];
   mcpServers(role: ResolvedRole): AcpMcpServer[] | undefined;
   sessionMeta(role: ResolvedRole, prep: SessionPrep): Record<string, unknown> | undefined;
   approvalPolicy(role: ResolvedRole): string;
@@ -40,6 +44,15 @@ export class CodexAgentSessionAdapter implements AgentSessionAdapter {
 
   modelEnvironmentVariable() { return this.strategy.modelEnvironmentVariable(); }
 
+  protectedLaunchEnvironment(role: ResolvedRole, prepared: Readonly<Record<string, string>>): Record<string, string> {
+    // CODEX_PATH selects the runtime behind the managed proxy, including an explicit empty override.
+    if (role.session !== 'acp' || !prepared[CODEX_PROXY_MANIFEST_ENV] || !prepared.CODEX_PATH) return {};
+    return {
+      CODEX_PATH: prepared.CODEX_PATH,
+      [CODEX_PROXY_REAL_PATH_ENV]: role.env?.CODEX_PATH ?? prepared[CODEX_PROXY_REAL_PATH_ENV] ?? '',
+    };
+  }
+
   prepareLaunch(role: ResolvedRole, prep: SessionPrep): PreparedAgentSessionLaunch {
     return this.strategy.prepareLaunch(role, prep);
   }
@@ -57,9 +70,10 @@ export class CodexAgentSessionAdapter implements AgentSessionAdapter {
     } : original;
     if (role.session === 'codex-app-server') return this.nativeTransport({
       name: role.name, argv: launch.argv, cwd: options.cwd, env: launch.env,
-      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, deferRecoveredPrompts: options.deferRecoveredPrompts, permissions: options.permissions,
+      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, evidence: options.evidence, deferRecoveredPrompts: options.deferRecoveredPrompts, persistent: options.persistent, permissions: options.permissions,
       permissionMode: options.permissionMode,
-      model: role.model, effort: role.effort,
+      model: role.model, effort: role.effort ?? (typeof original.model_reasoning_effort === 'string'
+        ? original.model_reasoning_effort : undefined),
       approvalPolicy: this.strategy.approvalPolicy(role),
       sandbox: this.strategy.sandbox(role),
       config,
@@ -67,17 +81,22 @@ export class CodexAgentSessionAdapter implements AgentSessionAdapter {
       log: options.log,
     });
     return this.transport({
-      name: role.name, harness: role.harness,
+      name: role.name, harness: role.harness, localCommands: launch.localCommands,
       argv: launch.argv, cwd: options.cwd, env: launch.env,
-      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, deferRecoveredPrompts: options.deferRecoveredPrompts, permissions: options.permissions,
+      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, evidence: options.evidence, deferRecoveredPrompts: options.deferRecoveredPrompts, persistent: options.persistent, permissions: options.permissions,
       modeId: this.strategy.permissionModeId(role),
+      activePermissionEffect: acpAdapterState(launch.adapterState).activePermissionEffect,
+      confirmPermissionMode: mode => this.strategy.observedMode(role, mode),
+      accessModes: {ask:['workspace-write'], auto:['agent'], allow:['agent-full-access']},
       mcpServers: options.managedOurs ? [...(this.strategy.mcpServers(role) ?? []).filter(s => s.name !== 'ours'), options.managedOurs.server] : this.strategy.mcpServers(role),
       inheritEnvironment: options.managedOurs ? false : undefined,
       sessionMeta: this.strategy.sessionMeta(role, prep),
+      roleModel:role.model??undefined,
       configSelections: this.strategy.sessionConfigSelections(role),
       permissionMode: options.permissionMode,
       permissionMetadataSource: acpAdapterState(launch.adapterState).permissionMetadataSource,
       scrubObsoleteOursAutostart: true,
+      steeringKeepsTool: true,
       ...(role.monitor?.mode === 'fleet' && role.monitor.stall_recovery ? {
         stallRecovery: { timeoutMs: role.monitor.stall_timeout_ms },
       } : {}),

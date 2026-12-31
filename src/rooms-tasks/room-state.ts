@@ -1,3 +1,4 @@
+import { canonicalAddress } from '../ours-address.js';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically } from '../atomic-file.js';
@@ -171,6 +172,26 @@ export function updateMemberSeats(
   if (additionalTemplate) r.additional_member_templates = [...(r.additional_member_templates ?? []), additionalTemplate];
   writeRoom(r);
   return r;
+}
+
+// Called under both lifecycle locks after confirmed invite cleanup. Compare the
+// complete generation, including the launch action, before removing only our append.
+export function discardUnstartedAppend(
+  before: RoomOrchestrationRecord,
+  reserved: RoomOrchestrationRecord,
+  template: import('./types.js').TemplateSnapshot,
+): void {
+  const current = readRoom(before.room_id);
+  if (JSON.stringify(current) !== JSON.stringify(reserved))
+    throw new RoomStateError('Member reservation changed during admission.');
+  const removed = current.member_seats.pop();
+  const added = current.additional_member_templates?.pop();
+  if (!before.additional_member_templates) delete current.additional_member_templates;
+  if (removed?.seat_state !== 'pending' || removed.launch?.state !== 'intent' ||
+      removed.launch.attempt !== 1 || JSON.stringify(added) !== JSON.stringify(template) ||
+      JSON.stringify(current) !== JSON.stringify(before))
+    throw new RoomStateError('Cannot prove ownership of member reservation.');
+  writeRoom(current);
 }
 
 export function updateRoomRoleBriefing(
@@ -365,7 +386,7 @@ export function recordRetirementMemberCids(id: string, recovered: ReadonlyArray<
     if (!seat || seat.launch?.action_id !== proof.launch?.action_id || seat.invite_id !== proof.invite_id)
       throw new RoomStateError('Member changed during identity recovery');
     if (!proof.identity_cid) continue;
-    if (seat.identity_cid && seat.identity_cid.toLowerCase() !== proof.identity_cid.toLowerCase())
+    if (seat.identity_cid && canonicalAddress(seat.identity_cid ?? '') !== canonicalAddress(proof.identity_cid ?? ''))
       throw new RoomStateError('Member identity changed during recovery');
     seat.identity_cid = proof.identity_cid;
   }

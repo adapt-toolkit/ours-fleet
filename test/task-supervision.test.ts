@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { writeManagedRecovery } from '../src/managed-recovery.js';
 import { fleetHostBackend } from '../src/supervisor/fleet.js';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -8,7 +9,8 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
-import { createTask, startTask, updateTaskRoom, beginTaskDeletionIntent } from '../src/rooms-tasks/task-state.js';
+import { TaskRoomApplicationService } from '../src/application/task-room-service.js';
+import { tasksDir, createTask, startTask, updateTaskRoom, beginTaskDeletionIntent } from '../src/rooms-tasks/task-state.js';
 import { createRoomRecord, updateMemberSeats } from '../src/rooms-tasks/room-state.js';
 import { agentDir, stateRoot } from '../src/paths.js';
 import { prepareTempSupervisor, readTempSupervisor, makeTempSupervisorLauncher, reclaimStaleTempState, stopTempSupervisor, tempSupervisorLiveness, tempArchiveForLaunch, TEMP_STOP_REQUEST_FILE } from '../src/temp-lifecycle.js';
@@ -165,8 +167,8 @@ it('recovers the same task launch after real process signals and rejects an over
   }
 }, 25_000);
 
-function admittedFixture() {
-  const f = fixture(), cid = 'MEMBERCID', daemon = readClientProfile(process.env).expectedInstanceId;
+function admittedFixture(cid = 'MEMBERCID') {
+  const f = fixture(), daemon = readClientProfile(process.env).expectedInstanceId;
   updateMemberSeats(f.room.room_id, [{ role_name: f.name, identity_cid: cid, slot: 'developer', cowork_role: 'Developer',
     seat_state: 'active', invite_id: 'invite', launch: { state: 'launched', action_id: 'task-action',
       launch_id: f.metadata.launchId, attempt: 1, updated_at: '' } }]);
@@ -226,12 +228,21 @@ it('resumes proven members and resets a held circuit without changing launch/con
   const f = admittedFixture(), resume = vi.fn(async () => {});
   writeRestartLedger(f.dir, { version: 1, consecutiveImmediateFailures: 5, circuit: 'open',
     resumeDiscarded: false, nextDelayMs: 0, updatedAt: '' });
-  expect(await recoverTaskMembers({ taskId: f.task.task_id, binPath: '/fixture/fleet', cowork: f.cowork,
-    deps: { liveness: async () => 'stopped', resume } })).toEqual([{ name: f.name, status: 'resumed' }]);
+  const cowork = vi.fn(() => f.cowork as unknown as import('../src/rooms-tasks/cowork-adapter.js').CoworkAdapter);
+  const service = new TaskRoomApplicationService(undefined, {
+    loadConfiguration: () => ({ roles: [] } as unknown as import('../src/config.js').FleetConfig), cowork, binPath: () => '/fixture/fleet',
+    memberRecovery: { liveness: async () => 'stopped', resume },
+  });
+  const request = { actor: { kind: 'local_control', surface: 'cli' }, taskId: f.task.task_id } as const;
+  expect(await service.recoverTaskMembers(request)).toEqual([{ name: f.name, status: 'resumed' }]);
   expect(resume).toHaveBeenCalledWith(f.name, '/fixture/fleet');
   expect(readRestartLedger(f.dir).circuit).toBe('closed');
   expect(readTempSupervisor(f.dir)?.launchId).toBe(f.metadata.launchId);
   expect(readFileSync(join(f.dir, '.acp-session-id'), 'utf8')).toBe('stable-acp');
+  rmSync(join(tasksDir(), request.taskId + '.json'));
+  await expect(service.recoverTaskMembers(request)).rejects.toThrow('task not found');
+  expect(cowork).toHaveBeenCalledTimes(1);
+  expect(resume).toHaveBeenCalledTimes(1);
 });
 
 it('leaves running legacy members untouched, then adopts only proven stopped state', async () => {
@@ -262,8 +273,10 @@ it('permits a first backend retry under the exact admitted owner only before any
   expect(() => taskSupervisorMayRun(f.name)).toThrow();
 });
 
-it.each(['unknown', 'session', 'owner', 'workspace', 'retirement', 'remote'])('fails recovery closed for %s evidence', async missing => {
+it.each(['unknown', 'session', 'runner', 'unsafe-session', 'owner', 'workspace', 'retirement', 'remote'])('fails recovery closed for %s evidence', async missing => {
   const f = admittedFixture(), resume = vi.fn(async () => {});
+  if (missing === 'runner') rmSync(join(f.dir, '.session-id'));
+  if (missing === 'unsafe-session') writeFileSync(join(f.dir, '.acp-session-id'), '  stable-acp  ');
   if (missing === 'session') rmSync(join(f.dir, '.acp-session-id'));
   if (missing === 'owner') rmSync(join(f.privateDir, 'owner.json'));
   if (missing === 'workspace') writeFileSync(join(f.task.workspace!.path, '.fleet-workspace.json'), '{}');
@@ -282,10 +295,11 @@ it('does not bootstrap an existing macOS service when liveness cannot be read', 
   expect(exec.mock.calls).toHaveLength(1);
 });
 
-it('uses explicit layout ownership and excludes borrowed participants from recovery', async () => {
+import { allocateLayoutMemberName } from '../src/rooms-tasks/layout-member-retirement.js';
+it.each(['legacy','allocated'])('uses explicit %s layout ownership and excludes borrowed participants from recovery', async (naming) => {
   const task = createTask({ title: 'Layout', origin: { type: 'cli' }, layout: { name: 'work', definition_hash: 'hash' } });
   const runId = task.layout!.run_id, key = 'room:developer';
-  const name = `layout-${createHash('sha256').update(runId + ':' + key).digest('hex').slice(0, 16)}`;
+  const name = naming === 'allocated' ? allocateLayoutMemberName(runId,key,[{label:'Developer',source:'template_ref'}]) : `layout-${createHash('sha256').update(runId + ':' + key).digest('hex').slice(0, 16)}`;
   const dir = agentDir(name, true); mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'role.yaml'), stringify({ name, identity: name, cwd: task.workspace!.path }));
   writeFileSync(join(dir, 'creation.json'), JSON.stringify({ role: name, creationActionId: `${runId}:${key}` }));
@@ -294,11 +308,46 @@ it('uses explicit layout ownership and excludes borrowed participants from recov
   const path = join(layoutDir, runId + '.json');
   writeFileSync(path, JSON.stringify({ participants: { [key]: { owned: true } } }));
   expect(taskSupervisorMayRun(name)).toBe(true); // provisioning intent precedes the first instance
+  if(naming==='allocated'){
+    const {NativeLayoutSupervisor}=await import('../src/rooms-tasks/layout-service.js');
+    const supervisor=new NativeLayoutSupervisor(undefined,runId,{});
+    const instance={agent:name,temporary:true,supervisor:supervisor.id,launch:'launch',session:'session',cid:'cid'};
+    const inspect=vi.spyOn(supervisor,'inspect').mockResolvedValue(instance);
+    expect(await supervisor.recoverSpawn(key)).toEqual(instance);
+    expect(inspect).toHaveBeenCalledWith(name,true);
+    writeFileSync(join(dir,'creation.json'),JSON.stringify({role:name,creationActionId:'different'}));
+    await expect(supervisor.recoverSpawn(key)).rejects.toThrow();
+    expect(inspect).toHaveBeenCalledTimes(1);
+    writeFileSync(join(dir,'creation.json'),JSON.stringify({role:name,creationActionId:runId+':'+key}));
+  }
   writeFileSync(path, JSON.stringify({ participants: { [key]: { owned: false } } }));
   expect(() => taskSupervisorMayRun(name)).toThrow('TASK_LAYOUT_PARTICIPANT_MISMATCH');
   const resume = vi.fn(async () => {}), liveness = vi.fn(async () => 'stopped' as const);
   expect(await recoverTaskMembers({ taskId: task.task_id, binPath: '/fixture/fleet', deps: { resume, liveness } })).toEqual([]);
   expect(resume).not.toHaveBeenCalled(); expect(liveness).not.toHaveBeenCalled();
+});
+
+it('lets an agent added to a custom team run in the mission folder, until it is removed', async () => {
+  const task = createTask({ title: 'Custom team', origin: { type: 'cli' }, layout: { name: 'assistant-custom', definition_hash: 'hash' } });
+  const { updateTaskContribution } = await import('../src/rooms-tasks/task-state.js');
+  updateTaskContribution(task.task_id, t => {
+    t.assistant_team = { request: { kind: 'custom', seats: [] }, seats: [{ key: 'lead' }] } as never;
+    return { value: undefined, changed: true };
+  });
+  const runId = task.layout!.run_id, key = 'reviewer', action = `${runId}:${key}`;
+  const name = allocateLayoutMemberName(runId, key, [{ label: 'Critic', source: 'role_override' }]);
+  const dir = agentDir(name, true); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'role.yaml'), stringify({ name, identity: name, cwd: task.workspace!.path }));
+  writeFileSync(join(dir, 'creation.json'), JSON.stringify({ role: name, creationActionId: action }));
+  prepareTempSupervisor(dir, name, { taskId: task.task_id, layout: { runId, participant: key }, creationActionId: action });
+  mkdirSync(join(stateRoot(), 'layouts'), { recursive: true });
+  const save = (run: object) => writeFileSync(join(stateRoot(), 'layouts', runId + '.json'), JSON.stringify(run));
+  save({ participants: { [key]: { owned: true } }, additional_members: { [key]: { room: 'task' } } });
+  expect(taskSupervisorMayRun(name)).toBe(true);
+  save({ participants: { [key]: { owned: true, removed: { at: 'now' } } }, additional_members: { [key]: { room: 'task' } } });
+  expect(taskSupervisorMayRun(name)).toBe(false);
+  save({ participants: { [key]: { owned: true } } }); // neither planned nor added
+  expect(() => taskSupervisorMayRun(name)).toThrow('TASK_WORKSPACE_MISMATCH');
 });
 
 it('removes the exact retained service after losing live task member state', async () => {
@@ -350,4 +399,63 @@ it.each(['systemd-persistent', 'launchd-persistent', 'unknown'])('rejects unsupp
   await expect(retireTaskMemberService(f.name, f.metadata.taskOwner!, exec)).rejects.toThrow('TEMP_SUPERVISOR_KIND_UNSUPPORTED');
   expect(attempt).not.toHaveBeenCalled(); expect(exec).not.toHaveBeenCalled();
   expect(existsSync(join(f.dir, TEMP_STOP_REQUEST_FILE))).toBe(false);
+});
+
+it('binds channel pages to a live mission seat without granting a personal profile', async () => {
+  const { default: fastify } = await import('fastify');
+  const { registerChannels, channelToolIdentity } = await import('../src/web/channels.js');
+  const { profileContext } = await import('../src/assistant-chat/agent-scope.js');
+  const { registerMember, writeMember } = await import('../src/supervisor/catalog.js');
+  const { writeV2Fixture } = await import('./v2-fixture.js');
+  const address = agentId('TaskDeveloper') + '@' + 'a'.repeat(64);
+  const f = admittedFixture(address);
+  writeV2Fixture(join(root, 'fleet.yaml'), { defaults:{harness:'codex',session:'acp'}, roles:{ Other:{} } });
+  const {member} = await registerMember({dir:f.dir, kind:'task', name:f.name, taskOwner:f.metadata.taskOwner, launchId:f.metadata.launchId});
+  member.generation = 'live';
+  writeMember(member);
+  const file = join(f.privateDir, 'state.json');
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  state.phase = 'SERVING';
+  state.room.seat = 'invite';
+  writeFileSync(file, JSON.stringify(state));
+  mkdirSync(join(f.dir,'.ours-bridge'));
+  writeFileSync(join(f.dir,'.ours-bridge','descriptor.json'),JSON.stringify({
+    role:f.name, identity:f.name, cid:address, generation:1, capability:'fixture',
+  }));
+  const identity = {name:f.name,address,generation:1,instance:'instance'};
+  const principalCid = 'c'.repeat(64), peer = agentId('Peer') + '@'+principalCid;
+  const contacts = [{type:'human',address:peer,principalCid,at:''}];
+  const control = {
+    agentContacts:vi.fn(), channelContacts:async()=>({identity,contacts}),
+    agentHistory:vi.fn(async()=>({identity,items:[],next_cursor:null})),
+  };
+  const app = fastify();
+  registerChannels(app, {authenticate:vi.fn()} as any, {session:async()=>control} as any);
+  const get = (path:string) => app.inject({url:'/api/v1/channels/'+path});
+  try {
+    expect(()=>profileContext(f.name)).toThrow();
+    const index = (await get('sources')).json();
+    expect(index.sources).toMatchObject([{roleId:f.name,mission:expect.stringContaining('Durable'),address}]);
+    expect(index.incomplete).toBe(false);
+    const {revision} = index.sources[0];
+    const operation = channelToolIdentity(f.name,revision,'remove_contact');
+    expect(operation).toMatchObject({address,generation:1});
+    expect(()=>channelToolIdentity(f.name,revision,'send_message')).toThrow();
+    const page = f.name+'/contacts?revision='+revision;
+    const history = f.name+'/history?revision='+revision+'&peer='+encodeURIComponent(peer);
+    expect((await get(page)).json().items).toMatchObject([{peer}]);
+    expect((await get(history)).statusCode).toBe(200);
+    writeMember({...member, generation:'restarted'});
+    expect(operation.assertCurrent).toThrow();
+    expect((await get(page)).statusCode).toBeGreaterThanOrEqual(400);
+    writeMember({...member, launchId:'replaced'});
+    expect((await get('sources')).json().sources).toEqual([]);
+    writeMember(member);
+    control.agentHistory.mockImplementationOnce(async()=>{
+      beginTaskDeletionIntent(f.task.task_id,{kind:'local_control',surface:'cli'});
+      return {identity,items:[],next_cursor:null};
+    });
+    expect((await get(history)).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await get('sources')).json()).toMatchObject({sources:[],incomplete:false});
+  } finally { await app.close(); }
 });

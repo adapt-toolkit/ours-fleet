@@ -58,7 +58,7 @@ describe('legacy starter Agent migration', () => {
     expect(readFileSync(custom, 'utf8')).toBe('role: { inline: { bio: custom } }\n');
     expect(statSync(custom).mode & 0o777).toBe(0o600);
     expect(statSync(custom).mtime.toISOString()).toBe(timestamp.toISOString());
-    expect(existsSync(join(split, 'agents', 'FleetCoordinator.yaml'))).toBe(true);
+    expect(existsSync(join(split, 'agents', 'Assistant.yaml'))).toBe(true);
     for (const name of names) {
       expect(existsSync(join(split, 'agents', `${name}.yaml`))).toBe(false);
       expect(existsSync(join(split, 'agent_templates', `${name}.yaml`))).toBe(true);
@@ -185,7 +185,7 @@ describe('packaged role-default adoption', () => {
       const previous = _form === 'generated' ? [
         `role: { ref: ${role} }`,
         `brain: { ref: ${brain} }`,
-        'coordinator: FleetCoordinator',
+        'coordinator: Assistant',
         'permissions: { approval: ask, filesystem: workspace, unattended: deny }',
         '',
       // The revision-5 continuity loop is the one revision 10 still shipped.
@@ -211,6 +211,20 @@ describe('packaged role-default adoption', () => {
     expect(rerun.replacements).toEqual([]);
   });
 
+  it('updates the old repeated introduction only on a pristine revision-15 Coordinator', () => {
+    const config = join(dir, 'coordinator-15.yaml');
+    bootstrapPresets(config);
+    const path = join(splitRootFor(config), 'roles', 'Coordinator.yaml');
+    const current = readFileSync(path, 'utf8');
+    const old = readFileSync(new URL('./fixtures/presets/Coordinator.revision-16.yaml',import.meta.url),'utf8').replace(/  The App handles[^]*?(?=  Out of scope:)/, "  Each time your session starts, before anything else, introduce yourself in your first reply in\n  this conversation, in two or three plain sentences: you are the Assistant, you have\n  started and are ready, and the owner can ask you anything about the fleet: how the app works, and\n  how to set up new agents, tasks and rooms. Do this once per start; it is not a permission request\n  and needs no reply. The owner reads this conversation: do not send the introduction, or any other\n  notice, to a separate contact or channel, and never report a missing contact or channel as a blocker.\n\n");
+    expect(old).toContain('introduce yourself in your first reply');
+    writeFileSync(path, old.replace('You are the Assistant', 'You are my Assistant'));
+    expect(migratePackagedRoleDefaults(config).replacements).not.toContain(path);
+    writeFileSync(path, old);
+    expect(migratePackagedRoleDefaults(config, { write: true }).replacements).toContain(path);
+    expect(readFileSync(path, 'utf8')).toBe(current);
+  });
+
   it.each(['8', '9'])('adopts the untouched revision-%s Coordinator role, which addressed a named owner channel', revision => {
     const config = join(dir, `coordinator-${revision}.yaml`);
     bootstrapPresets(config);
@@ -227,7 +241,7 @@ describe('packaged role-default adoption', () => {
     expect(current).not.toMatch(/owner channel/i);
     expect(current).not.toContain('send_message` to');
     expect(current).not.toContain('If delivery fails');
-    expect(current).toContain('introduce yourself in your first reply');
+    expect(current).toContain('Do not repeat a greeting');
     expect(migratePackagedRoleDefaults(config, { write: true }, { nonce: `coordinator-${revision}-again` }).replacements).toEqual([]);
   });
 
@@ -317,7 +331,7 @@ describe('packaged role-default adoption', () => {
     expect(migratePackagedRoleDefaults(config).replacements).toEqual([path]);
     migratePackagedRoleDefaults(config, { write: true }, { nonce: 'status-first-14' });
     expect(readFileSync(path, 'utf8')).toBe(readFileSync(join(packagedPresetRoot(), 'fleet', 'roles', 'Coordinator.yaml'), 'utf8'));
-    expect(readFileSync(path, 'utf8')).toContain('`question` status with `fleet_status_publish`');
+    expect(readFileSync(path, 'utf8')).toContain('fleet_assistant_task');
     // An edited copy stays byte-for-byte.
     const edited = previous.replace('Keep fleet development moving', 'Keep our fleet development moving');
     writeFileSync(path, edited, { mode: 0o600 });
@@ -325,7 +339,7 @@ describe('packaged role-default adoption', () => {
     expect(readFileSync(path, 'utf8')).toBe(edited);
   });
 
-  it('adopts untouched revision-13 Agent Templates and FleetCoordinator, which still carried the retired unattended key (D6)', () => {
+  it('adopts untouched revision-13 Agent Templates and Assistant, which still carried the retired unattended key (D6)', () => {
     const config = join(dir, 'unattended-13.yaml');
     bootstrapPresets(config);
     const root = splitRootFor(config);
@@ -334,7 +348,7 @@ describe('packaged role-default adoption', () => {
       'agent_templates/Developer.yaml': 'Developer-template.revision-13.yaml',
       'agent_templates/Critic.yaml': 'Critic-template.revision-13.yaml',
       'agent_templates/Engineer.yaml': 'Engineer-template.revision-13.yaml',
-      'agents/FleetCoordinator.yaml': 'FleetCoordinator.revision-13.yaml',
+      'agents/Assistant.yaml': 'FleetCoordinator.revision-13.yaml',
     };
     for (const [relative, fixture] of Object.entries(files)) {
       const previous = readFileSync(new URL(`./fixtures/presets/${fixture}`, import.meta.url), 'utf8');
@@ -388,7 +402,7 @@ describe('packaged role-default adoption', () => {
     const root = splitRootFor(config);
     const path = join(root, 'agent_templates', 'Developer.yaml');
     const custom = readFileSync(path, 'utf8')
-      .replace('coordinator: FleetCoordinator', 'coordinator: MyCoordinator')
+      .replace('coordinator: Assistant', 'coordinator: MyCoordinator')
       .replace('monitor: { mode: fleet, interrupt: after_tool }\n', '');
     writeFileSync(path, custom, { mode: 0o600 });
     const result = migratePackagedRoleDefaults(config);
@@ -407,7 +421,7 @@ describe('packaged role-default adoption', () => {
     writeFileSync(join(root, 'agent_templates', 'LocalCoordinator.yaml'), [
       'role: { ref: LocalCoordinator }',
       `brain: { ref: ${brain} }`,
-      'coordinator: FleetCoordinator',
+      'coordinator: Assistant',
       'permissions: { approval: ask, filesystem: workspace, unattended: deny }',
       '',
     ].join('\n'), { mode: 0o600 });
@@ -475,8 +489,8 @@ describe('packaged role-default adoption', () => {
       `role: { ref: ${role} }\nbrain: { ref: ${brain} }\npermissions: { approval: ask, filesystem: workspace, unattended: deny }\n`,
       { mode: 0o600 },
     );
-    writeFileSync(join(root, 'agents', 'FleetCoordinator.yaml'),
-      'template: Agent\noverrides: { role: Agent, brain: coordination, coordinator: FleetCoordinator }\n',
+    writeFileSync(join(root, 'agents', 'Assistant.yaml'),
+      'template: Agent\noverrides: { role: Agent, brain: coordination, coordinator: Assistant }\n',
       { mode: 0o600 });
 
     let result = migratePackagedRoleDefaults(config);
@@ -484,7 +498,7 @@ describe('packaged role-default adoption', () => {
       expect(result.removals).toContain(join(root, 'agent_templates', `${role}.yaml`));
     for (const role of ['Critic', 'Developer'])
       expect(result.replacements).toContain(join(root, 'agent_templates', `${role}.yaml`));
-    expect(result.replacements).toContain(join(root, 'agents', 'FleetCoordinator.yaml'));
+    expect(result.replacements).toContain(join(root, 'agents', 'Assistant.yaml'));
 
     writeFileSync(join(root, 'agent_templates', 'Critic.yaml'),
       'role: { ref: Critic }\nbrain: { ref: review }\ncoordinator: MyCoordinator\npermissions: { approval: ask, filesystem: workspace, unattended: deny }\n',
@@ -635,4 +649,105 @@ it('packaged role migration accepts linked shared-mode config and role files', (
   expect(readFileSync(role, 'utf8')).toBe(readFileSync(join(packagedPresetRoot(), 'fleet/roles/Coordinator.yaml'), 'utf8'));
   expect(readFileSync(alias, 'utf8')).toBe(previous);
   expect(statSync(alias).mode & 0o777).toBe(0o664);
+});
+
+it('upgrades the stock coordinator from revision 16 and reports customized instructions without rewriting them',()=>{
+  const config=join(dir,'team-upgrade.yaml');
+  bootstrapPresets(config);
+  const role=join(splitRootFor(config),'roles','Coordinator.yaml');
+  const packaged=readFileSync(role,'utf8');
+  expect(packaged).toContain('fleet_assistant_task');
+  expect(packaged).not.toContain('about a minute');
+  expect(packaged).not.toContain('Ask the owner which room template');
+  const old=readFileSync(new URL('./fixtures/presets/Coordinator.revision-16.yaml',import.meta.url),'utf8');
+  const custom=old.replace('Keep fleet development moving','Coordinate my projects');
+  writeFileSync(role,custom);
+  const result=migratePackagedRoleDefaults(config,{write:true});
+  expect(result.conflicts).toContain(role);
+  const preview = (value?: string) => {
+    const env = { ...process.env, OURS_FLEET_HOME: dir } as NodeJS.ProcessEnv;
+    if (value) env.OURS_FLEET_ASSISTANT_CHAT = value;
+    else delete env.OURS_FLEET_ASSISTANT_CHAT;
+    const run = spawnSync(process.execPath, ['dist/cli.js', 'migrate-role-defaults', '--configuration', config], { env, encoding: 'utf8' });
+    expect(run.status, run.stderr).toBe(0);
+    return run.stdout;
+  };
+  expect(preview()).not.toContain('Personal Assistant chat');
+  const report = preview('pause');
+  expect(report).toContain('Preserve customized ' + role);
+  expect(report).toContain('Customized Coordinator kept at ' + role);
+  expect(report).toContain('Personal chat is paused.');
+  expect(report).toContain('ours-fleet assistant-chat on');
+  expect(report).toContain('ours-fleet restart Assistant');
+  expect(preview('1')).not.toContain('requires personal chat');
+  expect(preview('legacy')).not.toContain('Personal Assistant chat');
+  expect(readFileSync(role,'utf8')).toBe(custom);
+  writeFileSync(role,old);
+  expect(migratePackagedRoleDefaults(config).replacements).toContain(role);
+  expect(readFileSync(role,'utf8')).toBe(old);
+  migratePackagedRoleDefaults(config,{write:true});
+  expect(readFileSync(role,'utf8')).toBe(packaged);
+  expect(migratePackagedRoleDefaults(config).conflicts).toEqual([]);
+  expect(preview('1')).not.toContain('Preserve customized ' + role);
+});
+
+it('upgrades the stock Assistant role from .42 and preserves edits', () => {
+  const config = join(dir, 'assistant-upgrade.yaml');
+  bootstrapPresets(config);
+  const role = join(splitRootFor(config), 'roles', 'Coordinator.yaml');
+  const current = readFileSync(role, 'utf8');
+  const old = readFileSync(new URL('./fixtures/presets/Coordinator.0.42.yaml', import.meta.url), 'utf8');
+  expect(old).not.toEqual(current);
+  writeFileSync(role, old);
+  migratePackagedRoleDefaults(config, { write: true });
+  expect(readFileSync(role, 'utf8')).toEqual(current);
+  const customized = old.replace('fleet_assistant_task', 'custom tool');
+  expect(customized).not.toEqual(old);
+  writeFileSync(role, customized);
+  migratePackagedRoleDefaults(config, { write: true });
+  expect(readFileSync(role, 'utf8')).toEqual(customized);
+});
+
+it('gives untouched revision-17 charters the once-per-event reporting rules and preserves edited ones', () => {
+  const config = join(dir, 'timed-updates-upgrade.yaml');
+  bootstrapPresets(config);
+  const root = splitRootFor(config);
+  const files = [...['Coordinator', 'Critic', 'Developer', 'Engineer', 'LocalCoordinator'].map(name => [`roles/${name}.yaml`, `${name}.revision-17.yaml`]),
+    ['agent_templates/LocalCoordinator.yaml', 'LocalCoordinator-template.revision-17.yaml'],
+    ['room_templates/pair.yaml', 'pair-room-template.revision-17.yaml'], ['room_layouts/pair.yaml', 'pair-room-layout.revision-17.yaml']] as [string, string][];
+  const current = new Map(files.map(([path]) => [path, readFileSync(join(root, path), 'utf8')]));
+  for (const [path, fixture] of files) writeFileSync(join(root, path), readFileSync(new URL(`./fixtures/presets/${fixture}`, import.meta.url)));
+  const edited = join(root, 'roles/Critic.yaml');
+  const custom = readFileSync(edited, 'utf8').replace('do not edit the implementation', 'never edit anything');
+  writeFileSync(edited, custom);
+  const deleted = join(root, 'room_layouts/single.yaml');
+  rmSync(deleted);
+  const result = migratePackagedRoleDefaults(config, { write: true });
+  expect(result.customized).toContain(edited);
+  expect(result.removals).toEqual([]);
+  expect(existsSync(deleted)).toBe(false);
+  for (const [path] of files) expect(readFileSync(join(root, path), 'utf8'), path).toBe(path === 'roles/Critic.yaml' ? custom : current.get(path));
+});
+
+it('gives untouched revision-18 defaults the Progress rules and preserves an edited one', () => {
+  const config = join(dir, 'silent-progress-upgrade.yaml');
+  bootstrapPresets(config);
+  const root = splitRootFor(config);
+  const files = [
+    ...['Coordinator', 'Critic', 'Developer', 'Engineer', 'LocalCoordinator'].map(name => [`roles/${name}.yaml`, name]),
+    ['agent_templates/LocalCoordinator.yaml', 'LocalCoordinator-template'],
+    ...['single', 'pair', 'engineering', 'team'].flatMap(name => [[`room_layouts/${name}.yaml`, `${name}-room-layout`], [`room_templates/${name}.yaml`, `${name}-room-template`]]),
+  ] as [string, string][];
+  const read = (path: string) => readFileSync(join(root, path), 'utf8');
+  const current = new Map(files.map(([path]) => [path, read(path)]));
+  for (const [path, text] of current)
+    expect(text.replace(/\s+/g, ' '), path).toMatch(/never the Owner's commands, corrections (or|and) clarifications|Owner's commands, corrections and clarifications to the team by direct message/);
+  for (const [path, fixture] of files) writeFileSync(join(root, path), readFileSync(new URL(`./fixtures/presets/${fixture}.revision-18.yaml`, import.meta.url)));
+  const edited = 'roles/Engineer.yaml';
+  const custom = read(edited).replace('stable `request_key`', 'stable `request_key` of mine');
+  writeFileSync(join(root, edited), custom);
+  const result = migratePackagedRoleDefaults(config, { write: true });
+  expect(result.customized).toContain(join(root, edited));
+  expect(result.removals).toEqual([]);
+  for (const [path] of files) expect(read(path), path).toBe(path === edited ? custom : current.get(path));
 });

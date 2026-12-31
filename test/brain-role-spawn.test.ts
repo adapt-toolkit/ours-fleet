@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { stringify } from 'yaml';
+import { parse,stringify } from 'yaml';
 
 import { loadConfig, splitRootFor } from '../src/config.js';
 import { spawnDryRun } from '../src/spawn.js';
@@ -75,4 +75,23 @@ describe('Brain/Role-first spawn', () => {
       brain: { ref: 'safe' },
     })).toThrow('canonical agentDefinition conflicts with separate Agent fields');
   });
+});
+
+it('reserves the packaged Assistant identity while preserving custom coordinators and neutral agents',()=>{
+ const split=splitRootFor(configPath);
+ const path=join(split,'roles','Coordinator.yaml');
+ const stock=parse(readFileSync(new URL('../presets/fleet/roles/Coordinator.yaml',import.meta.url),'utf8'));
+ write(path,stock);
+ for(const id of ['Assistant','Other'])
+   write(join(split,'agents',id+'.yaml'),{role:{ref:'Coordinator'},brain:{ref:'safe'}});
+ const get=(id:string)=>loadConfig(configPath).roles.find(r=>r.name===id)!;
+ expect(get('Assistant').persona).toEqual(stock.persona);
+ expect(get('Other').persona).toContain('You are Other');
+ expect(get('Other').persona).not.toContain('You are the Assistant');
+ expect(get('Other').persona).not.toContain('Do not repeat a greeting');
+ write(path,{...stock,bio:'local edit'});
+ expect(get('Other').persona).toEqual(stock.persona);
+ const general=spawnDryRun({name:'General',configPath,brain:{ref:'safe'},role:{inline:{}}});
+ expect(general.resolvedRole.persona).toBeUndefined();
+ expect(general.resolvedRole.mission).toBeUndefined();
 });

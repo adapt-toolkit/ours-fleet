@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { personalChatGuidance } from './assistant-chat/guidance.js';
 import { join } from 'node:path';
 
 /**
@@ -22,10 +23,11 @@ export function worklogRecordsPriorWork(stateDir: string): boolean {
  * worklog records earlier work — the only case where it is continuity input.
  */
 export function managedStartupPrompt(
-  stateDir: string, mode: 'fresh' | 'resume', hasPriorWork = false,
+  stateDir: string, mode: 'fresh' | 'resume', hasPriorWork = false, greeting?:{key:string;name:string},
 ): string {
   const briefing = join(stateDir, 'briefing.md');
   const worklog = join(stateDir, 'WORKLOG.md');
+  const chat = personalChatGuidance(stateDir);
   const context = mode === 'resume'
     ? `This restored conversation already holds ${briefing}; do not read it again unless its content is `
       + 'genuinely missing from your context. '
@@ -35,11 +37,19 @@ export function managedStartupPrompt(
       + 'task and mail wake without reading it again. '
       + (hasPriorWork ? `In that same first turn, read ${worklog} once for continuity. ` : '');
   return 'Fleet readiness check. The supervisor has verified your assigned identity, configured Role profile, '
-    + 'and any required room admission. Reply with a short final console acknowledgement that you are ready, '
-    + 'then end this turn. Announce readiness before any tool calls or file reads. '
+    + 'and any required room admission. '
+    + (greeting
+      ? 'This is your one-time creation introduction. You are '+greeting.name+'. Do not call tools. '
+        + 'Your readiness acknowledgement is also your public introduction in your own personal chat. '
+        + 'Return ONLY a JSON object in this exact field order, replacing the placeholder with a short, single-line greeting in your own name. '
+        + 'Only public_greeting is sent to the Owner. No commentary, private context, setup details, or claims of extra duties. '
+        + JSON.stringify({public_greeting:'<your greeting>',request_key:greeting.key})+' '
+      : 'Reply with a short final console acknowledgement that you are ready, '
+        + 'then end this turn. Announce readiness before any tool calls or file reads. ')
     + 'Do not read briefing, routines, worklog, inbox, history, help or config during this readiness turn; '
     + 'do not perform identity/profile setup or broad tool discovery. Do not claim task work has been done. '
     + 'The supervisor delivers configured work separately; otherwise wait for a concrete task or supervisor wake. '
+    + (chat && !greeting ? chat + ' ' : '')
     + context
     + 'Read routines only for concrete work; an idle launch needs no detail reads. '
     + 'The supervisor delivers initial unread mail and later arrivals as wakes; do not poll the inbox at startup.';
@@ -61,7 +71,8 @@ export function managedTaskPrompt(stateDir: string, mode: 'fresh' | 'resume', ha
         + 'recover your next action. '
       : `Previous work is recorded: read ${worklog} once for continuity. Do not read it again later in `
         + 'this session, including after you append to it. ';
-  return opening
+  const route=personalChatGuidance(stateDir);
+  return (route ? route+' ' : '') + opening
     + 'Readiness has already been announced; this is a separate task turn, so do not repeat the readiness '
     + 'acknowledgement. ' + continuity
     + 'Identify the concrete assignment in the briefing or unfinished work in the continuation log. '

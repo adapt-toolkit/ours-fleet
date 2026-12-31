@@ -1,3 +1,5 @@
+import { sendTelegram, statusChannel, message } from '../statuses/telegram.js';
+import { canonicalAddress } from '../ours-address.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import type { ArchivedMemberAbsence } from './types.js';
 import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, rmSync, renameSync } from 'node:fs';
@@ -161,6 +163,7 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
   // Read pending events under the same task lock as every mutation. Metadata edits
   // and retries preserve the queue; acknowledgement cannot be resurrected by stale input.
   let pending = [...(previous?.notification_events ?? [])];
+  const telegram: Array<() => void> = [];
   if (record.deletion?.status === 'pending') {
     // Deletion acceptance is the notification fence: queued transitions are obsolete and nothing new is produced.
     pending = [];
@@ -172,15 +175,43 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
         body: taskSentence(record, `${before ? `${before} → ` : 'created in '}${next}.`),
         target: { kind: 'task', taskId: record.task_id }, delivery: 'push-only' });
     }
-    pending.push(...contributionEvents(previous, record));
+    if (previous && contributionsChanged(previous, record)) {
+      const channel = statusChannel();
+      if (channel) {
+        const queue = (kind: 'progress' | 'review', text: string, author: { kind: string; role?: string }) => {
+          const label = author.role || 'Operator';
+          const body = label + ' · ' + taskLabel(record) + ' · ' + kind + '\n' + text;
+          telegram.push(() => void sendTelegram(channel, message(channel, body, 'Open Ours App', '/tasks/' + record.task_id + '/' + kind)));
+        };
+        for (const entry of record.progress ?? []) {
+          if (previous.progress?.some(old => old.id === entry.id)) continue;
+          entry.telegram_only = true;
+          queue('progress', entry.text, entry.author);
+        }
+        if (record.review && reviewRevision(record.review) > reviewRevision(previous.review)) {
+          record.review.telegram_only = true;
+          if (reviewNews(previous, record))
+            queue('review', record.review.markdown.trim() ? record.review.markdown : 'Files to review', record.review.updated_by);
+        }
+      } else {
+        if (record.review && reviewRevision(record.review) > reviewRevision(previous.review)) delete record.review.telegram_only;
+        pending.push(...contributionEvents(previous, record));
+      }
+    }
   }
   if (previous && !previous.contribution_reads && contributionsChanged(previous, record))
     // First post-upgrade change: everything that existed before it counts as read, under this same lock.
     persisted.contribution_reads = { progress_read: (previous.progress ?? []).map(entry => entry.id), review_revision: reviewRevision(previous.review) };
+  const reads = persisted.contribution_reads as TaskRecord['contribution_reads'];
+  // Bookkeeping of a request the Owner already read leaves it read.
+  if (previous && reads && reviewRevision(record.review) > reviewRevision(previous.review)
+    && reads.review_revision >= reviewRevision(previous.review) && !reviewNews(previous, record))
+    persisted.contribution_reads = { ...reads, review_revision: reviewRevision(record.review) };
   if (pending.length) persisted.notification_events = pending;
   else delete persisted.notification_events;
   replaceFileAtomically(taskPath(record.task_id), JSON.stringify(persisted, null, 2) + '\n', 0o600, {},
     { durable: options.durable });
+  for (const send of telegram) send();
   publishFleetResourceCommit(taskPath(record.task_id));
 }
 
@@ -202,7 +233,23 @@ const contributionsChanged = (previous: StoredTaskRecord, record: TaskRecord | S
   (record.progress ?? []).some(entry => !(previous.progress ?? []).some(old => old.id === entry.id))
   || reviewRevision(record.review) !== reviewRevision(previous.review);
 
-/** New Progress entries and new To review revisions push once each; reads and replays produce nothing. */
+const reviewEmpty = (review: StoredTaskRecord['review']) => !review || (!review.markdown.trim() && !review.artifacts.length);
+
+/**
+ * Whether a new To review revision is news for the Owner. A request is announced when its text changes, or when
+ * files arrive in an empty package. Attaching or removing files around the same text, and clearing a request the
+ * Owner already answered, are bookkeeping of the same request: they neither notify nor make a read package unread.
+ */
+function reviewNews(previous: StoredTaskRecord, record: TaskRecord | StoredTaskRecord): boolean {
+  if (reviewEmpty(record.review)) return false;
+  if (record.review!.markdown.trim()) return record.review!.markdown !== previous.review?.markdown;
+  return reviewEmpty(previous.review);
+}
+
+/**
+ * Each new Progress entry pushes once. A new To review request pushes once; while the Owner has not opened the
+ * request, later edits only update what they will see there. Reads and replays produce nothing.
+ */
 function contributionEvents(previous: StoredTaskRecord | undefined, record: TaskRecord | StoredTaskRecord): TaskNotificationEvent[] {
   if (!previous) return [];
   const id = record.task_id, events: TaskNotificationEvent[] = [];
@@ -212,7 +259,7 @@ function contributionEvents(previous: StoredTaskRecord | undefined, record: Task
       body: (entry.text.trim() || 'New progress entry').slice(0, 512), target: { kind: 'task', taskId: id }, delivery: 'push-only' });
   }
   const revision = reviewRevision(record.review);
-  if (revision > reviewRevision(previous.review))
+  if (revision > reviewRevision(previous.review) && reviewNews(previous, record) && !contributionUnread(previous).review)
     events.push({ eventId: `task:${id}:review:${revision}`, taskId: id, title: `To review updated: ${taskLabel(record)}`.slice(0, 160),
       body: taskSentence(record, 'the review package changed.'), target: { kind: 'task', taskId: id }, delivery: 'push-only' });
   return events;
@@ -223,7 +270,9 @@ export function contributionUnread(task: Pick<TaskRecord, 'progress' | 'review' 
   const reads = task.contribution_reads;
   if (!reads) return { progress: 0, review: false };
   const seen = new Set(reads.progress_read);
-  return { progress: (task.progress ?? []).filter(entry => !seen.has(entry.id)).length, review: reviewRevision(task.review) > reads.review_revision };
+  return { progress: (task.progress ?? []).filter(entry => !entry.telegram_only && !seen.has(entry.id)).length,
+    // A cleared request asks nothing any more.
+    review: !reviewEmpty(task.review) && !task.review?.telegram_only && reviewRevision(task.review) > reads.review_revision };
 }
 
 /** Acknowledge Progress entries the user actually viewed; unknown IDs are ignored and the set only grows. */
@@ -287,14 +336,16 @@ export function acknowledgeTaskContributionsThrough(
     const seen = new Set(reads.progress_read);
     const added = entries.slice(0, progress).map(entry => entry.id).filter(entryId => !seen.has(entryId));
     const reviewRead = review > reads.review_revision;
+    const reviewUnread = contributionUnread(task).review;
     if (!added.length && !reviewRead) return 0;
     task.contribution_reads = {
       progress_read: [...reads.progress_read, ...added],
       review_revision: reviewRead ? review : reads.review_revision,
     };
     writeTask(task);
-    // An older revision moves the marker but leaves the current package unread: it is not counted.
-    return added.length + (reviewRead && review === reviewRevision(task.review) ? 1 : 0);
+    // An older revision moves the marker but leaves the current package unread, and a cleared package never was
+    // unread: neither is counted.
+    return added.length + (reviewUnread && review === reviewRevision(task.review) ? 1 : 0);
   });
 }
 
@@ -417,7 +468,7 @@ function assertNoPendingTerminalIntent(task: TaskRecord): void {
 export function assertNoPendingDeletion(task: TaskRecord): void {
   if (task.deletion?.status === 'pending') {
     throw new TaskStateError(
-      `task ${task.task_id} is pending deletion; run 'ours-fleet task delete ${task.task_id} ${task.task_id}' to retry cleanup`,
+      `task ${task.task_id} is pending deletion; run 'ours-fleet task delete ${task.task_id}' to retry cleanup`,
     );
   }
 }
@@ -425,6 +476,7 @@ export function assertNoPendingDeletion(task: TaskRecord): void {
 // ── CRUD ────────────────────────────────────────────────────────────────
 
 export interface CreateTaskInput {
+  assistant_intent?: true;
   title: string;
   brief?: string;
   brief_file?: string;
@@ -435,6 +487,8 @@ export interface CreateTaskInput {
   start?: boolean;
   no_room?: boolean;
   layout?: { name: string; definition_hash: string };
+  /** The template plan remains the idempotency key across upgrades. */
+  templateLayout?: { name: string; definition_hash: string };
   room_id?: string;
   listId?: string;
   /** Submitted list name; resolved only after receipt replay, so a renamed or deleted list cannot reallocate. */
@@ -450,6 +504,7 @@ type CreateOutcome = { kind: 'existing'; taskId: string } | { kind: 'created'; t
 
 /** Original creation input retained in the receipt; a resumed create uses only this. */
 interface StoredCreationInput {
+  assistant_intent?: true;
   title: string; brief?: string; brief_file?: string; template?: TaskTemplateRef;
   execution_plan?: TaskRecord['execution_plan']; origin: TaskOrigin; start: boolean; no_room?: boolean;
   layout?: { name: string; definition_hash: string }; room_id?: string; list: string; created_at: string;
@@ -468,6 +523,7 @@ function recordFromReceipt(receipt: CreationReceipt, idempotencyKey: string): St
   const listId = readTaskLists().some(item => item.list_id === receipt.list_id) ? receipt.list_id : DEFAULT_TASK_LIST_ID;
   const state: TaskState = input.start === false ? 'backlog' : 'provisioning';
   const record: StoredTaskRecord = {
+    ...(input.assistant_intent ? { assistant_intent: true } : {}),
     task_id: receipt.task_id, key: receipt.mission_key, list_id: listId,
     title: input.title, brief: input.brief, brief_file: input.brief_file, state,
     template: input.template, execution_plan: input.execution_plan, no_room: input.no_room || undefined,
@@ -489,6 +545,10 @@ function recordFromReceipt(receipt: CreationReceipt, idempotencyKey: string): St
  */
 export function createTask(input: CreateTaskInput): TaskRecord {
   const key = input.idempotency_key ?? randomUUID();
+  if (input.assistant_intent && (input.start !== false || input.layout || input.template || input.execution_plan || input.no_room || input.room_id))
+    throw new TaskStateError('Agent requests must first be saved without a launch plan');
+  if (input.templateLayout && (!input.execution_plan || input.layout || input.no_room || input.room_id))
+    throw new TaskStateError('a template layout requires an exclusive execution plan');
   const requestedPlan = creationPlan(input.execution_plan, input.layout);
   if (input.layout && (input.execution_plan || input.no_room || input.room_id))
     throw new TaskStateError('a layout task cannot also use a room template, no-room mode or a room');
@@ -528,9 +588,10 @@ export function createTask(input: CreateTaskInput): TaskRecord {
     writeMissionKeyRegistry(registry);
     const taskId = generateTaskId();
     const stored: StoredCreationInput = {
+      assistant_intent: input.assistant_intent,
       title: input.title, brief: input.brief, brief_file: input.brief_file, template: input.template,
       execution_plan: input.execution_plan, origin: input.origin, start: input.start !== false,
-      no_room: input.no_room || undefined, layout: input.layout, room_id: input.room_id,
+      no_room: input.no_room || undefined, layout: input.layout ?? input.templateLayout, room_id: input.room_id,
       list: input.list ?? listId, created_at: new Date().toISOString(),
       workspace: planWorkspace('task', taskId),
     };
@@ -712,12 +773,31 @@ export function migrateMissionKeysLocked(configuredDefault?: string): void {
 
 export function getTask(id: string): TaskRecord { return withTaskLock(id, () => readTask(id)); }
 
+// Only an explicit manual selection can take over an unstarted Assistant task.
+// Keep the creation key so a lost Assistant reply cannot duplicate the task.
+function useManualPlan(task: TaskRecord, manual: boolean) {
+  if (!task.assistant_intent) return;
+  if (!manual || task.state !== 'backlog' || task.room_id || task.member_roles.length || task.terminal_intent)
+    throw new TaskStateError('This mission requires an approved team');
+  delete task.assistant_intent;
+  delete task.assistant_team;
+  delete task.assistant_telegram_route;
+}
+
 export function updateTaskExecutionPlan(
-  id: string, executionPlan: NonNullable<TaskRecord['execution_plan']>,
+  id: string, executionPlan: NonNullable<TaskRecord['execution_plan']>, manual = false,
+  layout?: Pick<NonNullable<TaskRecord['layout']>, 'name' | 'definition_hash'>,
 ): TaskRecord {
   return withTaskLock(id, () => {
     const task = readTask(id);
     assertNoPendingDeletion(task);
+    if (task.layout || (layout && (task.execution_plan || task.room_id || task.state !== 'backlog' || task.member_roles.length)))
+      throw new TaskStateError('The mission plan changed while it was being prepared.');
+    useManualPlan(task, manual);
+    if (layout) {
+      task.layout = { ...layout, run_id: 'task-' + id };
+      delete task.no_room;
+    }
     if (task.execution_plan) {
       if (task.execution_plan.plan_hash !== executionPlan.plan_hash)
         throw new TaskStateError(`task ${id} execution plan mismatch`);
@@ -773,6 +853,10 @@ export function startTask(id: string): TaskRecord {
   const t = readTask(id);
   assertNoPendingDeletion(t);
   assertNoPendingTerminalIntent(t);
+  if (t.assistant_intent && (!t.assistant_team || !t.layout || t.no_room || t.template || t.execution_plan || t.room_id))
+    throw new TaskStateError('This mission requires an approved team');
+  // Starting an already started team mission again is not an error.
+  if (t.assistant_intent && ['provisioning', 'active', 'review'].includes(t.state)) return t;
   assertTransition(t.state, 'provisioning');
   t.state = 'provisioning';
   t.started_at = new Date().toISOString();
@@ -869,12 +953,21 @@ function sameOutcome(left: TaskOutcome | undefined, right: TaskOutcome | undefin
 /** Persist the first terminal request. Callers serialize this with the task-operation lock. */
 export function beginTaskTerminalIntent(
   id: string,
-  input: { kind: TaskTerminalIntent['kind']; roomId?: string; outcome?: TaskOutcome },
+  input: { kind: TaskTerminalIntent['kind']; roomId?: string; outcome?: TaskOutcome; archiveOnly?: true },
 ): TaskRecord {
   return withTaskLock(id, () => {
   const t = readTask(id);
   assertNoPendingDeletion(t);
   const existing = t.terminal_intent;
+  if (input.archiveOnly && input.roomId && input.roomId === t.room_id && t.state === input.kind
+      && (!existing || (existing.kind === input.kind && existing.status === 'settled'))) {
+    t.terminal_intent = {
+      kind: input.kind, status: 'pending', archive_only: true, room_id: input.roomId,
+      outcome: t.outcome, accepted_at: new Date().toISOString(),
+    };
+    writeTask(t);
+    return t;
+  }
   if (existing) {
     if (existing.kind !== input.kind || existing.room_id !== input.roomId
       || !sameOutcome(existing.outcome, input.outcome)) {
@@ -937,19 +1030,23 @@ export function finishTaskTerminalIntent(id: string): TaskRecord {
   const intent = t.terminal_intent;
   if (!intent) throw new TaskStateError(`task ${id} has no terminal intent`);
   if (intent.status === 'settled') return t;
-  if (TASK_TERMINAL_STATES.includes(t.state)) {
-    throw new TaskStateError(`task ${id} reached terminal state '${t.state}' outside its intent`);
+  if (intent.archive_only) {
+    if (t.state !== intent.kind) throw new TaskStateError('Mission outcome changed during archival.');
+  } else {
+    if (TASK_TERMINAL_STATES.includes(t.state)) {
+      throw new TaskStateError(`task ${id} reached terminal state '${t.state}' outside its intent`);
+    }
+    if (intent.kind === 'done') assertTransition(t.state, 'done');
+    else if (!TASK_CANCELLABLE_STATES.includes(t.state)) {
+      throw new TaskStateError(`cannot cancel a '${t.state}' task`);
+    }
+    t.state = intent.kind;
+    t.ended_at = new Date().toISOString();
+    delete t.blocked;
+    if (intent.outcome) t.outcome = intent.outcome;
   }
-  if (intent.kind === 'done') assertTransition(t.state, 'done');
-  else if (!TASK_CANCELLABLE_STATES.includes(t.state)) {
-    throw new TaskStateError(`cannot cancel a '${t.state}' task`);
-  }
-  t.state = intent.kind;
-  t.ended_at = new Date().toISOString();
-  delete t.blocked;
-  if (intent.outcome) t.outcome = intent.outcome;
   intent.status = 'settled';
-  intent.settled_at = t.ended_at;
+  intent.settled_at = intent.archive_only ? new Date().toISOString() : t.ended_at;
   delete intent.error;
   delete intent.error_at;
   delete intent.recovery_hint;
@@ -1319,7 +1416,7 @@ function findCursorForSeat(
 ): import('./types.js').TaskDeletionMemberCursor | undefined {
   const cursor = stored.deletion!.members.find(member => member.name === seat.role_name);
   if (cursor && seat.identity_cid
-    && cursor.identity_cid.toLowerCase() !== seat.identity_cid.toLowerCase())
+    && canonicalAddress(cursor.identity_cid ?? '') !== canonicalAddress(seat.identity_cid ?? ''))
     throw new TaskStateError(
       `task ${id} deletion member '${seat.role_name}' identity CID mismatch between cursor and room seat`,
     );
@@ -1535,7 +1632,7 @@ export function beginTaskArchiveCleanup(id: string): void {
  * template plan; the caller releases the returned launch snapshot hash.
  */
 export function updateTaskLayout(
-  id: string, expected: string | null, next: { name: string; definition_hash: string } | null,
+  id: string, expected: string | null, next: { name: string; definition_hash: string } | null, manual = false,
 ): { task: TaskRecord; releasedSnapshot?: string } {
   return withTaskLock(id, () => {
     const task = readTask(id);
@@ -1543,6 +1640,7 @@ export function updateTaskLayout(
     assertNoPendingTerminalIntent(task);
     if (task.state !== 'backlog' || task.room_id)
       throw new TaskStateError(`task ${id} has started; its room layout is fixed (state '${task.state}')`);
+    useManualPlan(task, manual);
     const current = task.layout?.name ?? null;
     // A replay of the same choice is idempotent (and refreshes the pinned source hash).
     if (current !== expected && current !== (next?.name ?? null))
@@ -1569,7 +1667,7 @@ export function updateTaskContribution<T>(id: string, change: (task: TaskRecord)
     assertNoPendingDeletion(task);
     assertNoPendingTerminalIntent(task);
     const { value, changed } = change(task);
-    if (changed) writeTask(task);
+    if (changed) writeTask(task, { durable: task.assistant_intent === true });
     return value;
   });
 }
@@ -1582,8 +1680,13 @@ export function updateTaskBrief(id: string, brief: string, expectedBrief: string
     assertNoPendingTerminalIntent(task);
     if ((task.brief ?? '') !== expectedBrief && task.brief !== brief)
       throw new TaskStateError('Description changed elsewhere. Reload the task before saving.');
+    if (task.assistant_intent && task.state === 'backlog' && task.brief !== brief) {
+      // A stale preflight must not start a team on a different description.
+      delete task.assistant_team;
+      delete task.layout;
+    }
     task.brief = brief;
-    writeTask(task);
+    writeTask(task, { durable: task.assistant_intent === true });
     return task;
   });
 }

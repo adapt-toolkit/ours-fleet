@@ -10,8 +10,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stringify } from 'yaml';
 import { attachOursClient } from '@ours.network/sdk/client';
+import { canonicalAddress } from '../dist/ours-address.js';
 import { prepareManagedAgent, storeRoomSecret, storeTemporaryLaunch } from '../dist/agent-ours/service.js';
 import { binderKey } from '../dist/agent-ours/state.js';
+import { SELF_REMINDERS_FILE } from '../dist/reminders/store.js';
 import { runFleetManager } from '../dist/supervisor/manager.js';
 import { memberKey, memberPath, memberProcess, readMember, registerMember, captureMemberEnvironment } from '../dist/supervisor/catalog.js';
 import { agentDir, stateRoot } from '../dist/paths.js';
@@ -26,6 +28,7 @@ import { createCoworkAdapter } from '../dist/rooms-tasks/cowork-adapter.js';
 import { getTask } from '../dist/rooms-tasks/task-state.js';
 import { retireOwnedLayoutMember, layoutOwnedMemberName, ownedLayoutRetirementSeats } from '../dist/rooms-tasks/layout-member-retirement.js';
 import { eraseMemberArtifacts } from '../dist/rooms-tasks/erasure.js';
+import { bindAssistantSession } from '../dist/assistant-chat/session-binding.js';
 import { managedStartupPrompt, managedTaskPrompt } from '../dist/startup-prompt.js';
 import { SupervisorOursTools } from '../dist/application/supervisor-ours-tools.js';
 const script = fileURLToPath(import.meta.url), cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -64,7 +67,7 @@ if (process.argv[2] === 'parent') {
   const configPath = join(fleetHome, 'fleet.yaml'), members = new Map(), observed = new Map();
   let daemon, parent, control, daemonExit, parentExit, daemonOutput = '', cowork;
   const children = new Set(), messages = [], rooms = new Map();
-  let releaseFaultToken, releaseFaultHits = 0, removeFaultName, scanFault = false, scanFaultHits = 0, roomDeleteFault = false, identityCreates = 0, admissionCalls = 0;
+  let releaseFaultToken, releaseFaultHits = 0, removeFaultAgent, scanFault = false, scanFaultHits = 0, roomDeleteFault = false, identityCreates = 0, admissionCalls = 0;
   const options = { endpoint, expectedInstanceId: daemonId, credentialPath: credential, sessionMode: 'external', env: {} };
   const watchdog = setTimeout(() => { parent?.kill('SIGKILL'); daemon?.kill('SIGKILL'); for (const pid of children) { try { process.kill(-pid, 'SIGKILL'); } catch {} } process.exit(124); }, 240000);
   const runtimeRoot = join(stateRoot(), 'private-ours');
@@ -105,6 +108,8 @@ if (process.argv[2] === 'parent') {
       if (lines(f.wire).filter(row => row.method === 'session/load').length < generations.size - (f.firstFresh ? 1 : 0)) return false;
       try { const result = await controlRequest(f.dir, { command: 'snapshot' }, 1000); return result.ok; } catch { return false; }
     }, 'production control readiness: ' + f.name);
+    const active = await controlRequest(f.dir, { command: 'snapshot' }, 1000);
+    assert.equal(active.result?.permissionMode?.nativeMode, 'agent-full-access', f.name);
     const matches = execFileSync('ps', ['-ax', '-o', 'pid=', '-o', 'command='], { encoding: 'utf8' }).split('\n')
       .filter(line => line.includes(`${cli} _run-managed ${f.key} `));
     assert.equal(matches.length, 1, `one actual production worker for ${f.key}`); return snapshot(f);
@@ -114,7 +119,14 @@ if (process.argv[2] === 'parent') {
       session_options: { acp: { command: [process.execPath, acp] } },
       permissions: { approval: 'allow', filesystem: 'unrestricted', unattended: 'wait' },
       monitor: { mode: 'fleet', enabled: true, wake_sources: [], batch_ms: 500, inject: 'notification', interrupt: false },
-      env: { OURS_CONFIG: profilePath, ACP_FIXTURE_LOAD_SESSION: '1', ACP_FIXTURE_REQUEST_JSON_LOG: join(root, name + '.wire') } };
+      env: { OURS_CONFIG: profilePath, ACP_FIXTURE_LOAD_SESSION: '1', ACP_FIXTURE_REQUEST_JSON_LOG: join(root, name + '.wire'),
+        // Begin below the requested grant. Each new or loaded session must
+        // acknowledge the mode change before this worker can become ready.
+        ACP_FIXTURE_CONFIG_OPTIONS: JSON.stringify([{
+          id: 'mode', category: 'mode', name: 'Permissions', type: 'select', currentValue: 'read-only',
+          options: ['read-only', 'agent-full-access'].map(value => ({ value, name: value })),
+        }]),
+      } };
   }
   async function seedRuntime(f, role, temporary) {
     // Fixture initial admission uses the same production runtime service. It
@@ -128,6 +140,7 @@ if (process.argv[2] === 'parent') {
     writeFileSync(join(f.dir, '.identity'), f.name + '\n');
     for (const file of ['.session-id', '.acp-session-id']) writeFileSync(join(f.dir, file), f.session);
     writeFileSync(join(f.dir, '.booted'), 'fixture prior admitted attempt\n');
+    if (!temporary) bindAssistantSession(f.dir, role, 'ready');
   }
   async function deleteTaskMember(f, permanent, retry = false, scanRetry = false) {
     const before = readFileSync(memberPath(permanent.key));
@@ -135,7 +148,7 @@ if (process.argv[2] === 'parent') {
     await acceptTaskDeletion(f.taskId, { kind: 'local_control', surface: 'cli' });
     const settle = () => settleTaskDeletion({ taskId: f.taskId, cowork: () => createCoworkAdapter() });
     if (scanRetry) {
-      removeFaultName = f.name;
+      removeFaultAgent = (await control.listIdentities()).find(row => row.name === f.name).id;
       await assert.rejects(settle(), /listIdentities/); assert.equal(scanFaultHits, 1);
       assert.equal(runtime(f.name).phase, 'RELEASED');
       assert(!(await control.listIdentities()).some(row => row.name === f.name));
@@ -176,13 +189,12 @@ if (process.argv[2] === 'parent') {
     } catch { return false; } }, 'isolated daemon selection', 180000);
     copyFileSync(join(daemonState, 'daemon-token'), credential); chmodSync(credential, 0o600);
     control = await attachOursClient({ ...options, leaseToken: randomUUID() });
-    const identity = await control.createRootIdentity({ name: 'IsolatedRoom', bio: '', exposeLocal: false, localAutoAccept: true, skipIfRootExists: false });
-    const roomCid = identity.info.cid;
+    const identity = await control.createIdentity({ name: 'IsolatedRoom', type: 'application' });
+    const roomCid = canonicalAddress(identity.info.address);
     cowork = createServer(async (req, res) => {
       try {
         if (req.url?.startsWith('/daemon/')) {
           if (/\/create(?:Temporary)?Identity$/.test(req.url)) identityCreates++;
-          if (req.url.endsWith('/addContact')) admissionCalls++;
           if (req.url.endsWith('/listIdentities') && scanFault) {
             scanFault = false; scanFaultHits++; req.resume(); res.writeHead(503); res.end('fixture lost CID verification'); return;
           }
@@ -193,8 +205,8 @@ if (process.argv[2] === 'parent') {
               releaseFaultToken = undefined; releaseFaultHits++;
               reply.resume(); reply.on('end', () => { res.writeHead(503); res.end('fixture lost terminal acknowledgement'); }); return;
             }
-            if (req.url.endsWith('/removeIdentity') && removeFaultName && JSON.parse(requestBody).name === removeFaultName) {
-              removeFaultName = undefined; scanFault = true;
+            if (req.url.endsWith('/removeIdentity') && removeFaultAgent && JSON.parse(requestBody).id === removeFaultAgent) {
+              removeFaultAgent = undefined; scanFault = true;
             }
             res.writeHead(reply.statusCode, reply.headers); reply.pipe(res);
           });
@@ -213,11 +225,22 @@ if (process.argv[2] === 'parent') {
           if (rpc.method === 'room.delete') rooms.delete(rpc.params.room_id);
           res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ version: 1, id: rpc.id, result: {} })); return;
         }
-        assert.equal(rpc.method, 'room.show'); assert(room);
-        const cid = (await control.listIdentities()).find(row => row.name === room.member)?.cid;
+        assert(room);
+        const member = (await control.listIdentities()).find(row => row.name === room.member);
+        const address = member ? canonicalAddress(member.address) : undefined;
+        if (rpc.method === 'room.admit-local') {
+          assert.equal(canonicalAddress(rpc.params.identity), address);
+          assert.equal(rpc.params.role, 'Developer');
+          room.admitted = address; admissionCalls++;
+          res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ version: 1, id: rpc.id, result: {
+            room_id: rpc.params.room_id, identity: address, role: 'Developer', state: 'active',
+          } })); return;
+        }
+        assert.equal(rpc.method, 'room.show');
+        const cid = address === room.admitted ? address : undefined;
         res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ version: 1, id: rpc.id, result: {
-          room_id: rpc.params.room_id, identity_name: 'IsolatedRoom', identity_cid: roomCid, room_name: 'Fixture', state: room.closed ? 'closed' : 'active',
-          seats: cid ? [{ identity: cid, display_name: room.member, invite_id: 'original-seat', role: 'Developer', state: 'active' }] : [],
+          room_id: rpc.params.room_id, identity_name: 'IsolatedRoom', identity_agent_id: identity.info.id, identity_cid: identity.info.principalCid, room_name: 'Fixture', state: room.closed ? 'closed' : 'active',
+          seats: cid ? [{ identity: cid, display_name: room.member, invite_id: 'local:original-seat', role: 'Developer', state: 'active' }] : [],
           role_briefings: {}, anonymous: false,
         } }));
       } catch { res.statusCode = 500; res.end('{}'); }
@@ -247,9 +270,8 @@ if (process.argv[2] === 'parent') {
       const kind = variant === 'finite' ? 'temporary' : 'task';
       const metadata = prepareTempSupervisor(dir, name, variant === 'finite' ? undefined : owner);
       await updateTempSupervisor(dir, { kind: 'fleet-managed', target: memberKey(name, kind), binPath: cli, phase: 'active' });
-      const invite = await control.generateInvite({ mode: 'one_time' });
       const role = { ...rawRole(name, task.workspace.path), roomMemberStartup: { workspace: task.workspace, task_id: task.task_id, room_id: roomId,
-        room_identity_cid: roomCid, identity_name: name, invite_id: 'original-seat', role: 'Developer', task: 'Fixture brief', invite: invite.blob } };
+        room_identity_cid: roomCid, identity_name: name, invite_id: 'local:original-seat', role: 'Developer', task: 'Fixture brief', invite: '' } };
       if (variant === 'interrupted') role.env.ACP_FIXTURE_PROMPT_HOLD_FILE = join(root, name + '.hold');
       if (variant === 'finite') delete role.roomMemberStartup.task_id;
       const f = { runId, layoutKey, firstFresh: variant === 'fresh', name, key: memberKey(name, kind), dir, taskId: task.task_id, roomId, action, launchId: metadata.launchId,
@@ -267,7 +289,7 @@ if (process.argv[2] === 'parent') {
         rmSync(join(dir, '.acp-session-id')); f.session = 'fixture-session';
       }
       save(join(dir, '.managed-recovery.json'), cursor);
-      updateMemberSeats(roomId, [{ role_name: name, identity_cid: variant === 'failed' ? undefined : runtime(name).cid, slot: 'developer', cowork_role: 'Developer', seat_state: 'active', invite_id: 'original-seat',
+      updateMemberSeats(roomId, [{ role_name: name, identity_cid: variant === 'failed' ? undefined : runtime(name).cid, slot: 'developer', cowork_role: 'Developer', seat_state: 'active', invite_id: 'local:original-seat',
         launch: { state: variant === 'failed' ? 'failed' : 'launched', action_id: action, launch_id: metadata.launchId, task_supervised: variant !== 'finite', attempt: 1, updated_at: '' } }]);
       if (variant === 'failed') {
         f.archive = archiveTempState(name, 'startup-failure', 'failed', 'fixture launch failed after runtime admission before CID publication');
@@ -305,7 +327,7 @@ if (process.argv[2] === 'parent') {
         const listed = await reminderTool(f.name, 'fleet_reminder_list', {});
         assert.deepEqual(listed.reminders.map(item => [item.id, item.revision, item.state]),
           [[scheduled.get(f.name), 1, 'active']], `${f.name} reminder retained ${when}`);
-        assert.deepEqual(readdirSync(f.dir).filter(name => name.startsWith('.self-reminders.json.')), [],
+        assert.deepEqual(readdirSync(f.dir).filter(name => name.startsWith(SELF_REMINDERS_FILE + '.') || name.startsWith('.self-reminders.json.')), [],
           `${f.name} store never set aside ${when}`);
       }
     };
@@ -343,8 +365,11 @@ if (process.argv[2] === 'parent') {
     console.log('delete: parent up with lost release response and retry before artifact erasure'); await deleteTaskMember(task, permanent, true);
     // Deleting the task removed its member's reminders everywhere; the permanent agent's remain.
     const reminderFiles = readdirSync(stateRoot(), { recursive: true }).map(String)
-      .filter(path => path.split('/').pop().includes('self-reminders.json'));
-    assert.deepEqual(reminderFiles.map(path => join(stateRoot(), path)), [join(permanent.dir, '.self-reminders.json')]);
+      .filter(path => {
+        const name = path.split('/').pop();
+        return name.includes(SELF_REMINDERS_FILE) || name.includes('self-reminders.json');
+      });
+    assert.deepEqual(reminderFiles.map(path => join(stateRoot(), path)), [join(permanent.dir, SELF_REMINDERS_FILE)]);
     assert.equal((await reminderTool(permanent.name, 'fleet_reminder_list', {})).reminders.length, 1);
     const fresh = await addTask('TaskFirstSession', 'fresh'); const firstFresh = await ready(fresh);
     await until(() => json(join(fresh.dir, '.managed-recovery.json')).initial === 'completed', 'first-session assignment completed');

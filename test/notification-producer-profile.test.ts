@@ -26,7 +26,7 @@ it('keeps the explicit environment configuration first', () => {
 
 it('derives the producer route from the client profile and its bound producer credential', () => {
   const { profile } = profileDir('http://127.0.0.1:3050/ours', { schema: 1, serverUrl: 'http://127.0.0.1:3050/ours', expectedInstanceId: 'instance-1', token });
-  expect(producerConfig({}, () => profile)).toEqual({ origin: 'http://127.0.0.1:3050/ours/notifications', token, gatewayCredential: credential });
+  expect(producerConfig({}, () => profile)).toEqual({ origin: 'http://127.0.0.1:3050/ours/notifications', token, gatewayCredential: credential, expectedInstanceId: 'instance-1' });
 });
 
 it('stays off without a client profile or without a producer credential', () => {
@@ -64,7 +64,7 @@ it('accepts a readable shared-mode producer credential file', () => {
   const warnings: string[] = [];
   const { dir, profile } = profileDir('http://127.0.0.1:3050', { schema: 1, serverUrl: 'http://127.0.0.1:3050', expectedInstanceId: 'instance-1', token });
   chmodSync(join(dir, 'notifications-producer.json'), 0o644);
-  expect(producerConfig({}, () => profile, w => warnings.push(w))).toEqual({ origin: 'http://127.0.0.1:3050/notifications', token, gatewayCredential: credential });
+  expect(producerConfig({}, () => profile, w => warnings.push(w))).toEqual({ origin: 'http://127.0.0.1:3050/notifications', token, gatewayCredential: credential, expectedInstanceId: 'instance-1' });
   expect(warnings).toEqual([]);
 });
 

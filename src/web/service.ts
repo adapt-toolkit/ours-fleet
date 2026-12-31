@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { replaceFileAtomically } from '../atomic-file.js';
@@ -72,7 +72,6 @@ export class WebServiceManager {
     const runtime = resolveExecutable(this.runtimeExecutable, 'Node runtime');
     mkdirSync(dirname(this.definitionPath), { recursive: true, mode: 0o700 });
     mkdirSync(this.stateDir, { recursive: true, mode: 0o700 });
-    chmodSync(this.stateDir, 0o700);
     const config = configuration ? resolve(configuration) : undefined;
     const metadata: ServiceMetadata = {
       version: VERSION, platform: this.platform, runtime, script: resolvedScript, port,

@@ -18,12 +18,9 @@ vi.mock('node:fs', async importOriginal => {
     },
     fstatSync(fd: number) {
       const entry = fs.fstatSync(fd);
-      if (hook.armed && hook.phase === 'Git audit' && entry.ino === fs.lstatSync(hook.target).ino && ++hook.visits === 2) replace();
+      if (hook.armed && hook.phase !== 'traversal' && entry.ino === fs.lstatSync(hook.target).ino
+        && ++hook.visits === (hook.phase === 'preparation' ? 1 : 2)) replace();
       return entry;
-    },
-    fchmodSync(fd: number, mode: number) {
-      fs.fchmodSync(fd, mode);
-      if (hook.armed && hook.phase === 'preparation' && fs.fstatSync(fd).ino === fs.lstatSync(hook.target).ino) replace();
     },
   };
 });
@@ -52,7 +49,7 @@ describe.skipIf(process.platform !== 'linux')('pinned deletion traversal', () =>
     const w = planWorkspace('task', 'injected-replacement');
     ensureWorkspace(w);
     hook.target = join(w.path, 'artifact');
-    hook.parked = join(root, 'original-owned-artifact');
+    hook.parked = join(w.path, 'original-owned-artifact');
     hook.outside = join(root, 'outside');
     const child = join(hook.outside, 'outside-child');
     mkdirSync(hook.target); mkdirSync(child, { recursive: true });

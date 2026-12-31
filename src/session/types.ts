@@ -1,12 +1,12 @@
 import type {TaskCreatedNotice,TaskNoticeBinding} from './task-notice.js';
 import type { SessionBackendId } from '../config.js';
 import type {
-  ConversationEventV1, ConversationSnapshot, PromptReceipt, SubmitPromptCommand,
+  ConversationEventV1, ConversationSnapshot, FeedReplyOrigin, PromptReceipt, SubmitPromptCommand,
 } from './conversation-types.js';
 
 /**
  * TURN OCCUPANCY, and nothing else: `idle` means no fleet-tracked turn is in
- * flight, which is exactly the question `arbiter.tryScheduled` asks before it
+ * flight, which is exactly the question `arbiter.tryReminder` asks before it
  * admits a prompt. It is NOT a claim that the agent is doing nothing — a wake
  * delivered through the `_session/steering` extension answers `startedNewTurn`
  * and runs a whole turn that fleet never gets a `session/prompt` response for
@@ -30,13 +30,12 @@ export type TurnCancellationSource =
 export type PromptOrigin =
   | { kind: 'startup' }
   | { kind: 'stall-watchdog' }
-  | { kind: 'local-console' }
+  | { kind: 'local-console'; commandId?: string }
   | { kind: 'owner'; requestId: string; displayText?: string }
   | { kind: 'fleet-monitor' }
-  | { kind: 'scheduled-loop'; loop: string; runId: string }
   /** A due self-reminder wake; the agent's own stored reminder, never owner input. */
   | { kind: 'self-reminder'; eventId: string; reminderId: string; revision: number }
-  | { kind: 'owner-admin-console'; commandId: string };
+  | { kind: 'owner-admin-console'; commandId: string; personalApp?: true; recipientDigest?: string; feedReply?: FeedReplyOrigin };
 
 export interface RuntimeSelectorMetadata {
   /** Exact provider/model identifier reported by the live managed session. */
@@ -92,6 +91,8 @@ export const ACP_CANCEL_DEADLINE_EXCEEDED = 'ACP_CANCEL_DEADLINE_EXCEEDED';
 /** Native Codex equivalent; kept distinct so diagnostics name the failing transport. */
 export const CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED =
   'CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED';
+
+export class PermissionStartupError extends Error {}
 
 export class SessionControlError extends Error {
   constructor(
@@ -236,28 +237,46 @@ export interface SubmitPromptOptions {
   origin?: PromptOrigin;
   /** Inject into active work when the selected backend supports steering. */
   steer?: boolean;
+  /**
+   * A person wrote this. In a persistent agent whose harness can steer, it joins
+   * a running turn right after the current tool call, and `interrupt`/`steer` do
+   * not apply. Elsewhere those options decide. Generated prompts leave it unset.
+   */
+  afterTool?: boolean;
+  /** Authenticated owner wire. Only the channel can rehydrate an unstarted external body. */
+  ownerDelivery?: { senderDigest: string; verify(): void };
   /** Audit-grade actor detail persisted with the conversation admission record. */
   actor?: { browserSession?: string };
   /**
    * Checked synchronously at the turn boundary, immediately before the prompt
    * would be handed to a live model. False drops the prompt unsent. Only
-   * honoured for internal prompts, which always run alone.
+   * honoured for internal prompts and verified Owner commands, which run alone.
    */
   releaseGuard?: () => boolean;
 }
 
+export type ConfirmedSetting='model'|'effort'|'permissions';
 export interface SessionSnapshot {
+  /** Identity of the running transport, independent of the retained conversation. */
+  generation?:string;
+  confirmed?:ConfirmedSetting[];
+  runningHarness?: string;
+  launchModel?: string;
   backend: SessionBackendId;
   alive: boolean;
   readiness: SessionReadiness;
   /** Typed source of the active prompt; excludes prompt bodies and command IDs. */
   activePromptSource?: PromptOrigin['kind'];
+  messageSource?: import('./message-activity.js').MessageSource;
   sessionId?: string;
   lastError?: string;
   pendingPermissionId?: string;
+  pendingPermissionIds?: string[];
   runtimeModel?: RuntimeSelectorMetadata;
   reasoningEffort?: RuntimeSelectorMetadata;
   permissionMode?: {
+    description?:string;
+    source?: import('../config.js').ApprovalSource | 'native' | 'runtime';
     /** Effective harness-neutral policy after native overrides. */
     fleetMode: import('../config.js').FleetPermissionMode;
     /** Exact harness-native approval/permission mode used by this runner. */
@@ -286,6 +305,8 @@ export interface SessionActivity {
 
 /** Provider-neutral behavior exposed by a session transport. */
 export interface AgentSessionCapabilities {
+  /** Absent means the transport cannot safely change permissions during work. */
+  activePermissionEffect?: import('./model-settings.js').ActivePermissionEffect;
   streaming: boolean;
   durableConversation: boolean;
   promptInput: boolean;
@@ -298,32 +319,7 @@ export interface AgentSessionCapabilities {
 }
 
 /** Conservative static capabilities used before a live session is reachable. */
-export function sessionBackendCapabilities(
-  backend: SessionBackendId, harness?: string,
-): AgentSessionCapabilities {
-  if (backend === 'codex-app-server') return {
-    streaming: true,
-    durableConversation: true,
-    promptInput: true,
-    interrupt: true,
-    steering: true,
-    permissions: true,
-    toolBoundaryDelivery: false,
-    messagePhases: true,
-    resume: true,
-  };
-  return {
-    streaming: true,
-    durableConversation: true,
-    promptInput: true,
-    interrupt: true,
-    steering: false,
-    permissions: true,
-    toolBoundaryDelivery: true,
-    messagePhases: harness === 'codex',
-    resume: true,
-  };
-}
+export { sessionBackendCapabilities } from './backends.js';
 
 export type SessionEventKind =
   | 'state'
@@ -334,6 +330,7 @@ export type SessionEventKind =
   | 'permission'
   | 'stall_recovery'
   | 'monitor_delivery'
+  | 'message_activity'
   | 'turn_stop'
   | 'error';
 
@@ -396,7 +393,8 @@ export interface ConversationHandlePage {
  * on any concrete transport which implements it.
  */
 export interface AgentSession {
-  sendFileToChat?: (input: import('../file-delivery/types.js').FileDeliveryInput, signal: AbortSignal, copy: import('../file-delivery/types.js').CopyChatFile, policy: import('../config.js').CommonPermissions) => Promise<import('../file-delivery/types.js').DeliveredFile>;
+  configureModel?: import('./model-settings.js').Configure;
+  sendFileToChat?: (input: import('../file-delivery/types.js').FileDeliveryInput, signal: AbortSignal, copy: import('../file-delivery/types.js').CopyChatFile, policy: import('../config.js').CommonPermissions, mode?: 'stage') => Promise<import('../file-delivery/types.js').DeliveredFile>;
   readonly backend: SessionBackendId;
   readonly pid: number;
   /** Live capabilities; optional only for source compatibility with external adapters. */
@@ -416,6 +414,11 @@ export interface AgentSession {
   // ── durable conversation ledger ────────────────────────────────────────────
   conversationPage?(request: { after?: string; limit?: number }): ConversationHandlePage;
   conversationSnapshot?(): ConversationSnapshot;
+  personalLedger?(): { id:string; seq:number } | undefined;
+  personalProgress?(key:string):{promptId:string;delivery:string;turnId?:string}|undefined;
+  personalPromptIds?():readonly string[];
+  appResultChannel?():object | undefined;
+  observeMessages?(turn:readonly string[],source:import('./message-activity.js').MessageSource):void;
   /** Side-effect-free current-generation durability eligibility; does not certify a historical range. */
   conversationReplayAvailable?(expectedGeneration: string): boolean;
   replayConversation?(request: import('./conversation-replay.js').ConversationReplayRequest): AsyncIterable<import('./conversation-replay.js').ConversationReplayPage>;
@@ -423,8 +426,9 @@ export interface AgentSession {
   observeConversation?(listener: (state: import('./conversation-types.js').ConversationObservationState) => void): import('./conversation-types.js').ConversationObservation;
   subscribeConversationFailure?(listener: (generation: string) => void): () => void;
   subscribeConversation?(listener: (event: ConversationEventV1) => void): () => void;
+  submitLocalPrompt?(command: import('./conversation-types.js').LocalPromptCommand): Promise<PromptReceipt>;
   /** Durably admit an idempotent browser prompt; resolves on admission. */
-  submitPromptBrowser?(command: SubmitPromptCommand): Promise<PromptReceipt>;
+  submitPromptBrowser?(command: SubmitPromptCommand, verify?: () => void): Promise<PromptReceipt>;
   /**
    * Hand the session a prompt and return as soon as it has accepted
    * responsibility for it. Throws `SessionControlError` if it cannot.
@@ -467,3 +471,11 @@ export interface AgentSession {
 
 /** @deprecated Public compatibility name; use AgentSession. */
 export type SessionHandle = AgentSession;
+
+/** Persistent launch proof. Implementations throw before any unrecorded dispatch. */
+export interface LaunchEvidence {
+  readonly replacement?:string;
+  created(id:string):void;
+  beforePrompt(id:string):void;
+  missing(id:string):void;
+}

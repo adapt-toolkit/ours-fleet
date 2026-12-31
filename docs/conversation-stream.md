@@ -23,8 +23,8 @@ retain their separate lifetimes.
 `GET /api/v1/roles/:id/conversation/events?expectedGeneration=GENERATION&after=CURSOR`
 uses the existing Fleet route boundary, including `/fleet/api/v1/...` through the
 prefix gateway. Use authenticated `fetch`, then read the response body. Cookies
-work for standalone and same-origin frame access; the hosted App sends its current
-workspace access bearer in `Authorization`. Query parameters are data, never
+work for standalone and same-origin frame access; a hosted App's request is
+authenticated by the sealed channel it arrives in. Query parameters are data, never
 credentials. `after` is a nonnegative safe integer; generation is required.
 No new WebSocket path, controller lease, notification acknowledgement, work
 submission, or read receipt is introduced.
@@ -135,15 +135,11 @@ Comment-only/blank SSE frames are transport activity and publish no domain recor
 
 ## Authentication, fallback and filesystem assumptions
 
-The stream is bound to its **opening** credential deadline. Rotating access lasts
-at most five minutes; it is not renewable in place. On `auth-expired`, obtain the
-renewed access credential and reconnect using only same-generation certified
-coverage. Count this normal auth reconnect separately from degraded operation.
-Fixed credentials use their device/sunset deadline. Cookie idle expiry is checked
+The stream is bound to the session that opened it. A linked device has no deadline:
+its streams end when it is removed. Cookie idle expiry is checked
 without updating lastSeenAt, including the exact 30-minute boundary; ordinary
 requests still update activity. Absolute expiry and revocation also end streams.
-The terminal resync uses `capability:"auth-expired"`, with retry `"authenticate"`
-for rotating credentials or `"reauthenticate"` for cookies/fixed credentials.
+The terminal resync uses `capability:"auth-expired"` with retry `"reauthenticate"`.
 Actions after expiry must reauthenticate; heartbeats cannot refresh session policy.
 
 `conversation_live_complete` describes current intersection of healthy role
@@ -214,3 +210,46 @@ does not establish that installed or serving packages contain them.
 Directory, configuration/definitions, previews, provider/status, layout and admitted-operation views share the authenticated ephemeral resource connection with per-view epochs. Complete ready requires the canonical subscribed payload; a heartbeat does not certify a failed upstream watcher. User commands remain HTTP. Controller, voice and selected-daemon health are independent owners. The selected-daemon health deadline passes its cancellation signal through the public SDK selection/request API, cancelling underlying HTTP I/O as well as retiring the result.
 
 The matching App source qualification composes the existing ACP/Codex browser fixture and records sixty-second healthy windows separately from initial/history/recovery/command/health/lease/long-poll traffic. Unit and HTTP producer checks are not proof of every rendered resource combination or installed deployment. Preserve existing room-layout suite sources and qualify released service/dependency versions separately.
+
+## Local input and recovery
+
+A supervisor advertising `local_console_v1` accepts generation-bound CLI
+prompts, permission decisions and interrupts. `send` prints a durable prompt
+receipt on acceptance. `attach` uses its original connection for capability
+discovery and every command. To recover a lost prompt response, repeat
+`send` with the same role, text, `--command-id` and `--session-generation`.
+A new invocation without a command ID is a new request. An accepted receipt
+proves admission only. A matching retry can recover the original receipt
+after supervisor replacement as long as that role retains the ledger.
+Permission and interrupt receipts last for the live generation. A replacement
+refuses old decisions. An older supervisor can accept unbound console input
+without durable receipts. The CLI chooses compatibility before dispatch and
+never retries an uncertain command on a different protocol.
+
+The private socket token authenticates a trusted control client on this host.
+It cannot distinguish a paired browser from another holder of that token.
+The CLI uses dedicated commands without browser or Feed fields. The web
+server authenticates the browser and stamps the actor before issuing its own
+commands. Protect the socket, token and state directory as supervisor secrets.
+
+| Entry | Admission source | Evidence |
+| --- | --- | --- |
+| Local CLI | `local_console` | Dedicated console command, no browser actor |
+| App and personal delivery | `owner_admin_console` | Browser grant or previously committed, verified personal job |
+| Feed reply | `owner_admin_console` with `feedReply` | Verified card author identity and status ID |
+| Messenger | `owner_channel` | Verified sender and wire, rechecked before delivery |
+
+A person's message can join a turn that is already running. Its `prompt.started`
+and `turn.completed` then carry that turn's `turnId`, which differs from its own
+`promptId`. If the harness refuses the message, it is started again later, so one
+prompt can have more than one `prompt.started`; the last one names its turn.
+
+The durable admission binds the command ID, source, body digest and any
+Feed status ID or external sender digest. Recovery uses the recorded source,
+including the historical `browser` spelling for paired-console admissions.
+Prompt text and command IDs confer no authority. A start record must reach
+disk before adapter dispatch. A started turn whose outcome was lost stays
+unknown. Only an unstarted prompt can be restored. For Messenger, Fleet
+rehydrates the actual prompt from authenticated inbound history. Its display
+text cannot authorize replay. A missing ledger segment prevents Fleet from
+proving that a command is new or safe to restore.

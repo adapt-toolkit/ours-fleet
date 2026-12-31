@@ -13,7 +13,7 @@ it('uses exact operator authorities for two independent deployments and rejects 
   const grant=(appOrigin:string)=>Buffer.from(JSON.stringify({version:2,appOrigin,code:'c'.repeat(43),expiresAt:Date.now()+600000})).toString('base64url');
   const encoded=grant(origin);
   expect(readTunnelSetupArgument(encoded)).toBe(encoded);
-  const payload={version:1,appOrigin:origin,hostname:'desk.workspaces.example.test',rootName:'alice@home',connectorToken:'private',invitation:'invite',serverCid:'a'.repeat(64),challenge:{nonce:'n'.repeat(43),accountId:'a'.repeat(43),workspaceId:'w'.repeat(43),expiresAt:Date.now()+600000}};
+  const payload={version:1,appOrigin:origin,hostname:'desk.workspaces.example.test',connectorToken:'private',challenge:{nonce:'n'.repeat(43),accountId:'a'.repeat(43),workspaceId:'w'.repeat(43),expiresAt:Date.now()+600000}};
   const encode=(value:unknown)=>Buffer.from(JSON.stringify(value)).toString('base64url');
   expect(decodeWorkspacePayload(encode(payload)).hostname).toBe(payload.hostname);
   expect(()=>decodeWorkspacePayload(encode({...payload,hostname:'other.workspaces.example.test'}))).toThrow();

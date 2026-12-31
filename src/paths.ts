@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -27,10 +27,8 @@ export function deriveXdgRuntimeDir(
 }
 export const stateRoot = () => join(home(), '.ours-fleet');
 /** The Owner invitation file that tunnel setup writes itself after enrollment. */
-export const workspaceOwnerInvite = () => join(stateRoot(), 'workspace', 'owner.invite');
 /** Serializes writers of the workspace binding and of its unfinished replacement record. */
 export const workspaceBindingLock = () => join(stateRoot(), 'workspace', '.binding.lock');
-export const workspaceReplacementFile = () => join(stateRoot(), 'workspace', 'replacement.json');
 export const agentsRoot = () => join(stateRoot(), 'agents');
 export const tmpRoot = () => join(stateRoot(), 'tmp');
 export const logsRoot = () => join(stateRoot(), 'logs');
@@ -38,3 +36,19 @@ export const watchdogsRoot = () => join(stateRoot(), 'watchdogs');
 export const agentDir = (name: string, temp = false) => join(temp ? tmpRoot() : agentsRoot(), name);
 export const defaultConfigPath = () => join(home(), 'fleet.yaml');
 export const fleetDDir = () => join(home(), 'fleet.d');
+
+/**
+ * Fall back to the config path applyRole() recorded at the last up/restart/spawn
+ * for this role. systemd's shared unit template (`ours-fleet-agent@.service`)
+ * execs `_run <name>` with no -c on every restart, so a role brought up from a
+ * non-default config (`ours-fleet up -c custom.yaml`) would otherwise silently
+ * resolve against the default ~/fleet.yaml on its very first restart and fail
+ * with "no such role". An empty/missing marker means "use the default", same as
+ * no -c was ever given.
+ */
+export function resolveConfigPath(dir: string, explicit?: string): string | undefined {
+  if (explicit) return explicit;
+  const marker = join(dir, '.config-path');
+  if (!existsSync(marker)) return undefined;
+  return readFileSync(marker, 'utf8').trim() || undefined;
+}

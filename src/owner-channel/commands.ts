@@ -1,3 +1,4 @@
+import { ownAgentName, shownAgentName } from '../application/agent-display-name.js';
 import type { TaskReadinessIssue } from '../rooms-tasks/live-readiness.js';
 import { execFile, spawn } from 'node:child_process';
 
@@ -6,7 +7,7 @@ import type {
   RoomOrchestrationRecord, TaskOutcome, TaskRecord, TaskTerminalIntent,
   TaskListRecord,
 } from '../rooms-tasks/types.js';
-import { launchFleetWorker } from '../rooms-tasks/external-worker.js';
+import { taskRoomWorkers } from '../application/task-room-workers.js';
 import { RoomStateError } from '../rooms-tasks/room-state.js';
 import { resolveTaskRef, TaskStateError } from '../rooms-tasks/task-state.js';
 import { MissionKeyError } from '../rooms-tasks/mission-keys.js';
@@ -39,7 +40,7 @@ import { createTasksReport } from '../reports/index.js';
  */
 export interface OwnerFleetOps {
   /** `ours-fleet restart` (keep) or `ours-fleet force-restart` (fresh) of this role. */
-  restart(mode: 'keep' | 'fresh'): Promise<void>;
+  restart(mode: 'keep' | 'fresh', proof:{owner:string;actionId:string}): Promise<void>;
   /** `ours-fleet ls` output. */
   list(): Promise<string>;
   /** Start a room-close worker outside the caller role's supervisor lifecycle. */
@@ -60,19 +61,15 @@ export interface OwnerFleetOps {
 export interface OwnerCommandContext {
   authenticatedCid?: string;
   role: string;
-  /** Harness id of the role (e.g. 'claude-code', 'codex'); gates forwarding. */
+  /** Harness name for session-specific notices. */
   harness: string;
   version: string;
   snapshot(): SessionSnapshot;
   interrupt(): Promise<InterruptOutcome>;
-  /**
-   * Deliver raw slash text to the agent harness. Only commands the bundled
-   * ACP adapter for `harness` verifiably executes locally may be forwarded
-   * (see HARNESS_LOCAL_COMMANDS); anything else would reach the model as an
-   * ordinary prompt. The channel sends the acceptance and outcome notices
-   * itself.
-   */
-  runHarnessCommand(command: string): Promise<void>;
+  /** Only explicit, adapter-verified local builtins may enter this route. */
+  localCommands?: readonly ('clear' | 'compact')[];
+  runHarnessCommand(command: '/clear' | '/compact'): Promise<void>;
+  setLiveModel?(model: string): Promise<void>;
   restart(mode: 'keep' | 'fresh'): Promise<void>;
   /** Effective ACP live-comment relay state of this running channel. */
   comments(): OwnerCommentsState;
@@ -144,7 +141,8 @@ export interface OwnerTypedCommandDefinition {
 /** A malformed invocation; the dispatcher answers it with annotated help. */
 class OwnerCommandUsageError extends Error {}
 
-const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+// An ID is opaque catalogue data passed to configureModel, never shell text.
+const MODEL_CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const REPLY_MAX_CHARS = 3_500;
 
 const taskListRecord = (task: TaskRecord): string =>
@@ -167,7 +165,7 @@ function isKnownOwnerTaskState(message: string): boolean {
     /^task is not blocked$/u,
     new RegExp(`^task ${SAFE_ID_WORD} already has a conflicting '(?:done|cancelled)' terminal intent$`, 'u'),
     new RegExp(`^task ${SAFE_ID_WORD} is already in terminal state '${TASK_STATE_WORD}'$`, 'u'),
-    new RegExp(`^task ${SAFE_ID_WORD} is pending deletion; run 'ours-fleet task delete ${SAFE_ID_WORD} ${SAFE_ID_WORD}' to retry cleanup$`, 'u'),
+    new RegExp(`^task ${SAFE_ID_WORD} is pending deletion; run 'ours-fleet task delete ${SAFE_ID_WORD}' to retry cleanup$`, 'u'),
   ].some(pattern => pattern.test(message));
 }
 
@@ -184,7 +182,7 @@ function ownerTaskFailure(error: unknown): {
 } {
   if (error instanceof TaskRoomApplicationError && error.code === 'task_not_ready') return {
     kind: 'state', detail: error.message,
-    action: 'Ask Fleet Coordinator to inspect room and member status and choose supported recovery.',
+    action: `Ask ${ownAgentName()} to inspect room and member status and choose supported recovery.`,
   };
   if (error instanceof TaskListError) return {
     kind: error.code === 'list_not_found' ? 'not_found'
@@ -283,29 +281,9 @@ const strip = (value: unknown, max: number): string =>
 const stripMultiline = (value: unknown, max: number): string =>
   String(value).replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').slice(0, max);
 
-/**
- * Commands each harness's bundled ACP adapter verifiably executes locally,
- * pinned by test/acp-adapter-commands.test.ts against the shipped adapter
- * artifacts. claude-agent-acp routes slash commands into the Claude SDK,
- * which runs its builtins (/clear, /compact, /model) without a model turn;
- * codex-acp intercepts only /compact — /clear and /model are not builtins
- * and would fall through into sendPrompt, i.e. reach the model as an
- * ordinary prompt. Unlisted harnesses forward nothing.
- */
-export const HARNESS_LOCAL_COMMANDS: Record<string, readonly string[]> = {
-  'claude-code': ['clear', 'compact', 'model'],
-  codex: ['compact'],
-};
-
-/**
- * Forward raw slash text to the harness only when the bundled adapter for
- * this role's harness verifiably executes it locally; otherwise answer with
- * a truthful refusal so the text can never reach the model as a prompt.
- */
-const forwardHarnessCommand = (ctx: OwnerCommandContext, raw: string): Promise<void> => {
-  const name = raw.slice(1).split(/\s+/, 1)[0];
-  if (!(HARNESS_LOCAL_COMMANDS[ctx.harness] ?? []).includes(name))
-    return ctx.reply(ownerNotices.commandUnsupported(`/${name}`, ctx.harness));
+const forwardHarnessCommand = (ctx: OwnerCommandContext, raw: '/clear' | '/compact'): Promise<void> => {
+  const name = raw === '/clear' ? 'clear' : 'compact';
+  if (!ctx.localCommands?.includes(name)) return ctx.reply(ownerNotices.commandUnsupported(raw,ctx.harness));
   return ctx.runHarnessCommand(raw);
 };
 
@@ -335,7 +313,7 @@ export const ownerCommands: OwnerCommand[] = [
   {
     name: 'status', summary: "report the agent's session state",
     execute: noArgs('/status', async ctx =>
-      ctx.reply(ownerNotices.status(ctx.role, ctx.snapshot()))),
+      ctx.reply(ownerNotices.status(shownAgentName(ctx.role, 'Your agent'), ctx.snapshot()))),
   },
   {
     name: 'comments', usage: '/comments [status|on|off]',
@@ -356,10 +334,10 @@ export const ownerCommands: OwnerCommand[] = [
       // Only a cancellation that never reached the session is a failure. A
       // forced recovery stopped the turn: say so, and say it plainly.
       try { outcome = await ctx.interrupt(); }
-      catch { return ctx.reply(ownerNotices.interruptFailed(ctx.role)); }
+      catch { return ctx.reply(ownerNotices.interruptFailed(shownAgentName(ctx.role))); }
       await ctx.reply(outcome?.state === 'forced'
-        ? ownerNotices.interruptForced(ctx.role)
-        : ownerNotices.interrupted(ctx.role));
+        ? ownerNotices.interruptForced(shownAgentName(ctx.role))
+        : ownerNotices.interrupted(shownAgentName(ctx.role)));
     }),
   },
   {
@@ -375,17 +353,18 @@ export const ownerCommands: OwnerCommand[] = [
     summary: 'switch the model the agent runs on',
     execute: async (ctx, args) => {
       if (!args) throw new OwnerCommandUsageError('usage: /model <model-id>');
-      if (!MODEL_ID.test(args))
-        throw new OwnerCommandUsageError('model id must be alphanumeric with . _ : - only');
-      await forwardHarnessCommand(ctx, `/model ${args}`);
+      if (args.length > 256 || MODEL_CONTROL.test(args))
+        throw new OwnerCommandUsageError('model id must be at most 256 characters without control characters');
+      if (!ctx.setLiveModel) return ctx.reply(ownerNotices.commandUnsupported('/model', ctx.harness));
+      await ctx.setLiveModel(args);
     },
   },
   {
-    name: 'restart', summary: 'restart the agent, resuming its context',
+    name: 'restart', summary: 'restart the agent using its adapter’s conversation policy',
     execute: noArgs('/restart', ctx => ctx.restart('keep')),
   },
   {
-    name: 'force-restart', summary: 'restart the agent FRESH (context wiped)',
+    name: 'force-restart', summary: 'request a restart with a new conversation',
     execute: noArgs('/force-restart', ctx => ctx.restart('fresh')),
   },
   {
@@ -402,8 +381,8 @@ export const ownerCommands: OwnerCommand[] = [
         ...(event.stopReason !== undefined ? [`(${strip(event.stopReason, 40)})`] : []),
       ].join(' '));
       await ctx.reply(lines.length
-        ? tail(`📊 Recent activity for ${ctx.role}:\n${lines.join('\n')}`, REPLY_MAX_CHARS)
-        : `📊 No recent session activity recorded for ${ctx.role}.`);
+        ? tail(`📊 Recent activity for ${shownAgentName(ctx.role)}:\n${lines.join('\n')}`, REPLY_MAX_CHARS)
+        : `📊 No recent session activity recorded for ${shownAgentName(ctx.role)}.`);
     }),
   },
   {
@@ -411,8 +390,8 @@ export const ownerCommands: OwnerCommand[] = [
     execute: noArgs('/worklog', async ctx => {
       const worklog = await ctx.readWorklogTail(REPLY_MAX_CHARS);
       await ctx.reply(worklog
-        ? `📊 Worklog tail for ${ctx.role}:\n${worklog}`
-        : `ℹ️ No worklog found for ${ctx.role}.`);
+        ? `📊 Worklog tail for ${shownAgentName(ctx.role)}:\n${worklog}`
+        : `ℹ️ No worklog found for ${shownAgentName(ctx.role)}.`);
     }),
   },
   {
@@ -486,9 +465,10 @@ export const ownerCommands: OwnerCommand[] = [
             if (!titleParts.length) throw new OwnerCommandUsageError('usage: /task create [--backlog] [--template=<name>|--no-room] <title>');
             const t = await ctx.createTask({
               title: titleParts.join(' '), origin: { type: 'owner_channel' },
+
               backlog, template, noRoom, brief: trailingLines, list,
             });
-            const provisioning = !backlog && !noRoom && t.room_id
+            const provisioning = !backlog && !noRoom && (t.room_id || t.layout)
               ? ctx.taskProvisioningOutcome?.(t.task_id) : undefined;
             if (provisioning) {
               await ctx.reply(taskProvisioningAction(provisioning));
@@ -588,7 +568,8 @@ export const ownerCommands: OwnerCommand[] = [
           }
           case 'start': {
             if (!rest[0]) throw new OwnerCommandUsageError('usage: /task start <id>');
-            const started = await ctx.startTask(ownerTaskRef(rest[0]));
+            const ref = ownerTaskRef(rest[0]);
+            const started = await ctx.startTask(ref);
             await ctx.reply('kind' in started
               ? taskProvisioningAction(started) : taskAction('Task started', started));
             break;
@@ -619,14 +600,14 @@ export const ownerCommands: OwnerCommand[] = [
             break;
           }
           case 'cancel': {
-            if (rest.length < 2 || rest[0] !== rest[1])
-              throw new OwnerCommandUsageError('destructive: /task cancel <id> <id> — provide the task ID twice');
+            if (rest.length !== 1 && (rest.length !== 2 || rest[0] !== rest[1]))
+              throw new OwnerCommandUsageError('destructive: /task cancel <id>');
             await ctx.terminalTask(ownerTaskRef(rest[0]), 'cancelled');
             break;
           }
           case 'delete': {
-            if (rest.length !== 2 || rest[0] !== rest[1])
-              throw new OwnerCommandUsageError('destructive: /task delete <id> <id> — provide the task ID twice');
+            if (rest.length !== 1 && (rest.length !== 2 || rest[0] !== rest[1]))
+              throw new OwnerCommandUsageError('destructive: /task delete <id>');
             await ctx.deleteTask(ownerTaskRef(rest[0], true));
             break;
           }
@@ -705,7 +686,7 @@ export const ownerCommands: OwnerCommand[] = [
             if (!nameParts.length) throw new OwnerCommandUsageError('usage: /room create --template=<name> <room name>');
             let r;
             try { r = await ctx.createRoom({ name: nameParts.join(' '), template: templateName,
-              goal: roomTrailingLines }); }
+               goal: roomTrailingLines }); }
             catch (error) {
               if (error instanceof TaskRoomApplicationError && error.code === 'template_not_found')
                 throw new OwnerCommandUsageError(`unknown template: ${templateName}`);
@@ -738,9 +719,9 @@ export const ownerCommands: OwnerCommand[] = [
           }
           case 'delete':
           case 'close': {
-            if (rest.length < 2 || rest[0] !== rest[1])
+            if (rest.length !== 1 && (rest.length !== 2 || rest[0] !== rest[1]))
               throw new OwnerCommandUsageError(
-                `destructive: /room ${sub} <id> <id> — provide the room ID twice`,
+                `destructive: /room ${sub} <id>`,
               );
             await ctx.closeRoom(rest[0]);
             break;
@@ -924,9 +905,9 @@ export function fleetCliOps(role: string, configPath?: string): OwnerFleetOps {
   const cli = (args: string[]): string[] =>
     [process.argv[1], ...args, ...(configPath ? ['-c', configPath] : [])];
   return {
-    restart: mode => new Promise((resolve, reject) => {
+    restart: (mode,proof) => new Promise((resolve, reject) => {
       const child = spawn(process.execPath,
-        cli([mode === 'fresh' ? 'force-restart' : 'restart', role]),
+        cli([mode === 'fresh' ? 'force-restart' : 'restart', role,'--action-id',proof.actionId,'--worker-owner',proof.owner]),
         { detached: true, stdio: 'ignore' });
       child.once('error', reject);
       child.once('spawn', () => { child.unref(); resolve(); });
@@ -936,17 +917,6 @@ export function fleetCliOps(role: string, configPath?: string): OwnerFleetOps {
         { timeout: 15_000, maxBuffer: 256 * 1024 },
         (error, stdout) => error ? reject(error) : resolve(String(stdout).trim()));
     }),
-    closeRoom: roomId => launchFleetWorker(
-      ['room', '_delete', roomId], `room-delete-${roomId}`, configPath,
-    ),
-    settleTask: taskId => launchFleetWorker(
-      ['task', '_settle', taskId], `task-settle-${taskId}`, configPath,
-    ),
-    settleTaskDeletion: taskId => launchFleetWorker(
-      ['task', '_settle_delete', taskId], `task-delete-${taskId}`, configPath,
-    ),
-    provisionTask: taskId => launchFleetWorker(
-      ['task', '_provision', taskId], `task-provision-${taskId}`, configPath,
-    ),
+    ...taskRoomWorkers(configPath),
   };
 }

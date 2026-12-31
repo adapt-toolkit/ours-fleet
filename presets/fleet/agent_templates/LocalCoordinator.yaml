@@ -1,6 +1,6 @@
 role: { ref: LocalCoordinator }
 brain: { ref: claude-default }
-coordinator: FleetCoordinator
+coordinator: Assistant
 permissions: { approval: allow, filesystem: unrestricted }
 monitor: { mode: fleet, interrupt: after_tool }
 loops:
@@ -10,7 +10,8 @@ loops:
       Perform one bounded, observation-only continuity pass for the assigned task room. Do not modify
       task or project state; the only permitted writes are the room action and secret-free WORKLOG
       checkpoint defined below. This pass never appends task Progress entries; record milestones only in
-      the room turns you take for actual work. Anchor the preceding interval to scheduled_at minus 15 minutes
+      the room turns you take for actual work, never the Owner's commands, corrections or
+      clarifications. Each entry is shown to the Owner as a status, so nothing may repeat it. Anchor the preceding interval to scheduled_at minus 15 minutes
       through scheduled_at. A late start or missed-loop metadata describes this loop's outage, not
       evidence that development froze.
 
@@ -29,9 +30,8 @@ loops:
       After a mandatory final history recheck, choose exactly one mutually exclusive branch:
       - Terminal: if attributable evidence says the task is terminal, do nothing.
       - Recent update: if the room already has a meaningful update in the interval, do nothing.
-      - Ongoing: if attributable development evidence is ongoing but the room has no meaningful
-        update in the interval, send at most one concise
-        `CONTINUITY ACTIVE [start..end]: <observed facts>; next=<known step or ETA>` update.
+      - Ongoing: if attributable development evidence is ongoing, do nothing. Work in progress needs
+        no interval update.
       - Unobservable/no evidence: never invent activity. If no qualifying outstanding continuity
         request exists, send one direct `CONTINUITY CHECK` request for status, next step, and ETA.
         If the prior request is less than 10 minutes old or its ETA is unexpired, do nothing. If it

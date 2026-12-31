@@ -45,12 +45,17 @@ describe('packed root package', () => {
       });
 
       const fleetRoot = join(consumerDir, 'node_modules', '@ours.network', 'fleet');
+      const manifest = JSON.parse(readFileSync(join(fleetRoot, 'package.json'), 'utf8'));
+      expect(manifest.dependencies['smol-toml']).toBeTruthy();
+      const buildInfo = JSON.parse(readFileSync(join(fleetRoot, 'dist', 'build-info.json'), 'utf8'));
+      expect(buildInfo.capabilities).toContain('principal-identities-v1');
       expect(existsSync(join(fleetRoot, 'dist', 'supervisor', 'manager.js'))).toBe(true);
       expect(existsSync(join(fleetRoot, 'docs', 'fleet-migration.md'))).toBe(true);
       const webProbe = `
         import { join } from 'node:path';
         import { pathToFileURL } from 'node:url';
         const root = join(process.cwd(),'node_modules/@ours.network/fleet/dist');
+        await import(pathToFileURL(join(root,'agent-ours/codex-reply-policy.js')));
         const {buildWebServer}=await import(pathToFileURL(join(root,'web/server.js')));
         const {WebAuth}=await import(pathToFileURL(join(root,'web/auth.js')));
         const boundary={origin:'http://127.0.0.1:49271',host:'127.0.0.1:49271'};
@@ -180,6 +185,7 @@ describe('packed root package', () => {
         const modules = join(process.cwd(), 'node_modules');
         const fleetRoot = join(modules, '@ours.network', 'fleet');
         const codexRoot = join(modules, '@agentclientprotocol', 'codex-acp');
+        await import(pathToFileURL(join(fleetRoot,'dist','agent-ours','codex-reply-policy.js')));
         const { makeCodexAdapter } = await import(
           pathToFileURL(join(fleetRoot, 'dist', 'harness', 'codex.js')).href
         );

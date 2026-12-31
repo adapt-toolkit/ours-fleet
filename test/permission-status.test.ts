@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -14,7 +15,7 @@ import {
   recordPermissionRequest, recordPermissionResolution, statusAwaitsOwner, statusesDir, statusSeen, StatusError,
 } from '../src/statuses/status-store.js';
 
-const CID = 'A'.repeat(64);
+const CID = agentId('Developer') + '@' + 'a'.repeat(64);
 const author = { identityCid: CID, role: 'dev-1', displayName: 'Researcher', taskId: 'task_T' };
 const options = [{ optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' }, { optionId: 'reject_once', name: 'Deny', kind: 'reject_once' }];
 
@@ -35,7 +36,7 @@ describe('permission statuses', () => {
     // The push names the agent and the harness's title, with the native identity as event and status.
     expect(statusRequest(status, status.notification_events![0]!)).toEqual({ path: '/api/v1/send', body: {
       eventId: id, title: 'Researcher needs permission: Run npm test', body: 'Open the feed',
-      target: { kind: 'status', authorCid: CID, statusId: id }, taskId: 'task_T', delivery: 'until-resolved' } });
+      target: { kind: 'status', author: CID, statusId: id }, taskId: 'task_T', delivery: 'until-resolved' } });
     // The same request again changes nothing, including its mission.
     expect(recordPermissionRequest({ ...author, taskId: 'task_other' }, { ...input, title: 'other' })).toEqual(status);
     expect(findStatus(id)).toEqual(status);
@@ -105,6 +106,34 @@ const resolvedEvent = (permissionId: string, payload: Record<string, unknown>) =
 describe('permission projection in the runner', () => {
   beforeEach(() => { logs = []; });
 
+  it('only sends actionable requests on recovery and keeps command titles in the App', async () => {
+    const { setStatusChannel } = await import('../src/statuses/telegram.js');
+    const r = role(), old = randomUUID(), live = randomUUID(), ended = randomUUID(), decided = randomUUID(), active = randomUUID();
+    const sent: string[] = [];
+    vi.stubEnv('OURS_TG_CONTROL_URL', 'http://localhost:12345');
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)).text);
+      return Response.json({ ok: true });
+    });
+    try {
+      setStatusChannel({ route: 'dm', revision: 'r', workspace: 'https://app.test/workspace/a', since: '2025-01-01' });
+      r.start(old).stop();
+      r.append(old, requestedEvent(ended));
+      r.append(live, requestedEvent(decided));
+      r.append(live, resolvedEvent(decided, { decision: 'allowed', decisionSource: 'manual' }));
+      r.append(live, requestedEvent(active, 'command --token=private'));
+      r.start(live);
+      const id = permissionStatusId(CID, live, active);
+      expect(findStatus(id)?.title).toBe('command --token=private');
+      expect(findStatus(permissionStatusId(CID, old, ended))?.state).toBe('closed');
+      expect(findStatus(permissionStatusId(CID, live, decided))?.state).toBe('closed');
+      await vi.waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]).toContain(encodeURIComponent(id));
+      expect(sent[0]).toContain('Permission request');
+      expect(sent[0]).not.toContain('private');
+    } finally { r.close(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); }
+  });
+
   it('records live requests with the generation\'s author and mission, keeps the full native title, and ends them with the native resolution', () => {
     const r = role(), generation = randomUUID();
     let binding = author;
@@ -150,7 +179,7 @@ describe('permission projection in the runner', () => {
   });
 
   it('R2b: a pending request recorded under the role\'s earlier identity is ended when the role restarts with a new identity', () => {
-    const r = role(), generation = randomUUID(), permissionId = randomUUID(), NEW = 'B'.repeat(64);
+    const r = role(), generation = randomUUID(), permissionId = randomUUID(), NEW = agentId('DeveloperReplacement') + '@' + 'a'.repeat(64);
     try {
       r.start(generation);
       r.append(generation, requestedEvent(permissionId));

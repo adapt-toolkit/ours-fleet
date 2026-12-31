@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "catalog_revision": 6,
+  "catalog_revision": 7,
   "models": [
     { "harness": "codex", "session": "acp", "model": "gpt-6-astra", "label": "GPT-6 Astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"] },
     { "harness": "codex", "session": "acp", "model": "gpt-5.6-sol", "label": "GPT-5.6 Sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"] },
@@ -21,6 +21,12 @@
     { "harness": "claude-code", "session": "acp", "model": "claude-haiku-4-5-20251001", "label": "Claude Haiku 4.5", "efforts": [] },
     { "harness": "codex", "session": "acp", "model": "gpt-6.2-astra", "label": "GPT-6.2 Astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"] },
     { "harness": "codex", "session": "acp", "model": "gpt-6.2-sol", "label": "GPT-6.2 Sol", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"] },
-    { "harness": "claude-code", "session": "acp", "model": "claude-fable-5-2", "label": "Claude Fable 5.2", "efforts": ["low", "medium", "high", "xhigh", "max"] }
+    { "harness": "claude-code", "session": "acp", "model": "claude-fable-5-2", "label": "Claude Fable 5.2", "efforts": ["low", "medium", "high", "xhigh", "max"] },
+    { "harness": "claude-code", "session": "acp", "model": "claude-opus-5-6", "label": "Claude Opus 5.6", "efforts": ["low", "medium", "high", "xhigh", "max"] },
+    { "harness": "claude-code", "session": "acp", "model": "claude-sonnet-5-6", "label": "Claude Sonnet 5.6", "efforts": ["low", "medium", "high", "xhigh", "max"] },
+    { "harness": "claude-code", "session": "acp", "model": "claude-haiku-5-5", "label": "Claude Haiku 5.5", "efforts": ["low", "medium", "high", "xhigh", "max"] },
+    { "harness": "claude-code", "session": "acp", "model": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "efforts": ["low", "medium", "high", "xhigh", "max"] },
+    { "harness": "codex", "session": "acp", "model": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"] },
+    { "harness": "codex", "session": "acp", "model": "gpt-6.1-terra", "label": "GPT-6.1 Terra", "efforts": ["low", "medium", "high", "xhigh", "max", "ultra"] }
   ]
 }

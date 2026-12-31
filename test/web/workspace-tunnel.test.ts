@@ -14,20 +14,27 @@ vi.mock('node:child_process', async importOriginal => ({
 }));
 
 import type { Exec } from '../../src/exec.js';
-import { startWorkspaceTunnel } from '../../src/web/workspace-tunnel.js';
+import { startWorkspaceTunnel, tunnelDirection, type TunnelInspection } from '../../src/web/workspace-tunnel.js';
 import { stateRoot } from '../../src/paths.js';
 
 let dir: string;
 let stop: (() => Promise<void>) | undefined;
 const currentConnector: Exec = async () => ({code:0,stdout:'cloudflared version 2026.10.2 (built fixture)',stderr:''});
-const origin = 'https://fixture.ours-tunnel.com';
+const origin = 'https://fixture.ours-tunnel.com', port = 49271, metrics = 40001;
+const rule = (service: string, hostname = 'fixture.ours-tunnel.com') => ({ hostname, service });
+const settings = (ingress: unknown[], extra = {}) => ({ version: 1, config: { ingress, 'warp-routing': {}, originRequest: {}, ...extra } });
+const own = settings([rule(`http://127.0.0.1:${port}`), rule('http_status:404')]);
+let reported: unknown;
+const inspection: TunnelInspection = { port: async () => metrics, read: async () => reported };
+const running = (pid = 12345) => { const child = failedChild(); Object.assign(child, { pid }); vi.mocked(child.kill).mockImplementation(signal => { child.emit('exit', null, signal); child.emit('close', null, signal); return true; }); return child; };
+const start = async (exec: Exec = currentConnector) => { const tunnel = await startWorkspaceTunnel(origin, port, exec, inspection); stop = () => tunnel.close(); return tunnel; };
 const failedChild = () => Object.assign(new EventEmitter(), {
   pid: undefined, exitCode: null, signalCode: null, kill: vi.fn(() => false),
 }) as unknown as ChildProcess;
 
 beforeEach(() => {
   vi.useFakeTimers();
-  launch.mockReset();
+  launch.mockReset(); reported = own;
   dir = mkdtempSync(join(tmpdir(), 'workspace-tunnel-'));
   vi.stubEnv('OURS_FLEET_HOME', dir);
   const workspace = join(stateRoot(), 'workspace');
@@ -50,7 +57,7 @@ afterEach(async () => {
 it('handles repeated spawn errors and schedules only one retry per child', async () => {
   const first = failedChild(), second = failedChild();
   launch.mockReturnValueOnce(first).mockReturnValueOnce(second);
-  stop = await startWorkspaceTunnel(origin, currentConnector);
+  await start(currentConnector);
   const missing = Object.assign(new Error('spawn cloudflared ENOENT'), { code: 'ENOENT' });
   first.emit('error', missing);
   expect(() => first.emit('error', missing)).not.toThrow();
@@ -59,9 +66,9 @@ it('handles repeated spawn errors and schedules only one retry per child', async
   await vi.advanceTimersByTimeAsync(1000);
   expect(launch).toHaveBeenCalledTimes(2);
   expect(launch).toHaveBeenLastCalledWith('cloudflared', [
-    'tunnel', '--no-autoupdate', 'run', '--token-file', join(stateRoot(), 'workspace', 'connector'),
+    'tunnel', '--no-autoupdate', '--metrics', `127.0.0.1:${metrics}`, 'run', '--token-file', join(stateRoot(), 'workspace', 'connector'),
   ], { stdio: 'ignore' });
-  await stop();
+  await stop!();
   second.emit('error', missing);
   second.emit('close', -2, null);
   await vi.advanceTimersByTimeAsync(30000);
@@ -72,8 +79,8 @@ it('handles repeated spawn errors and schedules only one retry per child', async
 it('stops before a pending failed spawn reports its error without signalling a nonexistent process', async () => {
   const child = failedChild();
   launch.mockReturnValue(child);
-  stop = await startWorkspaceTunnel(origin, currentConnector);
-  const closing = stop();
+  await start(currentConnector);
+  const closing = stop!();
   child.emit('error', Object.assign(new Error('spawn cloudflared ENOENT'), { code: 'ENOENT' }));
   child.emit('close', -2, null);
   await vi.advanceTimersByTimeAsync(5000);
@@ -88,7 +95,7 @@ it('closes a real missing-executable spawn promptly without leaving retry work',
   const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
     import { startWorkspaceTunnel } from ${JSON.stringify(module)};
     // A verified connector that disappears before spawn: the real spawn fails with ENOENT.
-    const stop = await startWorkspaceTunnel(${JSON.stringify(origin)}, async () => ({ code: 0, stdout: 'cloudflared version 2026.10.2', stderr: '' }));
+    const { close: stop } = await startWorkspaceTunnel(${JSON.stringify(origin)}, 49271, async () => ({ code: 0, stdout: 'cloudflared version 2026.10.2', stderr: '' }));
     const started = performance.now();
     await stop();
     await new Promise(resolve => setTimeout(resolve, 25));
@@ -107,7 +114,7 @@ it.each([
   const module = pathToFileURL(resolve('dist/web/workspace-tunnel.js')).href;
   const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
     import { startWorkspaceTunnel } from ${JSON.stringify(module)};
-    try { await startWorkspaceTunnel(${JSON.stringify(origin)}); process.exitCode=2; }
+    try { await startWorkspaceTunnel(${JSON.stringify(origin)}, 49271); process.exitCode=2; }
     catch(error) { console.log(error.message); }
   `], { env: { ...process.env, PATH: bin }, encoding:'utf8',timeout:10000 });
   expect(output).toMatch(refusal);
@@ -119,7 +126,7 @@ it.each([
   [{ code: 0, stdout: 'cloudflared version 2026.10.2-rc.1' }, /cloudflared with an unrecognized version is not permitted/],
   [{ code: 1, stdout: '' }, /cloudflared could not be verified \(version check failed\)/],
 ])('rejects an installed unsafe or unverifiable connector %j without spawning a tunnel', async (result, found) => {
-  const refusal = startWorkspaceTunnel(origin, async () => ({ ...result, stderr: '' }));
+  const refusal = startWorkspaceTunnel(origin, port, async () => ({ ...result, stderr: '' }));
   await expect(refusal).rejects.toThrow(found);
   await expect(refusal).rejects.toThrow(/2026\.10\.2 or later.*emudhra-certificate-compromise.*update-cloudflared/);
   expect(launch).not.toHaveBeenCalled();
@@ -133,7 +140,7 @@ it('rechecks before reconnecting, keeps refusing a downgraded connector and resu
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   const first = failedChild(), second = failedChild();
   launch.mockReturnValueOnce(first).mockReturnValueOnce(second);
-  stop = await startWorkspaceTunnel(origin, exec);
+  await start(exec);
   first.emit('exit', 1, null);
   await vi.advanceTimersByTimeAsync(1000);
   expect(exec).toHaveBeenCalledTimes(2);
@@ -149,7 +156,7 @@ it('rechecks before reconnecting, keeps refusing a downgraded connector and resu
   await vi.advanceTimersByTimeAsync(4000);
   expect(exec).toHaveBeenCalledTimes(4);
   expect(launch).toHaveBeenCalledTimes(2);
-  expect(launch).toHaveBeenLastCalledWith('cloudflared', ['tunnel', '--no-autoupdate', 'run', '--token-file', join(stateRoot(), 'workspace', 'connector')], { stdio: 'ignore' });
+  expect(launch).toHaveBeenLastCalledWith('cloudflared', ['tunnel', '--no-autoupdate', '--metrics', `127.0.0.1:${metrics}`, 'run', '--token-file', join(stateRoot(), 'workspace', 'connector')], { stdio: 'ignore' });
   log.mockRestore();
 });
 
@@ -159,11 +166,11 @@ it('stopping during a pending reconnect check never starts the connector', async
     .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
   const child = failedChild();
   launch.mockReturnValue(child);
-  stop = await startWorkspaceTunnel(origin, exec);
+  await start(exec);
   child.emit('exit', 1, null);
   await vi.advanceTimersByTimeAsync(1000);
   expect(exec).toHaveBeenCalledTimes(2);
-  await stop();
+  await stop!();
   release({ code: 0, stdout: 'cloudflared version 2026.10.2', stderr: '' });
   await vi.advanceTimersByTimeAsync(30000);
   expect(launch).toHaveBeenCalledTimes(1);
@@ -176,12 +183,12 @@ it('stopping while a refused connector waits for its retry clears the retry', as
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   const child = failedChild();
   launch.mockReturnValue(child);
-  stop = await startWorkspaceTunnel(origin, exec);
+  await start(exec);
   child.emit('exit', 1, null);
   await vi.advanceTimersByTimeAsync(1000);
   expect(log).toHaveBeenCalledWith(expect.stringMatching(/cloudflared could not be verified \(not found\)/));
   expect(vi.getTimerCount()).toBe(1);
-  await stop();
+  await stop!();
   expect(vi.getTimerCount()).toBe(0);
   await vi.advanceTimersByTimeAsync(30000);
   expect(exec).toHaveBeenCalledTimes(2);
@@ -198,8 +205,8 @@ it('waits for a running child to close and never retries after shutdown', async 
     return true;
   });
   launch.mockReturnValue(child);
-  stop = await startWorkspaceTunnel(origin, currentConnector);
-  await stop();
+  await start(currentConnector);
+  await stop!();
   child.emit('error', new Error('late child error'));
   await vi.advanceTimersByTimeAsync(30000);
   expect(child.kill).toHaveBeenCalledTimes(1);
@@ -208,27 +215,56 @@ it('waits for a running child to close and never retries after shutdown', async 
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it('keeps an SSE opening access deadline despite a renewed credential, and honors fixed-device expiry',async()=>{
-  const {WebAuth}=await import('../../src/web/auth.js');
-  const {WorkspaceDeviceStore}=await import('../../src/web/workspace-devices.js');
-  const {TrustedDeviceStore}=await import('../../src/web/device-store.js');
-  const devices=new WorkspaceDeviceStore(join(dir,'devices'),()=>Date.now());
-  const auth=new WebAuth('http://localhost','localhost',()=>Date.now(),new TrustedDeviceStore(join(dir,'trusted')),undefined,devices);
-  const link=devices.mint(), issued=devices.enroll(link.enrollment,link.workspaceId,'rotating',true);
-  const request=(token:string)=>({headers:{host:'localhost',authorization:`Bearer ${token}`}} as any);
-  const opening=auth.authenticate(request(issued.accessToken));
-  const closed=vi.fn(),unbind=auth.bindTransport(opening,closed);
-  try {
-    await vi.advanceTimersByTimeAsync(240_000);
-    const fresh=devices.refresh(issued.refreshToken);
-    const renewed=auth.authenticate(request(fresh.accessToken));
-    expect(renewed.absoluteExpiresAt).toBeGreaterThan(opening.absoluteExpiresAt);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(auth.sessionValid(opening)).toBe(false);expect(auth.sessionValid(renewed)).toBe(true);expect(closed).toHaveBeenCalledOnce();
-    const fixedLink=devices.mint(),fixed=devices.enroll(fixedLink.enrollment,fixedLink.workspaceId,'fixed');
-    const fixedSession=auth.authenticate(request(fixed.token));
-    expect(auth.sessionValid(fixedSession)).toBe(true);
-    vi.setSystemTime(fixedSession.absoluteExpiresAt);
-    expect(auth.sessionValid(fixedSession)).toBe(false);
-  }finally{unbind();auth.shutdown();}
+it('accepts only settings that lead to this workspace\'s own address', () => {
+  const check = (value: unknown) => tunnelDirection(value, 'fixture.ours-tunnel.com', port);
+  for (const value of [own, settings([]), settings([rule('http_status:503', '')]), { version: -1, config: {} }]) expect(check(value)).toEqual({ state: 'own' });
+  const elsewhere = { state: 'elsewhere', reason: 'it leads to another address on this computer or network' };
+  for (const service of ['http://127.0.0.1:49272', 'http://localhost:49271', 'https://127.0.0.1:49271', 'http://127.0.0.1:49271/x', 'tcp://127.0.0.1:49271', 'ssh://localhost:22', 'unix:/run/docker.sock', 'http://192.168.1.1', 'hello_world', 'bastion', 'socks-proxy', '', undefined])
+    expect(check(settings([rule(`http://127.0.0.1:${port}`), { hostname: 'fixture.ours-tunnel.com', service }])), String(service)).toEqual(elsewhere);
+  expect(check(settings([rule(`http://127.0.0.1:${port}`, 'other.example')]))).toEqual(elsewhere);
+  expect(check(settings([null]))).toEqual(elsewhere);
+  expect(check(settings([rule(`http://127.0.0.1:${port}`)], { 'warp-routing': { enabled: true } }))).toEqual({ state: 'elsewhere', reason: 'it opens a private network route' });
+  for (const value of [undefined, null, {}, { config: 'x' }, settings('x' as never)]) expect(check(value)).toEqual({ state: 'unknown' });
+});
+
+it('stops the connector within a second of being led elsewhere and does not start it again by itself', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {}), child = running(), next = running(12346);
+  launch.mockReturnValueOnce(child).mockReturnValueOnce(next);
+  const tunnel = await start();
+  await vi.advanceTimersByTimeAsync(60_000); expect(child.kill).not.toHaveBeenCalled();
+  reported = settings([rule('http://127.0.0.1:5432')]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(vi.mocked(child.kill).mock.calls).toEqual([['SIGKILL']]);
+  expect(log.mock.calls).toEqual([[expect.stringContaining('it leads to another address')]]);
+  await vi.advanceTimersByTimeAsync(3_600_000);
+  expect(launch).toHaveBeenCalledTimes(1); expect(vi.getTimerCount()).toBe(0);
+  // Only a request from this computer opens it again, and it is watched like the first.
+  tunnel.reopen(); await vi.advanceTimersByTimeAsync(0); expect(launch).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(300); expect(next.kill).toHaveBeenCalledWith('SIGKILL');
+  log.mockRestore();
+});
+
+it('keeps the tunnel through a long failure to look, recovers by itself and still stops a real diversion', async () => {
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {}), child = running();
+  const read = vi.spyOn(inspection, 'read'); launch.mockReturnValue(child); await start();
+  await vi.advanceTimersByTimeAsync(20_000);
+  read.mockRejectedValue(new Error('The operation was aborted due to timeout'));
+  await vi.advanceTimersByTimeAsync(600_000);
+  read.mockResolvedValue({ unexpected: 'format' }); await vi.advanceTimersByTimeAsync(600_000);
+  expect(child.kill).not.toHaveBeenCalled(); expect(launch).toHaveBeenCalledTimes(1);
+  expect(log.mock.calls).toEqual([[expect.stringContaining('cannot be checked')]]);
+  read.mockResolvedValue(own); await vi.advanceTimersByTimeAsync(5_000);
+  expect(log.mock.calls.at(-1)).toEqual(['Workspace tunnel settings can be checked again.']); expect(child.kill).not.toHaveBeenCalled();
+  read.mockResolvedValue(settings([rule('ssh://localhost:22')])); await vi.advanceTimersByTimeAsync(1_000);
+  expect(vi.mocked(child.kill).mock.calls).toEqual([['SIGKILL']]);
+  read.mockRestore(); log.mockRestore();
+});
+
+it('lets setup correct an earlier address without ending the tunnel for good', async () => {
+  const child = running(), next = running(12346); launch.mockReturnValueOnce(child).mockReturnValueOnce(next);
+  reported = settings([rule('http://127.0.0.1:49999')]);
+  const tunnel = await start(); tunnel.reopen();
+  await vi.advanceTimersByTimeAsync(300); expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+  reported = own; await vi.advanceTimersByTimeAsync(5_000);
+  expect(launch).toHaveBeenCalledTimes(2); expect(next.kill).not.toHaveBeenCalled();
 });

@@ -13,6 +13,7 @@ export interface StatusKindSpec {
 
 export const STATUS_KINDS: Readonly<Record<string, StatusKindSpec>> = Object.freeze({
   update: { publishable: true, answerable: false, push: '<Agent>: <title>' },
+  secret: { publishable: true, answerable: true, push: '<Agent> requests a secret: <title>' },
   question: { publishable: true, answerable: true, push: '<Agent> asks: <title>' },
   alert: { publishable: true, answerable: false, push: '<Agent> needs attention: <title>' },
   progress: { publishable: false, answerable: false, push: '<Agent> · <Mission> progress: <title>' },

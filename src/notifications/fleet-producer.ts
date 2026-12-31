@@ -1,3 +1,6 @@
+import { shownAgentName } from '../application/agent-display-name.js';
+import { agentDir } from '../paths.js';
+import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { observeFleetResources } from '../application/resource-observer.js';
 import { cleanupDir, drainNotificationTargetCleanup, notificationAgentId, hasPendingNotificationTargetCleanup } from './target-cleanup.js';
 import { closeSync, existsSync, lstatSync, openSync, readSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -23,7 +26,7 @@ function turnAskedQuestion(roleDir: string, from: string | undefined, to: string
   const cid = sessionIdentityCid(roleDir);
   if (!cid) return false;
   try {
-    return listAuthorStatuses(cid).some(status => status.kind === 'question' && status.created_at >= from && status.created_at <= to);
+    return listAuthorStatuses(cid).some(status => (status.kind === 'question' || status.kind === 'secret') && status.created_at >= from && status.created_at <= to);
   } catch { return false; }
 }
 
@@ -126,11 +129,11 @@ export class FleetNotificationProducer {
   }
   private flush(): void {
     if (this.stopped) return;
-    this.cleanup ??= drainNotificationTargetCleanup(this.config,undefined,undefined,{beforeDelete:async(target)=>{
+    this.cleanup ??= drainNotificationTargetCleanup(async target => {
       const name=notificationAgentId(target);
-      if(!name || !/^[A-Za-z0-9_-]+$/.test(name))return false;
+      if(!name || !/^[A-Za-z0-9_-]+$/.test(name))return;
       // A recreated or retained role still has a valid target. Filesystem errors cannot prove removal.
-      for(const root of this.roots){try{lstatSync(join(root,name));return false;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
+      for(const root of this.roots){try{lstatSync(join(root,name));return;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
       for(const root of this.roots){
         const roleDir=join(root,name),queue=this.queues.get(roleDir);
         if(queue){await queue.retire();this.queues.delete(roleDir);}
@@ -142,8 +145,7 @@ export class FleetNotificationProducer {
           }
         }
       }
-      return true;
-    }}).catch(()=>{}).finally(()=>{this.cleanup=undefined;
+    }).catch(()=>{}).finally(()=>{this.cleanup=undefined;
       try{if(hasPendingNotificationTargetCleanup())this.resume(3000);}catch{}
     });
     if (this.discoveryNeeded) {
@@ -167,6 +169,7 @@ export class FleetNotificationProducer {
   }
   private scanRole(roleDir: string, deadline: number): void {
       const roleId = basename(roleDir), dir = join(roleDir, '.conversation');
+      const journalAllowed = () => roleDir !== agentDir(roleId) || !privateTranscriptBlocked(roleId);
       try {
         if (!existsSync(dir) || lstatSync(dir).isSymbolicLink()) return;
         const segments = this.segments(dir);
@@ -175,8 +178,8 @@ export class FleetNotificationProducer {
         if (!outbox) {
           const key = createHash('sha256').update(roleDir).digest('hex');
           outbox = new NotificationOutbox(join(this.stateDir, key + '.json'), this.config,
-            async (value, eventId) => ({ eventId, title: `${roleId}: agent completed`, body: 'Your agent finished responding. Open the chat to view the result.',
-              ...(value as object), target: { kind: 'agent', agentId: roleId } }), this.warn);
+            async (value, eventId) => ({ eventId, title: `${shownAgentName(roleId, 'Your agent')}: agent completed`, body: 'Your agent finished responding. Open the chat to view the result.',
+              ...(value as object), target: { kind: 'agent', agentId: roleId } }), this.warn, journalAllowed);
           this.queues.set(roleDir, outbox);
         }
         if (!outbox.checkpoint) {
@@ -228,8 +231,8 @@ export class FleetNotificationProducer {
           if (event.schemaVersion !== 1 || event.roleId !== roleId) throw new Error('invalid ledger event');
           const prompt = `${event.sessionGeneration}:${event.promptId}`;
           if (event.kind === 'session.ownership') bind(current.bindings, event);
-          if (event.kind === 'prompt.admitted' && event.promptId && ['browser', 'owner_admin_console', 'owner_channel'].includes(event.source ?? '')
-            && !STATUS_ANSWER_COMMAND.test(event.commandId ?? '')) {
+          if (event.kind === 'prompt.admitted' && !event.personalChat && journalAllowed() && event.promptId && ['browser', 'owner_admin_console', 'owner_channel'].includes(event.source ?? '')
+            && !event.feedReply && !STATUS_ANSWER_COMMAND.test(event.commandId ?? '')) {
             if (!current.prompts.includes(prompt)) { current.prompts.push(prompt); current.admitted[prompt] = event.at; }
           }
           if (event.kind === 'prompt.started' && current.prompts.includes(prompt)) current.admitted[prompt] = event.at;
@@ -245,7 +248,7 @@ export class FleetNotificationProducer {
               if (Object.hasOwn(sidecar, event.sessionGeneration)) current.bindings[event.sessionGeneration] = sidecar[event.sessionGeneration];
             }
             const binding = Object.hasOwn(current.bindings, event.sessionGeneration) ? { taskId: current.bindings[event.sessionGeneration] } : {};
-            if (!turnAskedQuestion(roleDir, current.admitted[prompt], event.at)) {
+            if (journalAllowed() && !event.feedReply && !turnAskedQuestion(roleDir, current.admitted[prompt], event.at)) {
               if (!outbox.enqueue(`${roleId}:${event.sessionGeneration}:${event.seq}`, { ...binding, anchor: { kind: 'fleet-message', messageId: current.messages[prompt] ?? event.promptId } })) {blocked=true;break;}
               admitted = true;
             }

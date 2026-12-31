@@ -1,3 +1,4 @@
+import { profiles } from './subscription-profiles.js';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,11 +15,13 @@ import {
   resolveBundledAcpAgent, type AcpAgentResolution,
 } from './acp-agent.js';
 import { VERIFIED_CODEX_ACP_VERSIONS, probeCodexRuntime, codexVersionAtLeast, hostCodex, minimumCodexVersion } from './codex-runtime.js';
-import { CodexAgentSessionAdapter } from './codex-session.js';
+import { CodexAgentSessionAdapter, CODEX_PROXY_REAL_PATH_ENV, CODEX_PROXY_MANIFEST_ENV } from './codex-session.js';
 import type { AcpSessionTransport } from './acp-session-transport.js';
 import type { CodexAppServerSessionTransport } from './codex-session.js';
 import { CODEX_REASONING_EFFORTS, isCodexReasoningEffort } from './codex-reasoning.js';
 import { packagedModelCatalog } from '../application/model-catalog.js';
+import { MODEL_LIST_REASONS } from '../subscriptions/cli.js';
+import { createCodexModelDiscovery } from './codex-models.js';
 
 interface CodexOptions {
   launcher?: string;
@@ -46,8 +49,6 @@ const NATIVE_CONFIG_ALLOWLIST = new Set(['model_reasoning_effort']);
 const CODEX_ACP_PACKAGE = '@agentclientprotocol/codex-acp';
 const CODEX_PROXY_APPROVAL_ENV = 'OURS_FLEET_CODEX_APPROVAL';
 const CODEX_PROXY_SANDBOX_ENV = 'OURS_FLEET_CODEX_SANDBOX';
-const CODEX_PROXY_REAL_PATH_ENV = 'OURS_FLEET_REAL_CODEX_PATH';
-const CODEX_PROXY_MANIFEST_ENV = 'OURS_FLEET_CODEX_ACP_MANIFEST';
 
 /**
  * What an unattended role can actually do under Codex's native settings.
@@ -95,11 +96,20 @@ function modeForSandbox(sandbox: string | undefined): string | undefined {
  */
 function acpAgentMode(role: ResolvedRole): string | undefined {
   const explicitSandbox = (role.harness_options as CodexOptions | undefined)?.sandbox;
-  if (explicitSandbox != null) return modeForSandbox(sandboxMode(role));
+  if (explicitSandbox != null) return ownerReviewedMode(role, modeForSandbox(sandboxMode(role)));
   if (role.permissions?.approval === 'allow') return 'agent-full-access';
   if (role.permissions?.approval === 'auto') return 'agent';
-  const sandbox = sandboxMode(role);
-  return modeForSandbox(sandbox);
+  return ownerReviewedMode(role, modeForSandbox(sandboxMode(role)));
+}
+
+/**
+ * The adapter's `agent` preset is Codex's Auto review: a model, not the Owner, answers its approval requests.
+ * A role that asks takes the preset with the same sandbox whose requests reach the Owner. A custom ACP command
+ * may be an adapter without that preset, so its mode is left as it was.
+ */
+function ownerReviewedMode(role: ResolvedRole, mode: string | undefined): string | undefined {
+  if (mode !== 'agent' || role.session_options?.acp?.command != null) return mode;
+  return role.permissions?.approval === 'deny' || approvalPolicy(role) === 'untrusted' ? 'workspace-write' : mode;
 }
 
 function acpModePermissions(mode: string | undefined): {
@@ -114,6 +124,19 @@ function acpModePermissions(mode: string | undefined): {
 /** The sandbox Codex will actually receive from the selected coupled ACP mode. */
 function acpRuntimeSandbox(role: ResolvedRole): string {
   return acpModePermissions(acpAgentMode(role)).sandbox;
+}
+
+function codexAcpMode(role: ResolvedRole, nativeMode: string) {
+  // The app-server proxy replaces approvalPolicy only on the launch sandbox.
+  // Switching to another sandbox also switches to its native approval policy.
+  if (role.session_options?.acp?.command == null && canOverrideBundledAcpApproval()
+      && acpModePermissions(nativeMode).sandbox === acpRuntimeSandbox(role)) {
+    const approval = approvalPolicy(role) ?? 'on-request';
+    return { fleetMode: fleetModeForApproval(approval), nativeMode };
+  }
+  return {
+    fleetMode: fleetModeForApproval(acpModePermissions(nativeMode).approval), nativeMode,
+  };
 }
 
 function fleetModeForApproval(nativeMode: string): 'ask' | 'auto' | 'allow' {
@@ -215,9 +238,8 @@ function codexAgentLaunch(role: ResolvedRole, prep: SessionPrep): AcpLaunch {
     };
   }
   const configured = role.session_options?.acp?.command;
-  const resolved = configured == null
-    ? codexAcpLaunchForResolution(bundledCodexAcp())
-    : undefined;
+  const resolution = configured == null ? bundledCodexAcp() : undefined;
+  const resolved = resolution && codexAcpLaunchForResolution(resolution);
   const argv = Array.isArray(configured)
     ? [...configured]
     : typeof configured === 'string'
@@ -227,6 +249,7 @@ function codexAgentLaunch(role: ResolvedRole, prep: SessionPrep): AcpLaunch {
   return {
     argv,
     env: initialMode ? { ...prep.env, INITIAL_AGENT_MODE: initialMode } : prep.env,
+    ...(role.session === 'acp' && resolution?.bundled ? { localCommands: ['compact'] as const } : {}),
     ...(resolved?.permissionMetadataSource
       ? { permissionMetadataSource: resolved.permissionMetadataSource } : {}),
   };
@@ -326,18 +349,33 @@ function commonFlags(role: ResolvedRole): string[] {
 }
 
 async function commandAvailable(command: string, exec: Exec): Promise<boolean> {
-  const r = await exec('sh', ['-c', `command -v ${command} >/dev/null 2>&1`]);
+  const r = await exec('sh', ['-c', `command -v ${command} >/dev/null 2>&1`], { timeout: 5_000 });
   return r.code === 0;
 }
 
-function hasInstalledOursPlugin(output: string): boolean {
+function hasInstalledOursPlugin(output: string): boolean | undefined {
   try {
     const value = JSON.parse(output) as { installed?: Array<Record<string, unknown>> };
-    return (value.installed ?? []).some(plugin =>
+    if (!Array.isArray(value.installed)) return undefined;
+    return value.installed.some(plugin =>
       (plugin.name === 'ours' || (typeof plugin.pluginId === 'string' && plugin.pluginId.startsWith('ours@')))
       && plugin.installed === true
       && plugin.enabled === true);
-  } catch { return false; }
+  } catch { return undefined; }
+}
+
+// The full list can wait on unrelated remote marketplaces. Prefer positive
+// evidence from the installer marketplace. Older CLIs and alternative installs
+// still get the unfiltered check, sharing the original five-second budget.
+async function oursPlugin(exec: Exec) {
+  const started = performance.now();
+  const scoped = await exec('codex', ['plugin', 'list', '--marketplace', 'ours-codex-marketplace', '--json'], { timeout: 5_000 });
+  if (scoped.code === 0 && hasInstalledOursPlugin(scoped.stdout))
+    return { enabled: true, timedOut: false };
+  const timeout = Math.floor(5_000 - (performance.now() - started));
+  if (scoped.timedOut || timeout <= 0) return { enabled: undefined, timedOut: true };
+  const all = await exec('codex', ['plugin', 'list', '--json'], { timeout });
+  return { enabled: all.code === 0 ? hasInstalledOursPlugin(all.stdout) : undefined, timedOut: !!all.timedOut };
 }
 
 export function makeCodexAdapter(
@@ -346,6 +384,7 @@ export function makeCodexAdapter(
 ): HarnessAdapter {
   return {
     id: 'codex',
+    currentChatFiles: ['acp'],
     agentSession: new CodexAgentSessionAdapter({
       resolveBrain(brain) {
         if (brain.effort != null && !isCodexReasoningEffort(brain.effort))
@@ -364,7 +403,7 @@ export function makeCodexAdapter(
         return {
           ...neutral,
           ...(permissionMetadataSource
-            ? { adapterState: { permissionMetadataSource } } : {}),
+            ? { adapterState: { permissionMetadataSource, activePermissionEffect: 'next_turn' } } : {}),
         };
       },
       sessionConfigSelections: role => [
@@ -373,7 +412,8 @@ export function makeCodexAdapter(
         ...(reasoningEffort(role)
           ? [{ configId: 'reasoning_effort', value: reasoningEffort(role)! }] : []),
       ],
-      permissionModeId: role => acpAgentMode(role),
+      permissionModeId: role => acpAgentMode(role) ?? 'agent',
+      observedMode: codexAcpMode,
       mcpServers: () => undefined,
       sessionMeta: () => undefined,
       approvalPolicy: neutralApprovalPolicy,
@@ -382,23 +422,64 @@ export function makeCodexAdapter(
       addDirs: role => (role.harness_options as CodexOptions | undefined)?.add_dirs,
     }, transport, nativeTransport),
     supportsResume: true,
+    creationWarnings:role=>role.session==='acp' ? {
+      elevated:'approval=allow maps to elevated Codex ACP agent-full-access and widens the native sandbox to danger-full-access'
+    } : {},
+    modelSettings: {
+      forwardsExplicitEffort: true,
+      onboarding: { order: 0, discoveryField: 'codexModels' },
+      profile: {
+        provider: 'codex', effect: 'restart',
+      },
+      async discover(deps, models, probe) {
+        if (!deps.codexModels) return {models};
+        const result = await probe(deps.codexModels, 9_000, 'Codex model discovery');
+        // A slow first start goes on in the background within its own limit, and the next report has its answer.
+        const pending = typeof result === 'string' && result.endsWith(' timed out');
+        const problem = typeof result === 'string' ? (pending ? 'timeout' : 'stopped')
+          : result.state === 'unknown' ? (result.problem ?? 'refused') : undefined;
+        const offered = typeof result === 'object' && result.state === 'known' ? result
+          : { state: 'unknown' as const, reason: MODEL_LIST_REASONS[problem!], problem: problem!, ...(pending ? { pending: true as const } : {}) };
+        const discovery = offered.state === 'known' ? { state: 'known' as const } : offered;
+        if (offered.state === 'known') {
+          models = models.map(model => offered.models.includes(model.id) ? model
+            : { ...model, available: false, reason: 'The active Codex account does not offer this model.' });
+          // Offered models the adapter does not maintain: selectable, but their efforts are not known.
+          for (const extra of offered.models.filter(model => !models.some(known => known.id === model)))
+            models.push({ id: extra, label: extra, efforts: null, available: true, source: 'runtime-discovery' });
+        } else {
+          models = models.map(model => ({ ...model, available: false,
+            reason: `Codex could not report the models offered to the active account: ${offered.reason}` }));
+        }
+        return { models, discovery, ...(discovery.state==='unknown' ? {discoveryHint:'Check the active account and retry.'} : {}) };
+      },
+    },
     modelCapabilities: () => ({
-      sessions: ['acp', 'codex-app-server'],
+      sessions: [...profiles.codex.sessions],
       models: packagedModelCatalog('codex').map(model => ({ id: model.model, label: model.label, efforts: model.efforts })),
       modelRequired: false,
       customModels: true,
     }),
 
+    async checkModels() {
+      const answer = await createCodexModelDiscovery()();
+      return answer.state === 'known'
+        ? { name: 'models', ok: true, detail: `Codex offers ${answer.models.length} models to the active account` }
+        : { name: 'models', ok: false, detail: `no model list: ${MODEL_LIST_REASONS[answer.problem ?? 'refused']}` };
+    },
+
     async checkPrereqs() {
       const [r, hasOursCodex, plugins] = await Promise.all([
-        exec('codex', ['--version']),
+        exec('codex', ['--version'], { timeout: 5_000 }),
         commandAvailable('ours-codex', exec),
-        exec('codex', ['plugin', 'list', '--json']),
+        oursPlugin(exec),
       ]);
       const ok = r.code === 0;
-      const hasOursPlugin = plugins.code === 0 && hasInstalledOursPlugin(plugins.stdout);
+      const hasOursPlugin = plugins.enabled === true;
       return {
         ok: ok && hasOursPlugin,
+        installed: ok,
+        ...(ok && plugins.timedOut ? {allowExistingLaunch:true} : {}),
         checks: [
           {
             name: 'codex',
@@ -416,9 +497,13 @@ export function makeCodexAdapter(
           {
             name: 'ours plugin',
             ok: hasOursPlugin,
+            reason: hasOursPlugin ? undefined : plugins.enabled === false ? 'plugin_unavailable' : 'plugin_check_unknown',
             detail: hasOursPlugin
               ? 'installed and enabled — ours tools and monitor tools are available'
-              : 'not installed — run: npm i -g @ours.network/codex && ours-codex-install',
+              : plugins.timedOut ? 'The Ours plugin check timed out. Installation is unverified.'
+              : plugins.enabled === undefined
+                ? 'Could not verify the Ours plugin. Check codex plugin list --json on the host.'
+                : 'not installed — run: npm i -g @ours.network/codex && ours-codex-install',
           },
         ],
       };
@@ -596,22 +681,23 @@ export function makeCodexAdapter(
       return translated;
     },
 
+    permissionCompatibility(role) {
+      if (role.session === 'acp' && role.session_options?.acp?.command)
+        return 'Verify your custom ACP adapter reports the applied mode via config options or mode state.';
+    },
     effectivePermissionMode(role) {
       if (role.session === 'acp') {
         const nativeMode = acpAgentMode(role) ?? 'agent';
-        if (role.session_options?.acp?.command == null && canOverrideBundledAcpApproval()) {
-          const approval = approvalPolicy(role) ?? 'on-request';
-          return { fleetMode: fleetModeForApproval(approval), nativeMode };
-        }
-        return {
-          fleetMode: fleetModeForApproval(acpModePermissions(nativeMode).approval), nativeMode,
-        };
+        return codexAcpMode(role, nativeMode);
       }
       const nativeMode = neutralApprovalPolicy(role);
       return { fleetMode: fleetModeForApproval(nativeMode), nativeMode };
     },
 
     inheritedPermissionMode(role) {
+      // The parent runs legacy deny as on-request. Inheriting that as
+      // portable auto would enable automatic approvals on another adapter.
+      if (role.permissions?.approval === 'deny') return 'ask';
       if (role.session === 'codex-app-server')
         return fleetModeForApproval(neutralApprovalPolicy(role));
       return fleetModeForApproval(approvalPolicy(role) ?? 'untrusted');

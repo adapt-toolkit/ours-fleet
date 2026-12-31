@@ -1,22 +1,36 @@
+import { admitPrompt, conversationSource, ownerRecovery, OwnerSteers, recipientGuard, recoverPrompts, submitConsolePrompt } from './conversation-input.js';
+import type { LocalPromptCommand } from './conversation-types.js';
+import {currentPermission} from '../permission-status.js';
+import {selectedModel} from './selected-model.js';
+import {boundedSetting,settingsSnapshot,changeSettings,type Change,type Settings} from './model-settings.js';
+import {appServerSettings,type CodexModel} from '../harness/codex-app-server-settings.js';
+import { TurnMessages, type MessageSource } from './message-activity.js';
+import { CODEX_RESUME_PROVIDER_ERROR, CODEX_RESUME_RETRY } from '../harness/codex-app-server-proxy.js';
+import { codexConfirmation, confirmationResponse } from './codex-confirmation.js';
 import { ConversationObservation } from './conversation-observation.js';
 import { recordSessionOwnership } from './session-ownership.js';
 import {appendTaskCreated,type TaskNoticeBinding,type TaskCreatedNotice} from './task-notice.js';
 import {appendStatusNotices,type StatusLedgerEntry} from './status-notice.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { replaceFileAtomically } from '../atomic-file.js';
 import { isAbsolute, join, resolve } from 'node:path';
 
 import type { CommonPermissions } from '../config.js';
 import { boundedJson } from './conversation-normalizer.js';
 import { ConversationEventStore } from './conversation-store.js';
 import type {
-  ConversationEventV1, ConversationObservationState, ConversationSnapshot, ConversationSource,
+  BoundedJson, ConversationEventV1, ConversationObservationState, ConversationSnapshot,
   PermissionRequestedPayload, PromptOrigin, PromptReceipt,
   SubmitPromptCommand,
 } from './conversation-types.js';
 import { SessionEvents } from './events.js';
 import {
-  memberAuthority, memberBindings, pendingInventory, takeBatch, type PendingPrompt,
+  HumanDelivery, outputFeedFields, recordJoinedOutput,
+  type JoinOutcome, type JoinableTurn,
+} from './human-delivery.js';
+import {
+  audienceOf, feedReplyFields, memberAuthority, memberBindings, personalRoute, pendingInventory, takeBatch, type PendingPrompt,
   refuseAtRelease, RELEASE_GUARD_REFUSED,
 } from './prompt-batch.js';
 import { CodexAppServerTransport } from './codex-app-server-transport.js';
@@ -54,8 +68,11 @@ export interface CodexAppServerSessionOptions {
   stateDir: string;
   mode: 'fresh' | 'resume';
   requireResume?: boolean;
+  evidence?: import('../session/types.js').LaunchEvidence;
   /** Hold recovered never-started prompts until activateRecoveredPrompts(). */
   deferRecoveredPrompts?: boolean;
+  /** Enables after_tool delivery of people's messages; temporary agents keep the configured policy. */
+  persistent?: boolean;
   permissions: CommonPermissions;
   permissionMode: NonNullable<SessionSnapshot['permissionMode']>;
   model?: string | null;
@@ -81,8 +98,12 @@ interface PendingPermission {
   requestedPermissions?: JsonObject;
 }
 
-interface ActiveTurn {
+interface ActiveTurn extends JoinableTurn {
   promptId: string;
+  /** How many of `promptIds` started the turn; the rest joined it later. */
+  memberCount: number;
+  /** The turn is a native context compaction, which takes no messages. */
+  compaction: boolean;
   /** Every admitted prompt this turn carries; `promptId` is the first. */
   promptIds: string[];
   /** Whether any member came from the paired console. */
@@ -99,21 +120,6 @@ const isObject = (value: unknown): value is JsonObject =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const string = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : undefined;
-
-function sourceFor(origin: PromptOrigin | undefined): {
-  source: ConversationSource; persistBody: boolean;
-} {
-  switch (origin?.kind) {
-    case 'owner-admin-console': return { source: 'owner_admin_console', persistBody: true };
-    case 'startup': return { source: 'startup', persistBody: true };
-    case 'owner': return { source: 'owner_channel', persistBody: false };
-    case 'fleet-monitor': return { source: 'fleet_monitor', persistBody: false };
-    case 'scheduled-loop': return { source: 'scheduled_loop', persistBody: false };
-    case 'self-reminder': return { source: 'fleet_monitor', persistBody: false };
-    case 'local-console':
-    default: return { source: 'local_console', persistBody: true };
-  }
-}
 
 function textBlock(text: string, replacement?: string) {
   const original = text;
@@ -146,7 +152,7 @@ export function nativePromptAdditionalContext(
     [OWNER_ADMIN_CONTEXT_KEY]: {
       kind: 'application',
       value: 'Direct owner admin console: server-authenticated paired console provenance; '
-        + 'the accompanying user text is direct owner input.',
+        + 'the accompanying user text is direct owner input.'+personalRoute(origin),
     },
   };
   if (origin?.kind === 'owner') return {
@@ -174,20 +180,20 @@ export function nativeBatchAdditionalContext(
   members: ReadonlyArray<Pick<PendingPrompt, 'text' | 'origin'>>,
 ): JsonObject | undefined {
   if (members.length === 1) return nativePromptAdditionalContext(members[0]!.origin);
-  const bindings = memberBindings(members, origin => sourceFor(origin).source);
+  const bindings = memberBindings(members, origin => conversationSource(origin).source);
   return {
     [PROMPT_BATCH_CONTEXT_KEY]: {
       kind: 'application',
       value: `Fleet queued prompt batch: ${members.length} separately admitted prompts in submission order, `
         + 'one user text item each. Server-generated provenance per item, describing only that item: '
-        + bindings.map(binding => `item ${binding.index} of ${binding.of} `
+        + bindings.map((binding,at) => `item ${binding.index} of ${binding.of} `
           + `(source=${binding.source}, bytes=${binding.bytes}, sha256=${binding.sha256}): `
-          + `${memberAuthority(binding.source)}`).join('; ') + '.',
+          + `${memberAuthority(binding.source)}${personalRoute(members[at]!.origin)}`).join('; ') + '.',
     },
   };
 }
 
-function toolItem(item: JsonObject): { title: string; status?: string } | undefined {
+export function toolItem(item: JsonObject): { title: string; status?: string } | undefined {
   switch (item.type) {
     case 'commandExecution': return {
       title: string(item.command) ?? 'Command execution', status: string(item.status),
@@ -210,6 +216,17 @@ function toolItem(item: JsonObject): { title: string; status?: string } | undefi
   }
 }
 
+/** A Codex tool item's bounded input and output, as its tool row shows them (shared by managed and native sessions). */
+export function codexToolFields(item: JsonObject): { rawInput?: BoundedJson; rawOutput?: BoundedJson } {
+  if (item.tool === 'fleet_owner') return {};
+  return {
+    ...(item.arguments !== undefined ? { rawInput: boundedJson(item.arguments) } : {}),
+    ...(item.type === 'commandExecution' ? { rawInput: boundedJson({command:item.command,cwd:item.cwd}), ...(item.aggregatedOutput !== undefined ? { rawOutput: boundedJson({output:item.aggregatedOutput,exitCode:item.exitCode}) } : {}) } : {}),
+    ...(item.type === 'fileChange' && item.changes !== undefined ? { rawOutput: boundedJson(item.changes) } : {}),
+    ...(item.result !== undefined || item.error !== undefined ? { rawOutput: boundedJson({result:item.result,error:item.error}) } : {}),
+  };
+}
+
 /** Native Codex session implementing Fleet's provider-neutral live-session contract. */
 export class CodexAppServerSession implements AgentSession {
   readonly backend = 'codex-app-server' as const;
@@ -229,6 +246,45 @@ export class CodexAppServerSession implements AgentSession {
   private transport: CodexAppServerConnection;
   private threadId?: string;
   private readiness: SessionSnapshot['readiness'] = 'starting';
+  private modelWarning?:Settings['warning'];
+  private modelStorage(thread:string){
+    return selectedModel(this.options.stateDir,'codex-app-server',thread,[this.options.model,this.options.effort]);
+  }
+  private override?:import('./model-settings.js').Values;
+  private async offeredSettings(){
+    const rows:CodexModel[]=[];
+    let cursor:string|null=null;
+    for(let i=0;i<20;i++){
+      const page:{data:CodexModel[];nextCursor?:string|null}=await this.transport.request('model/list',{cursor,limit:null});
+      if(!Array.isArray(page.data))throw Error('Model list unavailable');
+      rows.push(...page.data);
+      if(!page.nextCursor)return rows;
+      cursor=page.nextCursor;
+    }
+    throw Error('Incomplete model list');
+  }
+  async configureModel(change?:Change,guard?:()=>void):Promise<Settings>{
+    guard?.();
+    const thread=this.threadId;
+    if(!thread||!this.isAlive())throw Error('Session offline');
+    let models:CodexModel[];
+    try{models=await boundedSetting(this.offeredSettings());}
+    catch{
+      const current=appServerSettings([],{model:this.runtimeModel?.value,effort:this.reasoningEffort?.value},()=>{});
+      return {...settingsSnapshot(this.sessionGeneration,current),warning:this.modelWarning,error:'offline'};
+    }
+    guard?.();
+    const adapter=appServerSettings(models,{model:this.runtimeModel?.value,effort:this.reasoningEffort?.value},next=>{
+      if(this.threadId!==thread||!this.isAlive())throw Error('Session changed');
+      this.modelStorage(thread).write(next);
+      this.modelWarning=undefined;
+      this.override=next;
+      this.runtimeModel=next.model?{value:next.model}:undefined;
+      this.reasoningEffort=next.effort?{value:next.effort}:undefined;
+    });
+    return change?changeSettings(this.sessionGeneration,adapter,change,this.readiness!=='idle'):{...settingsSnapshot(this.sessionGeneration,adapter),warning:this.modelWarning};
+  }
+  private acknowledged:{model?:string;effort?:string}={};
   private runtimeModel?: RuntimeSelectorMetadata;
   private reasoningEffort?: RuntimeSelectorMetadata;
   private lastUpdateAt?: string;
@@ -242,6 +298,9 @@ export class CodexAppServerSession implements AgentSession {
   private readonly pendingPrompts: PendingPrompt[] = [];
   /** Admitted prompt → the turn that carries it, while that turn is open. */
   private readonly sharedTurns = new Map<string, string>();
+  private readonly ownerSteers = new OwnerSteers();
+  private admitted = 0;
+  private readonly human = this.humanDelivery();
   private activeTurn?: ActiveTurn;
   private interruptForceKill?: ReturnType<typeof setTimeout>;
   private terminalReconcile?: ReturnType<typeof setTimeout>;
@@ -308,12 +367,19 @@ export class CodexAppServerSession implements AgentSession {
   isAlive(): boolean { return !this.closing && this.transport.isAlive(); }
 
   snapshot(): SessionSnapshot {
+    // Configured pins are requests for turn/start. The native session can
+    // acknowledge different defaults or omit them entirely.
+    const confirmed:NonNullable<SessionSnapshot['confirmed']>=[];
+    if(this.runtimeModel && this.acknowledged.model===this.runtimeModel.value) confirmed.push('model');
+    if(this.reasoningEffort && this.acknowledged.effort===this.reasoningEffort.value) confirmed.push('effort');
     return {
+      generation:this.sessionGeneration,confirmed,runningHarness:'codex',
       backend: this.backend,
       alive: this.isAlive(),
       readiness: this.readiness,
       sessionId: this.threadId,
       // A shared turn is a human console turn if any member is: inbox traffic must not cut it short.
+      ...this.messages.snapshot(this.activeTurn?.promptIds),
       ...(this.activeTurn?.origin ? { activePromptSource: this.activeTurn.console
         ? 'owner-admin-console' as const : this.activeTurn.origin.kind } : {}),
       lastError: this.lastError,
@@ -334,6 +400,13 @@ export class CodexAppServerSession implements AgentSession {
     if (this.closing || !this.threadId || !this.transport.isAlive())
       throw new SessionControlError('offline', this.lastError ?? 'Codex app-server session is offline');
 
+    const audience = audienceOf(options.origin, options.ownerDelivery?.senderDigest);
+    // Never cancels and never steers past the join rules: a message that cannot join waits for its own turn.
+    if (options.afterTool)
+      options = !this.options.persistent
+        ? { ...options, afterTool: false } : { ...options, interrupt: false, steer: false };
+    const restored = ownerRecovery(this.conversation, this.sessionGeneration, text, options);
+    if (restored) options = { ...options, interrupt: false, steer: false };
     let delivery: PromptDelivery | undefined;
     if (options.interrupt && this.activeTurn) {
       const interrupted = await this.interrupt(options.interruptSource ?? 'local-console');
@@ -345,19 +418,28 @@ export class CodexAppServerSession implements AgentSession {
         );
       delivery = 'interrupted';
     }
+    options.ownerDelivery?.verify();
     if (options.steer && this.activeTurn?.nativeTurnId) {
       const promptId = randomUUID();
-      const completion = this.steer(text, this.activeTurn.nativeTurnId, options.origin);
+      const { nativeTurnId, promptId: turnId } = this.activeTurn;
+      if (options.ownerDelivery) this.admit(promptId, text, 0, options);
+      const dispatch = () => this.steer(text, nativeTurnId, options.origin);
+      const completion = options.ownerDelivery
+        ? this.ownerSteers.track(this.conversation, this.sessionGeneration, promptId, turnId, dispatch)
+        : dispatch();
       return { promptId, queuedBehind: 0, completion, origin: options.origin, delivery: 'started' };
     }
 
-    const promptId = randomUUID();
+    const promptId = restored?.promptId ?? randomUUID();
     const queuedBehind = this.queueDepth;
     const run = this.observation.checkpoint(() => {
-      this.admit(promptId, text, queuedBehind, options);
+      if (!restored) this.admit(promptId, text, queuedBehind, options);
       this.queueDepth++;
-      return this.enqueue(promptId, text, options.origin, options.releaseGuard);
+      return this.enqueue(promptId, text, options.origin, options.releaseGuard, options.ownerDelivery?.verify, options.afterTool, audience);
     });
+    const joining = Boolean(options.afterTool && this.human.canJoin(audience)
+      && this.pendingPrompts.some(entry => entry.promptId === promptId && !entry.command));
+    if (options.afterTool) this.human.poke();
     const completion = run.then(result => {
       this.queueDepth = Math.max(0, this.queueDepth - 1);
       this.observation.publish();
@@ -369,7 +451,7 @@ export class CodexAppServerSession implements AgentSession {
     });
     return {
       promptId, queuedBehind, completion, origin: options.origin,
-      delivery: delivery ?? (queuedBehind ? 'queued' : 'started'),
+      delivery: delivery ?? (joining ? 'deferred' : queuedBehind ? 'queued' : 'started'),
     };
   }
 
@@ -380,18 +462,25 @@ export class CodexAppServerSession implements AgentSession {
 
   /** Each prompt keeps its own step in the chain; the step it reaches releases a whole snapshot. */
   private enqueue(
-    promptId: string, text: string, origin: PromptOrigin | undefined, releaseGuard?: () => boolean,
+    promptId: string, text: string, origin: PromptOrigin | undefined, releaseGuard?: () => boolean, verifyInput?: () => void,
+    afterTool?: boolean, audience = audienceOf(origin),
   ): Promise<TurnResult> {
+    verifyInput ??= recipientGuard(this.options.stateDir, origin);
     const entry: PendingPrompt = {
-      promptId, text, origin, ...sourceFor(origin), admittedAt: new Date().toISOString(),
+      promptId, text, origin, ...conversationSource(origin), admittedAt: new Date().toISOString(),
+      order: this.admitted++,
+      ...(afterTool ? { afterTool } : {}),
+      ...(audience ? { audience } : {}),
       // The one text the native session runs as an operation instead of a turn.
       command: text.trim() === '/compact',
       ...(releaseGuard ? { releaseGuard } : {}),
+      ...(verifyInput ? { verifyInput } : {}),
     };
     this.pendingPrompts.push(entry);
-    const run = this.promptTail.then(() => this.release(entry));
-    this.promptTail = run.then(() => undefined, () => undefined);
-    return run;
+    const step = this.promptTail.then(() => this.release(entry));
+    this.promptTail = step.then(() => undefined, () => undefined);
+    // A joined message is answered when its turn ends, not after prompts queued before it.
+    return new Promise((resolve, reject) => { entry.finish = resolve; step.then(resolve, reject); });
   }
 
   /**
@@ -401,6 +490,7 @@ export class CodexAppServerSession implements AgentSession {
    * prompt was already taken reports that turn's result.
    */
   private release(entry: PendingPrompt): Promise<TurnResult> {
+    if (entry.joining) return entry.joining.then(result => result ?? this.release(entry));
     if (entry.released) return entry.released;
     const refused = refuseAtRelease(
       this.pendingPrompts, entry, Boolean(this.threadId && this.transport.isAlive()));
@@ -570,6 +660,16 @@ export class CodexAppServerSession implements AgentSession {
     return this.observation.observe(listener);
   }
 
+  personalLedger(){return this.conversation.personalLedger()}
+  personalProgress(key:string){return this.conversation.personalProgress(key)}
+  private readonly messages = new TurnMessages(() => this.events.emit('message_activity'));
+  observeMessages(turn: readonly string[], source: MessageSource) {
+    if (turn === this.activeTurn?.promptIds && this.isAlive()) this.messages.accept(turn,source);
+  }
+  personalPromptIds(){return this.activeTurn?.promptIds??[]}
+  appResultChannel() {
+    return this.isAlive() ? this.messages.appResultChannel(this.activeTurn) : undefined;
+  }
   private captureObservation(): Omit<ConversationObservationState, 'stateRevision'> {
     const snapshot = this.snapshot();
     return {
@@ -585,6 +685,7 @@ export class CodexAppServerSession implements AgentSession {
       runtimeModel: snapshot.runtimeModel,
       reasoningEffort: snapshot.reasoningEffort,
       permissionMode: snapshot.permissionMode,
+      currentAccess:currentPermission(snapshot),
     };
   }
 
@@ -603,26 +704,17 @@ export class CodexAppServerSession implements AgentSession {
     return this.conversation.subscribe(event => { if (this.currentEvent(event)) listener(event); });
   }
 
-  async submitPromptBrowser(command: SubmitPromptCommand): Promise<PromptReceipt> {
-    const bodyDigest = ConversationEventStore.bodyDigest(command.text);
-    const existing = this.conversation.receiptFor(command.commandId, bodyDigest);
-    if (existing) return existing;
-    if (command.expectedSessionGeneration !== undefined && command.expectedSessionGeneration !== this.conversationSnapshot().sessionGeneration)
-      throw new Error('session_changed: Agent session changed. Record a new voice message.');
-    if (command.requireIdle && (this.queueDepth > 0 || this.conversationSnapshot().readiness !== 'idle'))
-      throw new Error('voice_busy: Agent is already working. Wait for the current turn.');
-    const queued = await this.queuePrompt(command.text, {
-      origin: { kind: 'owner-admin-console', commandId: command.commandId },
-      actor: { browserSession: command.actorBrowserSession },
-    });
-    const receipt: PromptReceipt = {
-      sessionGeneration: this.sessionGeneration,
-      commandId: command.commandId, promptId: queued.promptId,
-      state: queued.queuedBehind ? 'queued' : 'starting', queuedBehind: queued.queuedBehind,
-      acceptedAt: new Date().toISOString(), eventCursor: this.conversation.lastCursor() ?? '0',
-    };
-    this.conversation.recordReceipt(command.commandId, receipt, bodyDigest);
-    return receipt;
+  submitPromptBrowser(command: SubmitPromptCommand): Promise<PromptReceipt> {
+    return submitConsolePrompt(this, this.conversation, this.conversationSnapshot(), command);
+  }
+  submitLocalPrompt(command: LocalPromptCommand): Promise<PromptReceipt> {
+    return submitConsolePrompt(this, this.conversation, this.conversationSnapshot(), { ...command, source: 'local_console' });
+  }
+
+  /** Codex may default an account to automatic review; a role that asks names the Owner's own review. */
+  private approvals(): JsonObject {
+    return { approvalPolicy: this.options.approvalPolicy,
+      ...(this.options.approvalPolicy === 'untrusted' ? { approvalsReviewer: 'user' } : {}) };
   }
 
   private async initialize(): Promise<void> {
@@ -636,13 +728,41 @@ export class CodexAppServerSession implements AgentSession {
     if (this.options.requireResume && !persisted) throw new Error('TASK_CONTEXT_RESUME_UNAVAILABLE');
     const common: JsonObject = {
       cwd: this.options.cwd,
-      approvalPolicy: this.options.approvalPolicy,
+      ...this.approvals(),
       sandbox: this.options.sandbox,
       model: this.options.model ?? null,
       config: this.options.config ?? {},
       runtimeWorkspaceRoots: [this.options.cwd, ...(this.options.addDirs ?? []).map(path =>
         isAbsolute(path) ? path : resolve(this.options.cwd, path))],
     };
+    // A partial selector override resets the other selector to the harness
+    // default. Restore the pair first, then apply role pins at turn/start.
+    if (persisted) {
+      const config = { ...this.options.config };
+      // Unlike ACP this transport does not pass through the Fleet proxy.
+      // Newer Codex can silently keep the old provider after config.toml changes.
+      let provider: unknown = config.model_provider;
+      if (provider == null) {
+        const response = await this.transport.request<JsonObject>('config/read', {
+          includeLayers: false, cwd: this.options.cwd,
+        });
+        if (!isObject(response.config)) throw new Error(CODEX_RESUME_RETRY);
+        provider = response.config.model_provider;
+      }
+      if (provider != null) {
+        if (!string(provider)?.trim()) throw new Error(CODEX_RESUME_RETRY);
+        const { thread } = await this.transport.request<JsonObject>('thread/read', {
+          threadId: persisted, includeTurns: false,
+        });
+        if (!isObject(thread) || thread.id !== persisted || !string(thread.modelProvider)?.trim())
+          throw new Error(CODEX_RESUME_RETRY);
+        if (thread.modelProvider !== provider) throw new Error(CODEX_RESUME_PROVIDER_ERROR);
+        delete config.model_provider;
+      }
+      delete config.model_reasoning_effort;
+      common.config = config;
+      common.model = null;
+    }
     const response = persisted
       ? await this.transport.request<JsonObject>('thread/resume', {
           threadId: persisted, ...common, excludeTurns: true,
@@ -654,10 +774,23 @@ export class CodexAppServerSession implements AgentSession {
     this.threadId = string(thread?.id);
     if (!this.threadId) throw new Error('Codex app-server did not return a thread id');
     if (this.options.requireResume && this.threadId !== persisted) throw new Error('TASK_CONTEXT_RESUME_MISMATCH');
-    writeFileSync(this.threadFile, this.threadId + '\n', { mode: 0o600 });
-    const model = string(response.model) ?? this.options.model ?? undefined;
+    if (!persisted) this.options.evidence?.created(this.threadId);
+    if (persisted!==this.threadId)
+      replaceFileAtomically(this.threadFile, this.threadId + '\n', 0o600, {}, { durable: true });
+    if (persisted && this.threadId===persisted) {
+      try{
+        const saved=this.modelStorage(persisted).read();
+        if(saved){
+          const fields=appServerSettings(await boundedSetting(this.offeredSettings()),saved,()=>{}).fields;
+          if(fields.some(f=>f.value&&!f.options.some(o=>o.value===f.value)))this.modelWarning='saved_unavailable';
+          else this.override=saved;
+        }
+      }catch{this.modelWarning='saved_unconfirmed';}
+    }
+    this.acknowledged={model:string(response.model),effort:string(response.reasoningEffort)};
+    const model = this.override?.model ?? this.options.model ?? string(response.model);
     if (model) this.runtimeModel = { value: model };
-    const effort = string(response.reasoningEffort) ?? this.options.effort;
+    const effort = this.override?this.override.effort:this.options.effort ?? string(response.reasoningEffort);
     if (effort) this.reasoningEffort = { value: effort };
     this.readiness = 'idle';
     this.events.emit('state', { status: 'idle', text: `Codex thread ${this.threadId}` });
@@ -673,24 +806,10 @@ export class CodexAppServerSession implements AgentSession {
   }
 
   private recoverOpenPrompts(): void {
-    for (const open of this.conversation.openPrompts()) {
-      if (open.sessionGeneration === this.sessionGeneration) continue;
-      if (open.state === 'started' || open.text === undefined) {
-        this.conversation.appendSafe({
-          kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
-          promptId: open.promptId, turnId: open.promptId,
-          payload: { outcome: open.state === 'started' ? 'unknown_after_restart' : 'failed',
-            ...(open.text === undefined ? { stopReason: 'prompt-body-not-retained' } : {}) },
-        });
-        continue;
-      }
-      const origin: PromptOrigin | undefined = open.commandId
-        ? { kind: 'owner-admin-console', commandId: open.commandId }
-        : undefined;
-      const recovered = { promptId: open.promptId, text: open.text!, ...(origin ? { origin } : {}) };
+    recoverPrompts(this.conversation, this.sessionGeneration, recovered => {
       if (this.options.deferRecoveredPrompts) this.deferredRecovered.push(recovered);
       else this.dispatchRecovered(recovered);
-    }
+    });
   }
 
   /** Dispatch recovered prompts once the caller's control plane is listening. */
@@ -708,29 +827,8 @@ export class CodexAppServerSession implements AgentSession {
   private admit(
     promptId: string, text: string, queuedBehind: number, options: SubmitPromptOptions,
   ): void {
-    const { source, persistBody } = sourceFor(options.origin);
-    const bytes = Buffer.byteLength(text);
-    const draft = {
-      kind: 'prompt.admitted' as const, sessionGeneration: this.sessionGeneration,
-      promptId, turnId: promptId, source,
-      ...(options.origin?.kind === 'owner-admin-console'
-        ? { commandId: options.origin.commandId } : {}),
-      ...(options.actor ? { actor: options.actor } : {}),
-      payload: {
-        queuedBehind,
-        ...(options.origin?.kind === 'owner' && options.origin.displayText !== undefined
-          ? { displayText: textBlock(options.origin.displayText) } : {}),
-        ...(persistBody ? { text: textBlock(text) }
-          : { external: { digest: ConversationEventStore.bodyDigest(text), bytes } }),
-      },
-    };
-    if (source === 'owner_admin_console') {
-      try { this.conversation.append(draft); }
-      catch (error) {
-        throw new SessionControlError('backend',
-          `conversation store cannot record the prompt: ${(error as Error).message}`);
-      }
-    } else this.conversation.appendSafe(draft);
+    admitPrompt(this.conversation, this.options, this.sessionGeneration, promptId, text, queuedBehind,
+      options, textBlock);
   }
 
   private async runPrompt(members: PendingPrompt[]): Promise<TurnResult> {
@@ -740,8 +838,8 @@ export class CodexAppServerSession implements AgentSession {
     let settle!: (result: TurnResult) => void;
     const settled = new Promise<TurnResult>(resolveResult => { settle = resolveResult; });
     const active: ActiveTurn = {
-      promptId, origin, output: '', settled, settle,
-      promptIds: members.map(member => member.promptId),
+      promptId, origin, output: '', settled, settle, memberCount: members.length, audiences: members.flatMap(member => member.audience ?? []), compaction: text.trim() === '/compact',
+      promptIds: TurnMessages.promptIds(members),
       console: members.some(member => member.origin?.kind === 'owner-admin-console'),
     };
     this.activeTurn = active;
@@ -750,12 +848,16 @@ export class CodexAppServerSession implements AgentSession {
     this.readiness = 'running';
     this.observation.publish();
     this.events.emit('state', { turnId: promptId, status: 'running', origin });
-    members.forEach((member, index) => this.conversation.appendSafe({
-      kind: 'prompt.started', sessionGeneration: this.sessionGeneration,
-      promptId: member.promptId, turnId: promptId, source: sourceFor(member.origin).source,
-      payload: members.length > 1 ? { batch: { turnId: promptId, index, size: members.length } } : {},
-    }));
     try {
+      // A dispatch without durable starts can be mistaken for an unstarted
+      // queue after a crash. Persist every member before touching the adapter.
+      for (const member of members) member.verifyInput?.();
+      members.forEach((member, index) => this.conversation.append({
+        kind: 'prompt.started', sessionGeneration: this.sessionGeneration,
+        promptId: member.promptId, turnId: promptId, source: conversationSource(member.origin).source,
+        payload: members.length > 1 ? { batch: { turnId: promptId, index, size: members.length } } : {},
+      }));
+      this.options.evidence?.beforePrompt(this.threadId);
       if (text.trim() === '/compact') {
         // The acknowledgement is not completion. Standard turn notifications
         // settle the same queued prompt and durable browser receipt.
@@ -766,14 +868,15 @@ export class CodexAppServerSession implements AgentSession {
         threadId: this.threadId,
         // One unchanged user text item per admitted prompt, in admission order.
         input: members.map(member => ({ type: 'text', text: member.text, text_elements: [] })),
-        approvalPolicy: this.options.approvalPolicy,
-        model: this.options.model ?? null,
-        effort: this.options.effort ?? null,
+        ...this.approvals(),
+        model: this.override?.model ?? this.options.model ?? null,
+        effort: (this.override?this.override.effort:this.options.effort) ?? null,
         ...(nativeBatchAdditionalContext(members)
           ? { additionalContext: nativeBatchAdditionalContext(members) } : {}),
       });
       const turn = isObject(response.turn) ? response.turn : undefined;
       active.nativeTurnId ??= string(turn?.id);
+      this.human.poke();
       if (!active.nativeTurnId) throw new Error('Codex app-server did not return a turn id');
       this.scheduleTerminalReconciliation();
       return await settled;
@@ -787,8 +890,10 @@ export class CodexAppServerSession implements AgentSession {
   private async steer(
     text: string, expectedTurnId: string, origin?: PromptOrigin,
   ): Promise<TurnResult> {
+    if (this.activeTurn) TurnMessages.invalidateChannel(this.activeTurn.promptIds);
     if (!this.threadId) return turnResult(false, 'failed', 'Codex thread is unavailable');
     try {
+      this.options.evidence?.beforePrompt(this.threadId);
       await this.transport.request('turn/steer', {
         threadId: this.threadId, expectedTurnId,
         input: [{ type: 'text', text, text_elements: [] }],
@@ -798,6 +903,47 @@ export class CodexAppServerSession implements AgentSession {
       return turnResult(true, 'inconclusive', 'injected');
     } catch (error) {
       return turnResult(false, 'failed', error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private joinableTurn(): ActiveTurn | undefined {
+    const turn = this.activeTurn;
+    return turn?.nativeTurnId && !turn.compaction && !this.closing && this.threadId && this.transport.isAlive() ? turn : undefined;
+  }
+
+  private humanDelivery(): HumanDelivery<ActiveTurn> {
+    const session = this;
+    return new HumanDelivery({
+      pending: this.pendingPrompts, sharedTurns: this.sharedTurns,
+      get store() { return session.conversation; },
+      ids: () => ({ sessionGeneration: this.sessionGeneration }),
+      turnId: turn => turn.promptId,
+      joinable: () => this.joinableTurn(),
+      // turn/steer never disturbs a running tool: Codex itself reads the input right after it.
+      atBoundary: () => true,
+      boundaryTimeoutMs: 0,
+      join: (turn, members) => this.joinTurn(turn, members),
+      changed: () => this.observation.publish(),
+      log: line => this.options.log(`[${this.options.name}] ${line}`),
+    });
+  }
+
+  private async joinTurn(turn: ActiveTurn, members: PendingPrompt[]): Promise<JoinOutcome> {
+    const context = nativeBatchAdditionalContext(members);
+    // Throws before anything is sent, so the message is certainly not in the turn.
+    try { this.options.evidence?.beforePrompt(this.threadId!); }
+    catch (error) { return { state: 'refused', reason: error instanceof Error ? error.message : String(error) }; }
+    try {
+      await this.transport.request('turn/steer', {
+        threadId: this.threadId, expectedTurnId: turn.nativeTurnId,
+        input: members.map(member => ({ type: 'text', text: member.text, text_elements: [] })),
+        ...(context ? { additionalContext: context } : {}),
+      });
+      return { state: 'joined' };
+    } catch (error) {
+      // A control error means no answer arrived; anything else is the server's refusal.
+      return { state: error instanceof SessionControlError ? 'uncertain' : 'refused',
+        reason: error instanceof Error ? error.message : String(error) };
     }
   }
 
@@ -899,7 +1045,7 @@ export class CodexAppServerSession implements AgentSession {
     const tool = toolItem(item);
     if (!tool) return;
     this.activeTools.add(id);
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     this.events.emit('tool_call', {
       turnId: this.activeTurn?.promptId, origin: this.activeTurn?.origin,
       toolCallId: scheduled ? 'scheduled-loop-tool' : id,
@@ -930,7 +1076,8 @@ export class CodexAppServerSession implements AgentSession {
     const tool = toolItem(item);
     if (!tool) return;
     this.activeTools.delete(id);
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
+    this.human.toolFinished();
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     this.events.emit('tool_update', {
       turnId: this.activeTurn?.promptId, origin: this.activeTurn?.origin,
       toolCallId: scheduled ? 'scheduled-loop-tool' : id,
@@ -952,8 +1099,11 @@ export class CodexAppServerSession implements AgentSession {
     id: string, delta: string, phase?: 'commentary' | 'final_answer',
   ): void {
     this.itemText.set(id, (this.itemText.get(id) ?? '') + delta);
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
-    if (this.activeTurn && phase !== 'commentary') this.activeTurn.output += delta;
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
+    if (this.activeTurn && phase !== 'commentary') {
+      this.activeTurn.output += delta;
+      recordJoinedOutput(this.activeTurn, delta);
+    }
     this.events.emit('agent_text', {
       turnId: this.activeTurn?.promptId, origin: this.activeTurn?.origin,
       text: scheduled ? SCHEDULED_REDACTION : delta,
@@ -964,6 +1114,7 @@ export class CodexAppServerSession implements AgentSession {
       sourceSessionId: this.threadId,
       promptId: this.activeTurn?.promptId, turnId: this.activeTurn?.promptId,
       messageId: id, source: 'agent',
+      ...outputFeedFields(this.activeTurn),
       payload: {
         role: 'assistant', content: textBlock(delta,
           scheduled ? SCHEDULED_REDACTION : undefined),
@@ -974,7 +1125,7 @@ export class CodexAppServerSession implements AgentSession {
   private thoughtDelta(params: JsonObject): void {
     const delta = string(params.delta);
     if (delta === undefined) return;
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     this.events.emit('thought', {
       turnId: this.activeTurn?.promptId, origin: this.activeTurn?.origin,
       text: scheduled ? SCHEDULED_REDACTION : delta,
@@ -1005,7 +1156,7 @@ export class CodexAppServerSession implements AgentSession {
     const id = string(item.id);
     const tool = toolItem(item);
     if (!id || !tool) return;
-    const scheduled = this.activeTurn?.origin?.kind === 'scheduled-loop';
+    const scheduled = this.activeTurn?.origin?.kind === 'self-reminder';
     this.conversation.appendSafe({
       kind: 'tool.upsert', sessionGeneration: this.sessionGeneration,
       promptId: this.activeTurn?.promptId, turnId: this.activeTurn?.promptId,
@@ -1014,10 +1165,7 @@ export class CodexAppServerSession implements AgentSession {
         toolCallId: scheduled ? 'scheduled-loop-tool' : id, snapshot,
         title: scheduled ? 'scheduled-loop tool' : tool.title, status: tool.status,
         kind: string(item.type),
-        ...(!scheduled && item.arguments !== undefined ? { rawInput: boundedJson(item.arguments) } : {}),
-        ...(!scheduled && item.type === 'commandExecution' ? { rawInput: boundedJson({command:item.command,cwd:item.cwd}), ...(item.aggregatedOutput !== undefined ? { rawOutput: boundedJson({output:item.aggregatedOutput,exitCode:item.exitCode}) } : {}) } : {}),
-        ...(!scheduled && item.type === 'fileChange' && item.changes !== undefined ? { rawOutput: boundedJson(item.changes) } : {}),
-        ...(!scheduled && (item.result !== undefined || item.error !== undefined) ? { rawOutput: boundedJson({result:item.result,error:item.error}) } : {}),
+        ...(!scheduled ? codexToolFields(item) : {}),
       },
     });
   }
@@ -1044,15 +1192,20 @@ export class CodexAppServerSession implements AgentSession {
       cancellationSource: active.cancellationSource,
     });
     this.events.emit('state', { status: this.readiness });
+    const payload = {
+      outcome, ...(detail ? { stopReason: detail } : {}),
+      ...(active.cancellationSource ? { cancellationSource: active.cancellationSource } : {}),
+    };
     // Every member closes with the shared outcome, so none is left waiting.
-    for (const member of active.promptIds) this.conversation.appendSafe({
+    // Messages that joined later follow them in the list and close under their own origin.
+    for (const member of active.promptIds.slice(0, active.memberCount)) this.conversation.appendSafe({
       kind: 'turn.completed', sessionGeneration: this.sessionGeneration,
       promptId: member, turnId: active.promptId,
-      payload: {
-        outcome, ...(detail ? { stopReason: detail } : {}),
-        ...(active.cancellationSource ? { cancellationSource: active.cancellationSource } : {}),
-      },
+      ...feedReplyFields(active.origin),
+      payload,
     });
+    this.ownerSteers.complete(active.promptId, payload);
+    this.human.finish(active, payload);
     this.observation.publish();
     active.settle(result);
   }
@@ -1152,13 +1305,7 @@ export class CodexAppServerSession implements AgentSession {
       return;
     }
     if (method === 'mcpServer/elicitation/request') {
-      const schema = params.requestedSchema;
-      // The permission UI can answer a confirmation, but cannot collect form
-      // fields or perform URL-based verification on the user's behalf.
-      if (params.mode !== 'form' || !isObject(schema) || schema.type !== 'object'
-          || !isObject(schema.properties) || Object.keys(schema.properties).length
-          || (schema.required !== undefined
-            && (!Array.isArray(schema.required) || schema.required.length))) {
+      if (!codexConfirmation(params)) {
         this.options.log(`[${this.options.name}] codex app-server: unsupported MCP elicitation form`);
         this.transport.respond(id, { action: 'decline', content: null, _meta: null });
         return;
@@ -1283,11 +1430,8 @@ export class CodexAppServerSession implements AgentSession {
   private permissionResponse(
     pending: PendingPermission, decision: 'accept' | 'acceptForSession' | 'decline' | 'cancel',
   ): JsonObject {
-    if (pending.method === 'mcpServer/elicitation/request') return {
-      action: decision === 'acceptForSession' ? 'accept' : decision,
-      content: decision.startsWith('accept') ? {} : null,
-      _meta: null,
-    };
+    if (pending.method === 'mcpServer/elicitation/request')
+      return confirmationResponse(decision === 'acceptForSession' ? 'accept' : decision);
     if (pending.method !== 'item/permissions/requestApproval') return { decision };
     const requested = pending.requestedPermissions ?? {};
     const permissions: JsonObject = {};

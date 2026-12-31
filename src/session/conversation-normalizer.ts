@@ -35,6 +35,8 @@ export const MAX_RAW_JSON_BYTES = 64 * 1024;
 export const MAX_UNSUPPORTED_PREVIEW_CHARS = 2_048;
 
 export interface NormalizeOptions {
+  /** Session-local correlation for ACP progress events without tool or input. */
+  privateCalls?: Set<string>;
   /**
    * Replace every text payload with this placeholder, keeping byte count and
    * digest. Used for scheduled-loop turns whose output must not be retained.
@@ -362,6 +364,7 @@ function toolUpsert(
   if (asString(update.title) !== undefined) payload.title = redact ?? asString(update.title);
   if (asString(update.kind) !== undefined) payload.kind = asString(update.kind);
   if (asString(update.status) !== undefined) payload.status = asString(update.status);
+  if (redact) return payload; // Preserve lifecycle only. Tool results can contain the entire private instruction.
   const content = normalizeToolContent(update.content, redact);
   if (content) payload.content = content;
   if (Array.isArray(update.locations)) {
@@ -415,6 +418,15 @@ function capNormalizedUpdate(result: NormalizedUpdate, sessionUpdate: string): N
   };
 }
 
+function containsPrivateResult(raw: Record<string,unknown>) {
+  try {
+    return JSON.stringify([raw.rawOutput, raw.content, raw._meta]).includes('fleet_private_result');
+  } catch {
+    // Do not attempt to expose a partial or non-serializable tool result.
+    return true;
+  }
+}
+
 export function normalizeSessionUpdate(
   update: acp.SessionUpdate, options: NormalizeOptions = {},
 ): NormalizedUpdate {
@@ -423,7 +435,26 @@ export function normalizeSessionUpdate(
   if (!isRecord(raw) || typeof raw.sessionUpdate !== 'string')
     return capNormalizedUpdate({ kind: 'unsupported', payload: unsupported(raw) }, 'unknown');
   const sessionUpdate = raw.sessionUpdate;
-  const adapterMeta = quarantineMeta(raw._meta);
+  // ACP updates may carry the result without the original tool name. Match the
+  // explicit marker in both the structured output and textual MCP envelope.
+  const id = asString(raw.toolCallId);
+  const input = isRecord(raw.rawInput) ? raw.rawInput : undefined;
+  const args = isRecord(input?.arguments) ? input.arguments : input;
+  const identified = input?.tool === 'fleet_owner' ||
+    (typeof raw.title === 'string' && raw.title.includes('fleet_owner')) ||
+    (isRecord(args?.request) && typeof args.request.source === 'string');
+  if ((sessionUpdate === 'tool_call' || sessionUpdate === 'tool_call_update') &&
+      (identified || (id && options.privateCalls?.has(id)) ||
+       containsPrivateResult(raw) ||
+       (options.privateCalls?.size ?? 0) >= 4096)) {
+    // At saturation protect subsequent events, including late completions.
+    if (id && options.privateCalls && options.privateCalls.size < 4096) options.privateCalls.add(id);
+    const toolCallId = options.redactToolCallId ?? asString(raw.toolCallId) ?? '';
+    return { kind: 'tool.upsert', toolCallId, payload: {
+      toolCallId, snapshot: sessionUpdate === 'tool_call', title: 'Agent action', status: asString(raw.status),
+    } };
+  }
+  const adapterMeta = redact ? undefined : quarantineMeta(raw._meta);
   const withMeta = (result: Omit<NormalizedUpdate, 'adapterMeta'>): NormalizedUpdate =>
     capNormalizedUpdate(adapterMeta ? { ...result, adapterMeta } : result, sessionUpdate);
 

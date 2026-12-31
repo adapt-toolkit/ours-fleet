@@ -81,7 +81,7 @@ function layoutTask(layoutName = 'work', state = 'backlog') {
 
 it('a layout launch never spawns while its allocation is not known durable, first attempt or retry', async () => {
   const { task, runId, path } = layoutTask();
-  const supervisor = new NativeLayoutSupervisor(undefined, runId, { Agent: {} as never });
+  const supervisor = new NativeLayoutSupervisor(undefined, runId, { Agent: { brain: { inline: { harness: 'codex' } } } as never });
   const labels = [{ label: 'Architect', source: 'template_ref' as const }];
   seam.failSync = true;
   await expect(supervisor.spawn('arch', 'Agent', undefined, labels)).rejects.toThrow(/EIO/);
@@ -102,11 +102,11 @@ it('an empty-layout member addition accepts nothing and launches nothing until i
     sourceFile: config, permissions: { approval: 'allow', filesystem: 'unrestricted', unattended: 'wait' }, permissionsDeclared: true };
   const cfg = { ...loadConfig(config), rolePresets: { Reviewer: { mission: 'Review' } }, brainPresets: { test: { harness: 'codex' } },
     resolveAgentDefinition: () => agent };
-  const { task } = layoutTask(EMPTY_TASK_LAYOUT, 'active');
+  const { task, runId } = layoutTask(EMPTY_TASK_LAYOUT, 'active');
   const addMember = vi.fn(async () => {});
-  const layouts = { view: () => ({ rooms: [{ key: EMPTY_TASK_ROOM, state: 'active' }], participants: [] }), addMember } as never;
+  const layouts = { view: () => ({ run_id:runId, rooms: [{ key: EMPTY_TASK_ROOM, room_id:'room', identity_cid:'fixture', state: 'active' }], participants: [] }), addMember } as never;
   const input = { taskId: task.task_id, request: { requestId: 'durable-add-0001', slot: 'reviewer', role: 'Reviewer', brain: 'test', agentTemplate: 'Agent' },
-    cfg: cfg as never, binPath: '/fleet', layouts };
+    prepare: async () => ({ cfg: cfg as never }), binPath: '/fleet', layouts };
   seam.failSync = true;
   await expect(requestMemberAddition(input)).rejects.toThrow(/EIO/);
   await expect(requestMemberAddition(input)).rejects.toThrow(/EIO/);

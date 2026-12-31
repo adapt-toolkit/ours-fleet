@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync } from 'node:fs';
+import { handoff, handoffPath } from './successor.js';
+import { mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { acquireOwnerBinderLease, type OwnerBinderLease } from '../owner-channel/binder.js';
 import { binderKey, RuntimeJournal } from './state.js';
@@ -33,15 +33,13 @@ export class RuntimeController {
   assertFence = (): void => {
     if (!this.active) throw Error('STALE_RUNTIME_CONTROLLER');
   };
-  successor(): string {
+  hasPendingSuccessor(): boolean {
     this.assertFence();
-    const state = this.journal.read();
-    if (state?.phase !== 'RELEASED') throw Error('PREDECESSOR_NOT_RELEASED');
-    const archive = join(this.privateDir, `retired-${state.instance}`);
-    mkdirSync(archive, { mode: 0o700 });
-    for (const file of ['state.json', 'owner.json', 'instance.json'])
-      renameSync(join(this.privateDir, file), join(archive, file));
-    return randomUUID();
+    return existsSync(handoffPath(this.privateDir));
+  }
+  successor(checkpoint: (step: string) => void = () => {}): string {
+    this.assertFence();
+    return handoff(this.journal, checkpoint);
   }
   resumeGeneration(): number {
     this.assertFence();

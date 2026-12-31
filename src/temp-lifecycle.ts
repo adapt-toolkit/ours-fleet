@@ -1,5 +1,6 @@
+import { requireManualLaunch } from './application/team-authority.js';
 import {
-  appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync,
+  appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync,
 } from 'node:fs';
 import { parse } from 'yaml';
 import { removeReminderState } from './reminders/store.js';
@@ -14,6 +15,22 @@ import { stateRoot, tmpRoot } from './paths.js';
 export const TEMP_SUPERVISOR_FILE = '.temp-supervisor.json';
 export const TEMP_TERMINATION_FILE = 'termination.jsonl';
 export const TEMP_STOP_REQUEST_FILE = '.temp-stop-request.json';
+/**
+ * A standalone session on a harness that can resume is durable: when its worker ends (idle, a clean end, Finish, a
+ * Fleet stop) its state stays and an explicit start resumes it. Only an explicit removal archives and deletes it.
+ */
+export const DURABLE_SESSION_FILE = '.durable-session.json';
+export function markDurableSession(dir: string): void {
+  if (existsSync(join(dir, DURABLE_SESSION_FILE))) return;
+  replaceFileAtomically(join(dir, DURABLE_SESSION_FILE), JSON.stringify({ version: 1, since: new Date().toISOString() }) + '\n');
+}
+export function isDurableSession(dir: string): boolean {
+  return existsSync(join(dir, DURABLE_SESSION_FILE));
+}
+/** A stop request is consumed once the worker has stopped; it never retires a durable session by itself. */
+export function clearRequestedTempStop(dir: string): void {
+  rmSync(join(dir, TEMP_STOP_REQUEST_FILE), { force: true });
+}
 const TEMP_GLOBAL_TERMINATION_MARKER = '.termination-globally-recorded';
 export const TEMP_RECLAIM_BATCH = 32;
 export const TEMP_LAUNCH_GRACE_MS = 60_000;
@@ -253,8 +270,8 @@ export function archiveTempState(
   // notes) are removed rather than archived with it.
   try { appendTermination(paths.retiring, record); }
   finally {
-    try { removeReminderState(paths.retiring); }
-    finally { renameSync(paths.retiring, paths.target); }
+    removeReminderState(paths.retiring);
+    renameSync(paths.retiring, paths.target);
   }
   return paths.target;
 }
@@ -407,6 +424,7 @@ function recoverInterruptedArchives(now: Date): string[] {
     );
     let target = targetBase;
     for (let attempt = 2; existsSync(target); attempt++) target = `${targetBase}-${attempt}`;
+    removeReminderState(source);
     renameSync(source, target);
     recovered.push(target);
   }
@@ -495,12 +513,14 @@ export async function tempSupervisorLiveness(
 }
 
 export async function stopTempSupervisor(
-  role: string, deps: TempLifecycleDeps = {},
+  role: string, deps: TempLifecycleDeps & {expected?:{incarnation:string;generation:string};beforeStop?:()=>void} = {},
 ): Promise<'stopped' | 'already-stopped'> {
   const dir = join(tmpRoot(), role);
   if (!existsSync(dir)) return 'already-stopped';
   const exec = deps.exec ?? realExec;
   let record = readTempSupervisor(dir);
+  if(deps.expected && (record?.kind!=='fleet-managed' || record.taskOwner || record.target!==memberKey(role,'temporary')))
+    throw Error('FLEET_MEMBER_RETIREMENT_CONFLICT');
   if (!record) {
     // Upgrade seam for pre-metadata temp roles: derive an exact supervisor only
     // from the OS process table, adopt that one pid into the new fenced record,
@@ -524,12 +544,18 @@ export async function stopTempSupervisor(
   if (record.role !== role)
     throw new Error(
       `temporary role '${role}' metadata names '${record.role}'; refusing mismatched supervisor control`);
-  replaceFileAtomically(join(dir, TEMP_STOP_REQUEST_FILE), JSON.stringify({
+  const markStop=()=>replaceFileAtomically(join(dir, TEMP_STOP_REQUEST_FILE), JSON.stringify({
     version: 1, role, reason: 'operator-stop', requestedAt: new Date().toISOString(),
   }) + '\n');
+  if(!deps.expected && (!deps.beforeStop || record.kind!=='fleet-managed')){
+    deps.beforeStop?.();
+    markStop();
+  }
   if (record.kind === 'fleet-managed') {
     if (record.taskOwner) await unregisterTaskMember(role, { ...record.taskOwner, launchId: record.launchId }, { exec, sleep: deps.sleep });
-    else await unregisterMember(record.target ?? memberKey(role, 'temporary'), { exec, sleep: deps.sleep });
+    else await unregisterMember(record.target ?? memberKey(role, 'temporary'), {
+      exec, sleep: deps.sleep, beforeRetire:deps.expected||deps.beforeStop?()=>{deps.beforeStop?.();markStop()}:undefined,
+    },deps.expected);
     return 'stopped';
   }
   if (record.kind === 'systemd-transient' && record.target) {
@@ -621,7 +647,7 @@ export async function reclaimStaleTempState(deps: TempLifecycleDeps = {}): Promi
   for (const entry of entries) {
     const dir = join(tmpRoot(), entry.name);
     const supervisor = readTempSupervisorForScan(dir);
-    if (!supervisor || supervisor.taskOwner || hasRetainedTaskReference(dir)) continue;
+    if (!supervisor || supervisor.taskOwner || hasRetainedTaskReference(dir) || isDurableSession(dir)) continue;
     if (supervisor?.kind === 'fleet-managed' && supervisor.target) {
       try { if (readMember(supervisor.target)?.desired === 'running') continue; }
       catch { continue; } // uncertain catalog intent is never reclamation authority
@@ -638,4 +664,19 @@ export async function reclaimStaleTempState(deps: TempLifecycleDeps = {}): Promi
     }
   }
   return archived;
+}
+
+/**
+ * Start a stopped durable session again: the same state directory, identity and conversation, under the Fleet
+ * supervisor. Resolves once the worker is running.
+ */
+export async function resumeDurableSession(role: string, binPath: string, deps: { exec?: Exec; sleep?: (ms: number) => Promise<void> } = {}): Promise<void> {
+  requireManualLaunch();
+  const dir = join(tmpRoot(), role);
+  if (!isDurableSession(dir)) throw new Error(`temporary role '${role}' is not a retained session`);
+  if (readTempSupervisor(dir)?.taskOwner) throw new Error(`temporary role '${role}' belongs to its mission`);
+  clearRequestedTempStop(dir);
+  await makeTempSupervisorLauncher({ exec: deps.exec })(binPath, ['_run-temp-worker', role], dir);
+  const { waitMember } = await import('./supervisor/catalog.js');
+  await waitMember(memberKey(role, 'temporary'), 'running', { exec: deps.exec, sleep: deps.sleep });
 }

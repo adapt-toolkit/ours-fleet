@@ -1,3 +1,6 @@
+import { isSessionBackend } from './backends.js';
+import { sessionIdentityCid } from './conversation-identity.js';
+import { canonicalAddress } from '../ours-address.js';
 import { MAX_FILE_REFERENCE_RESPONSE_BYTES, type FileReferenceHandler, type FileReferenceRequest } from '../file-delivery/reference.js';
 import type { LayoutControlRequest } from '../rooms-tasks/layout-control.js';
 import type { SupervisorCorrespondence, AgentHistoryQuery } from '../agent-ours/correspondence.js';
@@ -7,13 +10,14 @@ import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node
 import { createConnection, createServer, type Server, type Socket } from 'node:net';
 import { join } from 'node:path';
 
+import type { FeedReplyOrigin } from './conversation-types.js';
 import { SessionControlError } from './types.js';
 import { MAX_CONVERSATION_RECORD_BYTES, startConversationReplay, type PassiveConversationFollowRequest } from './conversation-replay.js';
 import type { AgentSession, ControlFailureKind, SessionEvent, SessionSnapshot } from './types.js';
 import type {
   OwnerChannelHandle, OwnerChannelManagementRequest,
 } from '../owner-channel/channel.js';
-import type { ScheduledLoopManagerHandle } from '../loops/manager.js';
+import type { TemplateControl } from '../reminders/template-control.js';
 import type { SpawnOpts } from '../spawn.js';
 import type { ManagedFleetSpawnResult } from '../fleet-proxy.js';
 import {
@@ -25,15 +29,20 @@ import {
 } from '../application/session-mutations.js';
 
 const MAX_LINE_BYTES = 64 * 1024;
+/** Fleet notices a running agent may receive over `fleet_notice`. */
+const FLEET_NOTICE_KINDS = new Set(['owner_channel']);
 
 export interface ControlRequest {
   version: 1 | 2 | 3;
   id: string;
   token: string;
-  command: 'status' | 'snapshot' | 'submit_prompt' | 'respond_permission' | 'interrupt' | 'follow' | 'events_since' | 'owner_channel_manage'
+  change?: import('./model-settings.js').Change;
+  command: 'submit_local_prompt' | 'interrupt_local' | 'respond_local_permission'
+    | 'model_settings' | 'status' | 'snapshot' | 'submit_prompt' | 'respond_permission' | 'interrupt' | 'follow' | 'events_since' | 'owner_channel_manage'
     | 'loop_status' | 'loop_run_now' | 'loop_disable' | 'loop_enable' | 'reload_config'
     | 'conversation_page' | 'conversation_follow' | 'submit_prompt_v2' | 'submit_voice_prompt' | 'interrupt_v2' | 'interrupt_voice_v2'
-    | 'layout_control' | 'agent_contacts' | 'agent_history' | 'respond_permission_v2' | 'fleet_spawn' | 'fleet_audit_begin' | 'fleet_audit_present' | 'fleet_audit_finish' | 'file_read';
+    | 'layout_control' | 'channel_contacts' | 'agent_contacts' | 'agent_history' | 'respond_permission_v2' | 'fleet_spawn' | 'fleet_audit_begin' | 'fleet_audit_present' | 'fleet_audit_finish' | 'file_read'
+    | 'fleet_notice';
   fileReference?: FileReferenceRequest;
   layout?: LayoutControlRequest;
   agentHistory?: AgentHistoryQuery;
@@ -41,6 +50,7 @@ export interface ControlRequest {
   expectedSessionGeneration?: string;
   /** Admit only when this supervisor's bound identity CID is this one (`identity_bound_prompts`). */
   expectedIdentityCid?: string;
+  feedReply?: FeedReplyOrigin;
   requireIdle?: boolean;
   promptId?: string;
   permissionId?: string;
@@ -61,6 +71,8 @@ export interface ControlRequest {
   actor?: string;
   /** Server-stamped provenance. User-controlled text cannot set this field. */
   source?: 'owner_admin_console';
+  /** A Fleet notice kind for `fleet_notice` (allowlisted; never an owner prompt). */
+  notice?: string;
   /** Runner generation shown with a permission card. */
   sessionGeneration?: string;
   /** Typed managed-spawn request accepted only over the authenticated role control plane. */
@@ -80,7 +92,7 @@ export interface ControlRequest {
 /** Commands that require protocol version 3. */
 const V3_COMMANDS = new Set<ControlRequest['command']>([
   'conversation_page', 'conversation_follow', 'submit_prompt_v2', 'submit_voice_prompt', 'interrupt_v2', 'interrupt_voice_v2',
-  'respond_permission_v2',
+  'respond_permission_v2', 'submit_local_prompt', 'interrupt_local', 'respond_local_permission',
 ]);
 
 export interface ControlResponse {
@@ -234,6 +246,10 @@ export class RoleControlServer {
   private readonly socketPath: string;
   private readonly token: string;
   private readonly sockets = new Set<Socket>();
+  // Local decisions are scoped to this process generation. A replacement
+  // rejects stale requests. Never evict a live interrupt and let its retry
+  // cancel another turn.
+  private readonly localDecisions = new Map<string, { signature: string; receipt: Promise<unknown> }>();
   /** Interrupt idempotency: same command id returns the first receipt. */
   private readonly interruptCommands = new Map<string, unknown>();
   /** A Stop retried while its first attempt is settling joins that attempt instead of cancelling the next turn. */
@@ -244,7 +260,7 @@ export class RoleControlServer {
   private correspondence?: SupervisorCorrespondence;
   setCorrespondence(value: SupervisorCorrespondence):void { this.correspondence=value; }
   private ownerChannel?: OwnerChannelHandle;
-  private loopManager?: ScheduledLoopManagerHandle;
+  private loopManager?: TemplateControl;
   private reloadConfig?: () => Promise<unknown>;
   private layoutControl?: (request: LayoutControlRequest) => Promise<unknown>;
   setLayoutControl(handler: (request: LayoutControlRequest) => Promise<unknown>): void { this.layoutControl = handler; }
@@ -259,14 +275,6 @@ export class RoleControlServer {
     present(presentations: FleetAuditPresentation[]): Promise<void>;
   };
 
-  /** The identity CID this supervisor recorded for its managed bridge, upper-case; undefined when not bound. */
-  private boundIdentityCid(): string | undefined {
-    try {
-      const cid = (JSON.parse(readFileSync(join(this.stateDir, '.ours-bridge', 'descriptor.json'), 'utf8')) as { cid?: unknown }).cid;
-      return typeof cid === 'string' && /^[A-Fa-f0-9]{64}$/.test(cid) ? cid.toUpperCase() : undefined;
-    } catch { return undefined; }
-  }
-
   constructor(
     private readonly stateDir: string,
     private readonly session: AgentSession,
@@ -278,7 +286,6 @@ export class RoleControlServer {
       ? readFileSync(tokenPath, 'utf8').trim()
       : randomBytes(32).toString('hex');
     writeFileSync(tokenPath, this.token + '\n', { mode: 0o600 });
-    chmodSync(tokenPath, 0o600);
     rmSync(this.socketPath, { force: true });
     this.server = createServer(socket => this.accept(socket));
   }
@@ -305,7 +312,7 @@ export class RoleControlServer {
     this.ownerChannel = ownerChannel;
   }
 
-  setLoopManager(loopManager: ScheduledLoopManagerHandle | undefined): void {
+  setLoopManager(loopManager: TemplateControl | undefined): void {
     this.loopManager = loopManager;
   }
 
@@ -378,9 +385,15 @@ export class RoleControlServer {
     }
     try {
       switch (request.command) {
+        case 'model_settings': {
+          if (!this.session.configureModel) throw new SessionControlError('rejected','SETTINGS_UNSUPPORTED');
+          const result = await this.session.configureModel(request.change);
+          this.write(socket, {version:1,id:request.id,ok:true,result});
+          return;
+        }
         case 'file_read': {
           const input = request.fileReference;
-          if (!input || !['acp', 'codex-app-server'].includes(input.sourceBackend) || typeof input.path !== 'string' || typeof input.sourceSessionId !== 'string' || !input.sourceSessionId
+          if (!input || !isSessionBackend(input.sourceBackend) || typeof input.path !== 'string' || typeof input.sourceSessionId !== 'string' || !input.sourceSessionId
               || typeof input.expectedSessionGeneration !== 'string' || !input.expectedSessionGeneration)
             throw new SessionControlError('rejected', 'INVALID_FILE_REFERENCE_REQUEST');
           const checkCurrent = () => {
@@ -416,11 +429,16 @@ export class RoleControlServer {
               protocolVersion: this.session.conversationPage ? 3 : 2,
               features: [
                 'events_since', 'observer_follow', 'retained_range',
+                ...(this.session.configureModel ? ['model_settings_v1'] : []),
                 ...(this.fileReferenceReader ? ['file_references_v1'] : []),
                 ...(this.correspondence ? ['agent_correspondence'] : []),
+              ...(this.correspondence?.channelContacts ? ['channel_contacts'] : []),
                 ...(this.session.conversationPage ? ['conversation_v3'] : []),
                 ...this.observationFeatures(),
-                ...(this.session.submitPromptBrowser ? ['generation_bound_prompts', 'identity_bound_prompts'] : []),
+                ...(this.session.submitLocalPrompt && this.session.respondPermissionV2 && this.session.conversationPage
+                  && this.session.subscribeConversation ? ['local_console_v1'] : []),
+                ...(this.session.submitPromptBrowser ? ['generation_bound_prompts', 'identity_bound_prompts', 'feed_reply_origin_v1'] : []),
+                'fleet_notice_v1',
                 ...(this.session.liveVoiceSupported ? ['idle_bound_prompts', 'targeted_voice_interrupt'] : []),
                 ...(this.session.capabilities?.steering ? ['steering'] : []),
                 ...(this.session.capabilities?.permissions ? ['permissions'] : []),
@@ -436,13 +454,31 @@ export class RoleControlServer {
           // for minutes; blocking here made every `send` into a busy agent time
           // out, and the timeout was then reported as a dead agent.
           const queued = await queueSessionPrompt(this.session, request.text, {
-            origin: { kind: 'local-console' },
+            origin: { kind: 'local-console' }, afterTool: true,
           });
           this.write(socket, {
             version: 1, id: request.id, ok: true,
             result: {
               state: 'queued', promptId: queued.promptId, queuedBehind: queued.queuedBehind,
             },
+          });
+          return;
+        }
+        // A Fleet-generated configuration notice for the running agent (for example, the Owner's primary channel
+        // changed in Ours App). It is queued as a supervisor notice (`fleet-monitor`): recorded as `fleet_monitor`
+        // with no retained body, never as owner or human input. Only allowlisted kinds are accepted, with bounded text.
+        case 'fleet_notice': {
+          if (request.version !== 2 || !request.notice || !FLEET_NOTICE_KINDS.has(request.notice))
+            throw new SessionControlError('rejected', 'unknown Fleet notice');
+          if (!request.text?.trim() || Buffer.byteLength(request.text) > 4096)
+            throw new SessionControlError('rejected', 'notice text is required and must be at most 4 KiB');
+          const queued = await queueSessionPrompt(this.session, `[fleet-notice:${request.notice}] ${request.text}`, {
+            // A configuration notice never cancels or steers the agent's current turn; it waits its turn.
+            origin: { kind: 'fleet-monitor' }, interrupt: false, steer: false,
+          });
+          this.write(socket, {
+            version: 1, id: request.id, ok: true,
+            result: { state: 'queued', promptId: queued.promptId, queuedBehind: queued.queuedBehind },
           });
           return;
         }
@@ -539,6 +575,15 @@ export class RoleControlServer {
           catch { throw new SessionControlError('rejected', 'valid Fleet lifecycle presentations are required'); }
           await this.fleetAuditor.present(request.audit.presentations);
           this.write(socket, { version: 1, id: request.id, ok: true, result: { delivered: true } });
+          return;
+        }
+        case 'channel_contacts': {
+          if (!this.correspondence?.channelContacts)
+            throw new SessionControlError('rejected', 'Channel directory unavailable.');
+          let result: unknown;
+          try { result = await this.correspondence.channelContacts(); }
+          catch { throw new SessionControlError('rejected', 'Channel directory read failed.'); }
+          this.write(socket, {version:1,id:request.id,ok:true,result});
           return;
         }
         case 'agent_contacts':
@@ -677,6 +722,53 @@ export class RoleControlServer {
               socket.write(JSON.stringify({ version: 1, conversationEvent: event }) + '\n');
           }) };
         }
+        case 'submit_local_prompt': {
+          this.requireConversation(request);
+          if (!this.session.submitLocalPrompt || !request.commandId?.trim() || request.commandId.length > 200 ||
+              !request.text?.trim() || Buffer.byteLength(request.text) > 32 * 1024 || !request.expectedSessionGeneration?.trim() ||
+              request.source !== undefined || request.actor !== undefined || request.feedReply !== undefined ||
+              request.expectedIdentityCid !== undefined || request.requireIdle !== undefined)
+            throw new SessionControlError('rejected', 'Invalid local console submission.');
+          try {
+            const receipt = await this.session.submitLocalPrompt({
+              commandId: request.commandId, text: request.text, source: 'local_console',
+              expectedSessionGeneration: request.expectedSessionGeneration,
+            });
+            this.write(socket, { version: 1, id: request.id, ok: true, result: receipt });
+          } catch (error) {
+            if ((error as Error).name === 'IdempotencyConflictError')
+              throw new SessionControlError('rejected', 'idempotency_conflict: this command id was used for a different prompt');
+            throw error;
+          }
+          return;
+        }
+        case 'interrupt_local':
+        case 'respond_local_permission': {
+          this.requireConversation(request);
+          const { commandId, sessionGeneration, permissionId, optionId } = request;
+          if (!commandId?.trim() || commandId.length > 200 || !sessionGeneration?.trim() ||
+              sessionGeneration !== this.session.snapshot().generation)
+            throw new SessionControlError('rejected', 'stale_state: console generation changed.');
+          const signature = JSON.stringify([request.command, sessionGeneration, permissionId, optionId]);
+          let attempt = this.localDecisions.get(commandId);
+          if (attempt && attempt.signature !== signature)
+            throw new SessionControlError('rejected', 'idempotency_conflict: console decision changed.');
+          if (!attempt) {
+            const base = { accepted: true, commandId, sessionGeneration };
+            if (request.command === 'interrupt_local') {
+              const receipt = interruptSession(this.session, 'local-console').then(outcome => ({ ...base, ...outcome }));
+              attempt = { signature, receipt };
+            } else {
+              if (!permissionId?.trim() || !optionId?.trim() ||
+                  respondSessionPermissionV2(this.session, permissionId, optionId, sessionGeneration) !== 'accepted')
+                throw new SessionControlError('rejected', 'stale_state: permission unavailable.');
+              attempt = { signature, receipt: Promise.resolve(base) };
+            }
+            this.localDecisions.set(commandId, attempt);
+          }
+          this.write(socket, { version: 1, id: request.id, ok: true, result: await attempt.receipt });
+          return;
+        }
         case 'submit_voice_prompt':
         case 'submit_prompt_v2': {
           if (request.command === 'submit_voice_prompt' && !request.expectedSessionGeneration?.trim())
@@ -686,23 +778,31 @@ export class RoleControlServer {
               || request.source !== 'owner_admin_console')
             throw new SessionControlError('rejected',
               'commandId, text, actor and authenticated source are required');
+          if (request.feedReply !== undefined && (!request.feedReply
+              || typeof request.feedReply.statusId !== 'string' || !request.feedReply.statusId
+              || request.feedReply.statusId.length > 512 || !request.expectedIdentityCid))
+            throw new SessionControlError('rejected', 'Feed reply origin and identity are required');
           if (!this.session.submitPromptBrowser)
             throw new SessionControlError('rejected', 'browser prompt admission is unavailable for this role');
           // Identity fence, checked by the receiving supervisor right before admission: its own bridge descriptor
           // names the identity this session is bound to now.
-          if (request.expectedIdentityCid !== undefined && this.boundIdentityCid() !== request.expectedIdentityCid.toUpperCase())
-            throw new SessionControlError('rejected', 'identity_mismatch: this session is bound to a different identity');
+          const verify = () => {
+            if (request.expectedIdentityCid !== undefined && sessionIdentityCid(this.stateDir) !== canonicalAddress(request.expectedIdentityCid))
+              throw new SessionControlError('rejected', 'identity_mismatch: this session is bound to a different identity');
+          };
+          verify();
           try {
             const receipt = await this.session.submitPromptBrowser({
               commandId: request.commandId, text: request.text,
-              source: 'owner_admin_console', actorBrowserSession: request.actor,
+              expectedIdentityCid: request.expectedIdentityCid,
+              source: 'owner_admin_console', actorBrowserSession: request.actor, feedReply: request.feedReply,
               expectedSessionGeneration: request.expectedSessionGeneration, requireIdle: request.requireIdle === true,
-            });
+            }, verify);
             this.write(socket, { version: 1, id: request.id, ok: true, result: receipt });
           } catch (error) {
             if ((error as Error).name === 'IdempotencyConflictError')
               throw new SessionControlError('rejected',
-                'idempotency_conflict: this command id was used with a different prompt body');
+                'idempotency_conflict: this command id was used for a different prompt');
             throw error;
           }
           return;
@@ -898,10 +998,13 @@ export async function controlRequest(
 export async function followControl(
   stateDir: string,
   onMessage: (message: Record<string, unknown>) => void,
-): Promise<{ socket: Socket; send(request: Omit<ControlRequest, 'version' | 'id' | 'token'>): void }> {
+): Promise<{ socket: Socket; request: typeof controlRequest }> {
   const token = readFileSync(controlTokenPath(stateDir), 'utf8').trim();
   const socket = createConnection(controlSocketPath(stateDir));
   socket.setEncoding('utf8');
+  // Read capabilities and send every line over this exact connection. In
+  // particular a legacy console must never reconnect to a replacement role.
+  const pending = new Map<string, (response?: ControlResponse) => void>();
   let buffer = '';
   socket.on('data', chunk => {
     buffer += chunk;
@@ -910,19 +1013,41 @@ export async function followControl(
       if (newline < 0) break;
       const line = buffer.slice(0, newline);
       buffer = buffer.slice(newline + 1);
-      if (line.trim()) onMessage(JSON.parse(line) as Record<string, unknown>);
+      if (!line.trim()) continue;
+      let message: Record<string, unknown>;
+      try { message = JSON.parse(line); }
+      catch { socket.destroy(); return; }
+      const complete = pending.get(String(message?.id));
+      if (complete) complete(message as unknown as ControlResponse);
+      else if (message) onMessage(message);
     }
   });
+  socket.once('close', () => { for (const complete of pending.values()) complete(); });
   await new Promise<void>((resolve, reject) => {
     socket.once('connect', resolve);
     socket.once('error', reject);
   });
-  const send = (request: Omit<ControlRequest, 'version' | 'id' | 'token'>) =>
-    socket.write(JSON.stringify({
-      version: V3_COMMANDS.has(request.command) ? 3 : 1, id: randomUUID(), token, ...request,
-    }) + '\n');
-  send({ command: 'follow', since: 0 });
-  return { socket, send };
+  const request: typeof controlRequest = async (_dir, fields, timeoutMs = 120_000) => {
+    if (socket.destroyed || !socket.writable) throw new SessionControlError('control-unavailable', 'Console disconnected.');
+    const id = randomUUID();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new SessionControlError('timeout', 'Console did not acknowledge the command.'));
+      }, timeoutMs);
+      pending.set(id, response => {
+        pending.delete(id);
+        clearTimeout(timer);
+        if (response) resolve(response);
+        else reject(new SessionControlError('control-unavailable', 'Console disconnected before acknowledgement.'));
+      });
+      socket.write(JSON.stringify({
+        version: V3_COMMANDS.has(fields.command) ? 3 : 2, id, token, ...fields,
+      }) + '\n');
+    });
+  };
+  socket.write(JSON.stringify({version: 1, id: randomUUID(), token, command: 'follow', since: 0}) + '\n');
+  return { socket, request };
 }
 
 /**

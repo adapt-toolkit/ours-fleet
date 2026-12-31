@@ -1,3 +1,4 @@
+import { agentId } from '../fixtures/agent-id.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -96,9 +97,67 @@ async function authenticated(overrides: Record<string, unknown> = {}) {
 }
 
 describe('secure local web host', () => {
+  it.each(['attach', 'detach'])('prevents a room %s after browser logout during lookup', async mode => {
+    const { SessionMissionService, readAssociation } = await import('../../src/application/session-missions.js');
+    const before = process.env.OURS_FLEET_HOME;
+    const home = mkdtempSync(join(tmpdir(), 'mission-auth-'));
+    process.env.OURS_FLEET_HOME = home;
+    const cid = agentId('Alpha') + '@' + 'a'.repeat(64);
+    const admit = vi.fn(async () => { seated = true; });
+    const remove = vi.fn(async () => { seated = false; });
+    let seated = false;
+    let logout: (() => Promise<void>) | undefined;
+    const { server, cookie, csrf } = await authenticated({
+      query: { list: async () => {
+        if (logout) await logout();
+        return [{ role: { id: 'Alpha' }, status: { identityCid: cid } }];
+      } },
+      taskRooms: {
+        sessionMissions: (lookup: import('../../src/application/session-missions.js').SessionMissionDeps['lookup'], guard?: () => void) =>
+          new SessionMissionService({
+            lookup, guard,
+            task: task_id => ({ task_id, state: 'active', created_at: 'fixed' } as any),
+            room: () => ({ roomId: 'target', identityCid: agentId('room') + '@' + 'a'.repeat(64) }),
+            cowork: () => ({
+              getSeats: async () => seated ? [{ identity_cid: cid, seat_state: 'active' }] : [],
+              admitLocal: admit, removeParticipant: remove,
+            } as any),
+          }),
+      },
+    });
+    try {
+      const headers = { host: boundary.host, origin: boundary.origin, cookie, 'x-csrf-token': csrf };
+      const url = '/api/v1/tasks/target/sessions';
+      const attach = () => server.app.inject({ method: 'POST', url, headers,
+        payload: { roleId: 'Alpha', requestId: 'attach-live' } });
+      if (mode === 'detach') expect((await attach()).statusCode).toBe(200);
+      const revoke = vi.fn(async () => {
+        logout = undefined;
+        expect((await server.app.inject({ method: 'POST', url: '/api/v1/auth/logout', headers })).statusCode).toBe(200);
+      });
+      logout = revoke;
+      const response = mode === 'attach' ? await attach() : await server.app.inject({
+        method: 'DELETE', url: url + '/Alpha', headers, payload: { requestId: 'detach-live' },
+      });
+      expect(revoke).toHaveBeenCalledOnce();
+      expect(response.statusCode).toBe(401);
+      expect(admit).toHaveBeenCalledTimes(mode === 'attach' ? 0 : 1);
+      expect(remove).not.toHaveBeenCalled();
+      expect(readAssociation('Alpha')?.state).toBe(mode === 'attach' ? undefined : 'attached');
+    } finally {
+      await server.close();
+      if (before === undefined) delete process.env.OURS_FLEET_HOME;
+      else process.env.OURS_FLEET_HOME = before;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('uploads actual files for the selected generation and expands verified IDs on input', async () => {
-    const dir=mkdtempSync(join(tmpdir(),'fleet-upload-route-'));const calls:any[]=[];let generation='g1';
-    const control={conversationPage:async()=>({snapshot:{sessionGeneration:generation}}),submitPromptV2:async(input:any)=>{calls.push(input);return {state:'starting',promptId:'p'};}};
+    const dir=mkdtempSync(join(tmpdir(),'fleet-upload-route-'));const calls:any[]=[];let generation='g1', rotate=false;
+    const control={conversationPage:async()=>{
+      if(rotate)setImmediate(()=>{generation='g2';});
+      return {snapshot:{sessionGeneration:generation}};
+    },submitPromptV2:async(input:any)=>{calls.push(input);return {state:'starting',promptId:'p'};}};
     const {server,cookie,csrf}=await authenticated({repository:{get:async(id:string)=>id==='Alpha'?{id}:undefined,stateDir:()=>dir},session:async()=>control});
     const headers={host:boundary.host,cookie,origin:boundary.origin,'x-csrf-token':csrf};
     const payload={name:'photo.png',mimeType:'image/png',data:Buffer.from([137,80,78,71,0,1,255]).toString('base64'),expectedSessionGeneration:'g1'};
@@ -116,6 +175,19 @@ describe('secure local web host', () => {
       const prompt=calls[0].text;const files=JSON.parse(prompt.slice(prompt.indexOf('[\n')));expect(readFileSync(files[0].path)).toEqual(Buffer.from(payload.data,'base64'));expect(calls[0].expectedSessionGeneration).toBe('g1');
       await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/input',headers,payload:body});expect(calls[1]).toEqual(calls[0]);
       const malformed=await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/input',headers,payload:{...body,attachments:['../private']}});expect(malformed.statusCode).toBe(400);expect(calls).toHaveLength(2);
+      const mutations=vi.spyOn(server.auth,'authenticate');
+      const big={...payload,data:Buffer.alloc(2*1024*1024).toString('base64')};
+      const large=await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/attachments',headers,payload:big});
+      expect(large.statusCode).toBe(200);
+      expect(mutations.mock.calls.filter(([,mutation])=>mutation)).toHaveLength(1);
+      mutations.mockRestore();
+      const sessionCheck=vi.spyOn(server.auth,'sessionValid').mockReturnValueOnce(true).mockReturnValueOnce(false);
+      const expired=await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/attachments',headers,payload:big});
+      expect(expired.statusCode).toBe(401);
+      sessionCheck.mockRestore();
+      rotate=true;
+      const switched=await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/attachments',headers,payload:{...payload,data:Buffer.alloc(2*1024*1024).toString('base64')}});
+      expect(switched.statusCode).toBe(409);
       generation='g2';const stale=await server.app.inject({method:'POST',url:'/api/v1/roles/Alpha/attachments',headers,payload});expect(stale.statusCode).toBe(409);
       const wrong=await server.app.inject({method:'POST',url:'/api/v1/roles/Missing/attachments',headers,payload});expect(wrong.statusCode).toBe(404);
     }finally{await server.close();rmSync(dir,{recursive:true,force:true});}
@@ -178,7 +250,7 @@ describe('secure local web host', () => {
     const payload={requestId:'request-1',slot:'Reviewer',role:'critic',brain:'codex',agentTemplate:'assistant'};
     try {
       expect((await server.app.inject({method:'POST',url:'/api/v1/tasks/selected/members',headers,payload})).statusCode).toBe(202);
-      expect(taskRooms.addMember).toHaveBeenCalledWith('selected',payload,expect.any(Function));
+      expect(taskRooms.addMember).toHaveBeenCalledWith('selected',payload,expect.objectContaining({inline:expect.any(Function)}),expect.any(Function));
       expect((await server.app.inject({method:'GET',url:'/api/v1/tasks/selected/member-additions/request-1',headers})).json()).toEqual({state:'succeeded'});
       expect(taskRooms.memberAddition).toHaveBeenCalledWith('selected','request-1');
       expect((await server.app.inject({method:'POST',url:'/api/v1/tasks/selected/members',headers:{host:boundary.host,cookie},payload})).statusCode).toBe(403);
@@ -192,14 +264,14 @@ describe('secure local web host', () => {
   it('forwards a supported manual harness/model/effort for one member and refuses an unsupported one', async () => {
     await import('../../src/harness/codex.js');await import('../../src/harness/claude-code.js');
     // The service runs the check only for a new request; this stand-in treats every request as new.
-    const taskRooms={addMember:vi.fn(async(_id:string,body:unknown,check:(body:unknown)=>Promise<void>)=>{await check(body);return {state:'running',requestId:'request-2'};}),memberAddition:vi.fn()};
+    const taskRooms={addMember:vi.fn(async(_id:string,body:{brain:{inline:object}},catalog:import('../../src/application/session-catalog.js').SessionCatalog)=>{await catalog.inline(body.brain.inline);return {state:'running',requestId:'request-2'};}),memberAddition:vi.fn()};
     const {server,cookie,csrf}=await authenticated({taskRooms,codexModels:async()=>({state:'known',models:['gpt-6-luna']})});
     const headers={host:boundary.host,cookie,origin:boundary.origin,'x-csrf-token':csrf};
     const add=(inline:Record<string,unknown>)=>server.app.inject({method:'POST',url:'/api/v1/tasks/selected/members',headers,
       payload:{requestId:'request-2',slot:'Helper',role:'Developer',brain:{inline},agentTemplate:'Developer'}});
     try {
       expect((await add({harness:'codex',model:'gpt-6-luna',effort:'xhigh'})).statusCode).toBe(202);
-      expect(taskRooms.addMember).toHaveBeenCalledWith('selected',expect.objectContaining({brain:{inline:{harness:'codex',model:'gpt-6-luna',effort:'xhigh'}}}),expect.any(Function));
+      expect(taskRooms.addMember).toHaveBeenCalledWith('selected',expect.objectContaining({brain:{inline:{harness:'codex',model:'gpt-6-luna',effort:'xhigh'}}}),expect.objectContaining({inline:expect.any(Function)}),expect.any(Function));
       const unsupported=await add({harness:'codex',model:'gpt-6-luna',effort:'ultra'});
       expect(unsupported.statusCode).toBe(400);expect(unsupported.json().error.message).toMatch(/does not support effort 'ultra'/);
       expect((await add({harness:'codex',model:'gpt-6.1-sol',effort:'high'})).json().error.message).toMatch(/does not offer this model/);
@@ -283,7 +355,7 @@ describe('secure local web host', () => {
     expect(taskRooms.launchTaskSettlement).toHaveBeenCalledOnce();
     await server.close();
   });
-  it('deletes tasks in any state with exact confirmation, bounded settlement, and mutation auth', async () => {
+  it('deletes tasks in any state with a single ID, bounded settlement, and mutation auth', async () => {
     const taskRooms = {
       withLayoutRooms: vi.fn((t: unknown) => t), listTasks: vi.fn(() => []),
       requestTaskDeletion: vi.fn(async () => ({ status: 'accepted', task: { task_id: 'task-id' } })),
@@ -297,9 +369,6 @@ describe('secure local web host', () => {
     const mismatch = await server.app.inject({
       method: 'DELETE', url: '/api/v1/tasks/task-id?confirm=other-id', headers: writeHeaders });
     expect(mismatch.statusCode).toBe(400);
-    const missingConfirm = await server.app.inject({
-      method: 'DELETE', url: '/api/v1/tasks/task-id', headers: writeHeaders });
-    expect(missingConfirm.statusCode).toBe(400);
     expect(taskRooms.requestTaskDeletion).not.toHaveBeenCalled();
 
     // Mutation auth boundary: no CSRF token → rejected.
@@ -310,7 +379,7 @@ describe('secure local web host', () => {
 
     // Settled within the bounded wait → 200, physical deletion reported.
     const settled = await server.app.inject({
-      method: 'DELETE', url: '/api/v1/tasks/task-id?confirm=task-id', headers: writeHeaders });
+      method: 'DELETE', url: '/api/v1/tasks/task-id', headers: writeHeaders });
     expect(settled.statusCode).toBe(200);
     expect(settled.json()).toEqual({ task_id: 'task-id', deleted: true });
 
@@ -323,7 +392,7 @@ describe('secure local web host', () => {
     expect(pending.json()).toMatchObject({
       task_id: 'task-id', accepted: true, deletion: 'pending',
       error: 'Cowork management socket is not reachable' });
-    expect(pending.json().recovery).toContain('DELETE /api/v1/tasks/task-id?confirm=task-id');
+    expect(pending.json().recovery).toContain('DELETE /api/v1/tasks/task-id');
 
     // Concurrent settlement already removed the record → idempotent 200.
     taskRooms.requestTaskDeletion.mockResolvedValueOnce({ status: 'already_absent' });
@@ -362,7 +431,7 @@ describe('secure local web host', () => {
       payload: { action: 'restart_resume', actionId: 'restart-action' } });
     expect(response.statusCode).toBe(202);
     expect(execute).toHaveBeenCalledWith({ roleId: 'Alpha', action: 'restart_resume',
-      actionId: 'restart-action', confirmation: undefined });
+      actionId: 'restart-action', confirmation: undefined, guard:expect.any(Function) });
     await server.close();
   });
   it.each([false,true])('marks lifecycle rejection not accepted only without prior receipt (%s)', async prior => {
@@ -523,7 +592,7 @@ describe('secure local web host', () => {
     const calls: unknown[] = [];
     const removal = {
       previewWeb(role: string) { calls.push(['preview', role]); return { role, confirmation: 'typed-role-name' }; },
-      async removeWeb(input: unknown) { calls.push(['remove', input]); return { ...(input as object), removed: true, recoveryPath: '/archive' }; },
+      async remove(input: unknown) { calls.push(['remove', input]); return { ...(input as object), removed: true, recoveryPath: '/archive' }; },
     };
     const { server, cookie, csrf } = await authenticated({ removal });
     const unauthenticated = await server.app.inject({ method: 'GET', url: '/api/v1/roles/Alpha/removal-preview', headers: { host: boundary.host } });
@@ -535,9 +604,9 @@ describe('secure local web host', () => {
     expect(noCsrf.statusCode).toBe(403);
     const removed = await server.app.inject({ method: 'POST', url: '/api/v1/roles/Alpha/remove',
       headers: { host: boundary.host, origin: boundary.origin, cookie, 'x-csrf-token': csrf },
-      payload: { confirmation: 'Alpha' } });
+      payload: { confirmation: 'Alpha', role: 'Other' } });
     expect(removed.statusCode).toBe(200);
-    expect(calls).toEqual([['remove', { role: 'Alpha', confirmation: 'Alpha' }]]);
+    expect(calls).toEqual([['remove', { role: 'Alpha', confirmation: 'Alpha', guard: expect.any(Function) }]]);
     await server.close();
   });
 

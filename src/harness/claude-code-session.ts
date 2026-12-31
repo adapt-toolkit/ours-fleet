@@ -16,7 +16,10 @@ export interface ClaudeCodeSessionStrategy {
   prepareLaunch(role: ResolvedRole, prep: SessionPrep): PreparedAgentSessionLaunch;
   sessionConfigSelections(role: ResolvedRole): ReturnType<AgentSessionAdapter['sessionConfigSelections']>;
   permissionModeId(role: ResolvedRole): string | undefined;
+  permissionHint(role: ResolvedRole): string;
+  observedMode(role: ResolvedRole, mode: string): AgentSessionStartOptions['permissionMode'];
   mcpServers(role: ResolvedRole): AcpMcpServer[] | undefined;
+  resumeMeta?(role: ResolvedRole): Record<string,unknown>|undefined;
   sessionMeta(role: ResolvedRole, prep: SessionPrep): Record<string, unknown> | undefined;
 }
 
@@ -43,13 +46,19 @@ export class ClaudeCodeAgentSessionAdapter implements AgentSessionAdapter {
   start(options: AgentSessionStartOptions) {
     const { role, prep, launch } = options;
     return this.transport({
-      name: role.name, harness: role.harness,
+      name: role.name, harness: role.harness, localCommands: launch.localCommands,
       argv: launch.argv, cwd: options.cwd, env: launch.env,
-      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, deferRecoveredPrompts: options.deferRecoveredPrompts, permissions: options.permissions,
+      stateDir: options.stateDir, mode: options.mode, requireResume: options.requireResume, evidence: options.evidence, deferRecoveredPrompts: options.deferRecoveredPrompts, persistent: options.persistent, permissions: options.permissions,
       modeId: this.strategy.permissionModeId(role),
+      permissionHint: this.strategy.permissionHint(role),
+      activePermissionEffect: acpAdapterState(launch.adapterState).activePermissionEffect,
+      confirmPermissionMode: mode => this.strategy.observedMode(role, mode),
+      accessModes: {ask:['default'], auto:['auto','acceptEdits'], allow:['bypassPermissions']},
       mcpServers: options.managedOurs ? [...(this.strategy.mcpServers(role) ?? []).filter(s => s.name !== 'ours'), options.managedOurs.server] : this.strategy.mcpServers(role),
       inheritEnvironment: options.managedOurs ? false : undefined,
-      sessionMeta: options.managedOurs ? managedClaudeMeta(this.strategy.sessionMeta(role, prep)) : this.strategy.sessionMeta(role, prep),
+      resumeMeta:this.strategy.resumeMeta?.(role),
+      sessionMeta: options.managedOurs ? managedClaudeMeta(this.strategy.sessionMeta(role, prep), options.managedOurs.personalText) : this.strategy.sessionMeta(role, prep),
+      roleModel:role.model??undefined,
       configSelections: this.strategy.sessionConfigSelections(role),
       permissionMode: options.permissionMode,
       permissionMetadataSource: acpAdapterState(launch.adapterState).permissionMetadataSource,

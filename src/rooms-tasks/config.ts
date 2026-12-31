@@ -1,3 +1,4 @@
+import { canonicalAddress, OURS_ADDRESS } from '../ours-address.js';
 import { normalizeMissionPrefix } from './mission-keys.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
@@ -18,8 +19,6 @@ import {
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === 'object' && !Array.isArray(v);
-
-const CID_RE = /^[0-9a-fA-F]{64}$/;
 
 export class RoomsTasksConfigError extends Error {
   constructor(public readonly path: string, message: string) {
@@ -105,14 +104,14 @@ export function validateRoomsConfig(
   const ownerProvider = (raw.owner.provider as string | undefined) ?? 'messenger-server';
   const expectedCid = raw.owner.expected_cid as string | undefined;
   if (!expectedCid) throw new RoomsTasksConfigError(path, 'rooms.owner.expected_cid: required');
-  if (!CID_RE.test(expectedCid))
-    throw new RoomsTasksConfigError(path, 'rooms.owner.expected_cid: must be exactly 64 hexadecimal characters');
+  if (!OURS_ADDRESS.test(expectedCid))
+    throw new RoomsTasksConfigError(path, 'rooms.owner.expected_cid: must be an Ours address of the form <agent ID>@<principal CID>');
   const ownerRole = (raw.owner.role as string | undefined) ?? 'Owner';
   const invite = resolveInvite(raw.owner, vars, path, deferredInviteFile);
 
   const owner: RoomsOwnerConfig = {
     provider: ownerProvider,
-    expected_cid: expectedCid.toLowerCase(),
+    expected_cid: canonicalAddress(expectedCid),
     role: ownerRole,
     ...(raw.owner.public_invite ? { public_invite: '[REDACTED]' } : {}),
     ...(raw.owner.public_invite_file ? { public_invite_file: raw.owner.public_invite_file as string } : {}),
@@ -151,6 +150,8 @@ export function validateTasksConfig(
   if (raw.retain_completed_for !== undefined && typeof raw.retain_completed_for !== 'string')
     throw new RoomsTasksConfigError(path, 'tasks.retain_completed_for: must be a duration string');
 
+  if (raw.team_limit !== undefined && (!Number.isSafeInteger(raw.team_limit) || Number(raw.team_limit) <= 0))
+    throw new RoomsTasksConfigError(path, 'tasks.team_limit must be a positive integer');
   let defaultPrefix: string | undefined;
   if (raw.default_prefix !== undefined) {
     try { defaultPrefix = normalizeMissionPrefix(raw.default_prefix); }
@@ -158,6 +159,7 @@ export function validateTasksConfig(
   }
 
   return {
+    ...(raw.team_limit !== undefined ? { team_limit: Number(raw.team_limit) } : {}),
     ...(defaultPrefix ? { default_prefix: defaultPrefix } : {}),
     default_room_template: raw.default_room_template as string | undefined,
     create_mode: createMode as 'start' | 'backlog' | undefined,

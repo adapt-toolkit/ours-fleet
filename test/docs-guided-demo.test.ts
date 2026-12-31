@@ -15,7 +15,16 @@ describe('ours-fleet docs: app help and guided demo task', () => {
   it('names the public guide and the resumed-context limit of briefing changes', () => {
     const help = section('ours app help');
     expect(help).toContain(APP_GUIDE_URL);
-    expect(help).toMatch(/`restart` resumes\s+context/);
+    expect(help).toContain('Rewriting a briefing does not change a running conversation');
+    expect(help).toMatch(/`restart` may\s+resume context/);
+    expect(help).toMatch(/tell a continuing agent once to reread the changed section/);
+  });
+
+  it('separates autonomous teams from the Owner-operated classic demo',()=>{
+    const team=section('Assistant teams');
+    for(const word of ['fleet_assistant_task','fleet_assistant_team_readiness','agreed in chat','brains map','intent_stale_version','intent_manual_change','intent_team_locked','current turn','migrate-role-defaults','restart'])
+      expect(team).toContain(word);
+    expect(demo()).toContain('Only the Owner runs');
   });
 
   it('starts the demo from the shipped team room template after checking it, never a layout', () => {

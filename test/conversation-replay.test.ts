@@ -3,6 +3,8 @@ import { writeSync, fsyncSync, appendFileSync, mkdtempSync, mkdirSync, readFileS
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { ConversationEventStore } from '../src/session/conversation-store.js';
+import { admitPrompt, ownerRecovery, submitConsolePrompt } from '../src/session/conversation-input.js';
+import { turnResult, type AgentSession, type SubmitPromptOptions } from '../src/session/types.js';
 import type { ConversationEventV1 } from '../src/session/conversation-types.js';
 
 vi.mock('node:fs', async importOriginal => {
@@ -241,4 +243,97 @@ it('rejects recovered sequence collisions instead of treating the old record as 
  entries[1].seq=1;entries[1].eventId='e1';writeFileSync(path,entries.map(entry=>JSON.stringify(entry)).join('\n')+'\n');
  const recovered=store(d);await expect(replay(recovered,0,1)).rejects.toThrow(/coverage/);
  recovered.close();await expect(replay(store(d),0,1)).rejects.toThrow(/coverage/);
+});
+
+it('isolates a failed admission from fresh input while retaining a body-free claim', () => {
+  const d = dir();
+  const first = store(d);
+  const admit = (s: ConversationEventStore, commandId: string, sessionGeneration: string) => s.append({
+    kind: 'prompt.admitted', source: 'owner_channel', commandId, sessionGeneration, promptId: commandId,
+    payload: { queuedBehind: 0, external: { digest: 'private-body-hash', bytes: 42 } },
+  });
+  vi.mocked(writeSync).mockImplementationOnce(() => { throw Error('disk full'); });
+  expect(() => admit(first, 'owner:lost-wire', 'old')).toThrow('disk full');
+  first.close();
+  const healthy = store(d);
+  expect(healthy.generationDurable('old')).toBe(false);
+  expect(healthy.canAdmit('owner:lost-wire', 'healthy')).toBe(false);
+  expect(healthy.canAdmit('owner:fresh', 'healthy')).toBe(true);
+  admit(healthy, 'owner:fresh', 'healthy');
+  expect(readFileSync(join(d, 'input-claims.log'), 'utf8')).not.toMatch(/owner:|private-body-hash/);
+  healthy.close();
+  const resumed = store(d);
+  expect(resumed.canRestore(resumed.openPrompts()[0])).toBe(true);
+});
+
+it('does not rehydrate a started wire when the log loses a whole trailing line', () => {
+  const d = dir();
+  const first = store(d);
+  first.append({ kind: 'prompt.admitted', source: 'owner_channel', commandId: 'owner:wire',
+    sessionGeneration: 'old', promptId: 'p', payload: { queuedBehind: 0 } });
+  const path = join(d, 'events-000001.jsonl');
+  const before = readFileSync(path);
+  first.append({ kind: 'prompt.started', promptId: 'p', sessionGeneration: 'old', payload: {} });
+  first.close();
+  writeFileSync(path, before);
+  const resumed = store(d);
+  expect(resumed.openPrompts()[0].state).toBe('admitted');
+  expect(resumed.canRestore(resumed.openPrompts()[0])).toBe(false);
+});
+
+it('retains the command ID from a torn pre-upgrade admission without indexing the body', () => {
+  const d = dir();
+  const old = { schemaVersion: 1, seq: 1, kind: 'prompt.admitted', sessionGeneration: 'old',
+    commandId: 'owner:legacy-"\\', payload: { queuedBehind: 0 } };
+  writeFileSync(join(d, 'events-000001.jsonl'), JSON.stringify(old).slice(0, -4));
+  const resumed = store(d);
+  expect(resumed.canAdmit(old.commandId, 'fresh')).toBe(false);
+  expect(resumed.canAdmit('owner:distinct', 'fresh')).toBe(true);
+  expect(resumed.openPrompts()).toEqual([]);
+});
+
+it.each(['app', 'messenger'])('admits fresh %s commands after writes recover in the same generation', async channel => {
+  const d = dir();
+  const ledger = store(d);
+  const generation = 'current';
+  const role = { name: 'A', stateDir: d };
+  let queued = 0;
+  const session = {
+    async queuePrompt(text: string, options: SubmitPromptOptions = {}) {
+      ownerRecovery(ledger, generation, text, options);
+      const promptId = 'p' + ++queued;
+      admitPrompt(ledger, role, generation, promptId, text, 0, options);
+      ledger.append({ kind: 'prompt.started', promptId, sessionGeneration: generation, payload: {} });
+      ledger.append({ kind: 'turn.completed', promptId, sessionGeneration: generation, payload: { outcome: 'completed' } });
+      return { promptId, queuedBehind: 0, completion: Promise.resolve(turnResult(true, 'completed')) };
+    },
+  };
+  const submit = (id: string) => channel === 'app'
+    ? submitConsolePrompt(session as AgentSession, ledger, {
+        sessionGeneration: generation, readiness: 'idle', queueDepth: 0, pendingPermissionIds: [],
+      }, { source: 'owner_admin_console', actorBrowserSession: 'app', commandId: id,
+        expectedSessionGeneration: generation, text: 'message' })
+    : session.queuePrompt('message', { origin: { kind: 'owner', requestId: id },
+        ownerDelivery: { senderDigest: 'owner', verify() {} } });
+  // Fail the real segment open after the independent ID reservation is flushed.
+  const path = join(d, 'events-000001.jsonl');
+  mkdirSync(path);
+  await expect(submit('uncertain')).rejects.toThrow(/EISDIR/);
+  rmSync(path, { recursive: true });
+  await expect(submit('uncertain')).rejects.toThrow(/history/);
+  const receipt = await submit('fresh');
+  if (channel === 'app') await expect(submit('fresh')).resolves.toEqual(receipt);
+  else await expect(submit('fresh')).rejects.toMatchObject({ receipt: { promptId: receipt.promptId } });
+  expect(queued).toBe(2);
+  expect(ledger.degraded).toBe(true);
+  expect(ledger.generationDurable(generation)).toBe(false);
+  expect(ledger.personalLedger()).toBeUndefined();
+  await expect(replay(ledger)).rejects.toThrow(/durab/);
+  ledger.close();
+  const resumed = store(d);
+  expect(resumed.canAdmit(channel === 'app' ? 'uncertain' : 'owner:uncertain', 'next')).toBe(false);
+  expect(resumed.page().events.map(e => e.kind)).toEqual(['prompt.admitted', 'prompt.started', 'turn.completed']);
+  expect(resumed.generationDurable(generation)).toBe(false);
+  expect(resumed.canAdmit('another', generation)).toBe(false);
+  expect(resumed.canAdmit('another', 'next')).toBe(true);
 });

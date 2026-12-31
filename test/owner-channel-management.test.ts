@@ -1,3 +1,4 @@
+import { agentId } from './fixtures/agent-id.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,12 +13,12 @@ import type {
 } from '../src/owner-channel/ours-client.js';
 import { OWNER_TASK_MAX_PER_OWNER, OWNER_TASK_TTL_MS } from '../src/owner-channel/tasks.js';
 import type { SessionHandle } from '../src/session/types.js';
-import { historyMessage, incomingMessage } from './owner-history-fixtures.js';
+import { fixtureContact, historyMessage, incomingMessage } from './owner-history-fixtures.js';
 
-const OWNER = 'A'.repeat(64);
-const CONTACT = 'B'.repeat(64);
-const AGENT = 'D'.repeat(64);
-const INTRUDER = 'E'.repeat(64);
+const OWNER = agentId('owner') + '@' + 'A'.repeat(64);
+const CONTACT = agentId('contact') + '@' + 'B'.repeat(64);
+const AGENT = agentId('agent') + '@' + 'D'.repeat(64);
+const INTRUDER = agentId('intruder') + '@' + 'E'.repeat(64);
 const dirs: string[] = [];
 
 class ManagementClient implements OursOps {
@@ -25,25 +26,17 @@ class ManagementClient implements OursOps {
   batches: unknown[][] = [];
   history = new Map<string, OursInboundMessage>();
   commands: OursRegisteredCommand[] = [];
-  /**
-   * Established contacts and pending introductions are separate daemon
-   * collections, and neither carries a bio or any other free text.
-   */
-  view: OursContactsView = {
-    contacts: [{ name: 'Phone', container_id: CONTACT }],
-    pending: [{ name: 'Pending', container_id: 'C'.repeat(64), queued: 1 }],
-    roots: {}, degraded: [], renames: {},
-  };
+  view: OursContactsView = { contacts: [fixtureContact(CONTACT, 'Phone')], origins: {} };
   failSendTo = new Set<string>();
   /** Optional deterministic delivery gate for exercising in-flight send ordering. */
-  sendGate?: (args: { contact: string; text: string; replyToWireId?: string }) => Promise<void>;
+  sendGate?: (args: { address: string; text: string; replyToWireId?: string }) => Promise<void>;
   /** How many binds must fail, and with which error. */
   bindFailures = 0;
   bindError: () => Error = () => errBoundElsewhere('Coordinator-owner');
   watchAttempts: Array<(
     options?: { since?: number | 'tip'; signal?: AbortSignal },
   ) => AsyncGenerator<Record<string, unknown>, void, undefined>> = [];
-  watchCalls: Array<{ identity: string; since?: number | 'tip' }> = [];
+  watchCalls: Array<{ since?: number | 'tip' }> = [];
   async start() {}
   async close() {}
   async bindIdentity(name: string) {
@@ -64,7 +57,8 @@ class ManagementClient implements OursOps {
   }
   async addContact(a: { invite: string; name?: string }) {
     this.calls.push({ name: 'addContact', args: { ...a } });
-    return { display: a.name ?? 'Phone', cid: CONTACT };
+    const contact = fixtureContact(CONTACT, a.name ?? 'Phone');
+    return { ...contact, display: contact.name };
   }
   async listIncomingMessages() {
     this.calls.push({ name: 'listIncomingMessages', args: undefined });
@@ -90,9 +84,9 @@ class ManagementClient implements OursOps {
     return this.history.get(wireId) ?? null;
   }
   watchNotifications(
-    identity: string, options?: { since?: number | 'tip'; signal?: AbortSignal },
+    options?: { since?: number | 'tip'; signal?: AbortSignal },
   ) {
-    this.watchCalls.push({ identity, since: options?.since });
+    this.watchCalls.push({ since: options?.since });
     const attempt = this.watchAttempts.shift();
     if (attempt) return attempt(options);
     return (async function* () {
@@ -118,12 +112,12 @@ class ManagementClient implements OursOps {
     this.calls.push({ name: 'fetchFile', args: { wireId } });
     return new Uint8Array();
   }
-  async sendMessage(a: { contact: string; text: string; replyToWireId?: string }) {
+  async sendMessage(a: { address: string; text: string; replyToWireId?: string }) {
     this.calls.push({ name: 'sendMessage', args: { ...a } });
-    if (this.failSendTo.has(a.contact)) throw new Error('sendMessage failed');
+    if (this.failSendTo.has(a.address)) throw new Error('sendMessage failed');
     await this.sendGate?.(a);
   }
-  async sendFile(a: { contact: string; path: string; filename: string; replyToWireId?: string }) {
+  async sendFile(a: { address: string; path: string; filename: string; replyToWireId?: string }) {
     this.calls.push({ name: 'sendFile', args: { ...a } });
   }
 }
@@ -180,7 +174,7 @@ describe('OwnerChannel live management', () => {
     const notices = second.client.calls.filter(call => call.name === 'sendMessage'
       && String(call.args?.text).includes('🏠 Room ready: Restart ready'));
     expect(notices).toHaveLength(1);
-    expect(notices[0]?.args?.contact).toBe(OWNER);
+    expect(notices[0]?.args?.address).toBe(OWNER);
     expect(JSON.parse(readFileSync(join(first.dir, '.owner-channel-lifecycle-outbox.json'), 'utf8')))
       .toMatchObject({ entries: [{ delivery: 'delivered' }] });
     await second.channel.close();
@@ -216,7 +210,7 @@ describe('OwnerChannel live management', () => {
     const notices = client.calls.filter(call => call.name === 'sendMessage'
       && String(call.args?.text).includes('🏠 Room ready: Detached ready'));
     expect(notices).toHaveLength(1);
-    expect(notices[0]?.args?.contact).toBe(OWNER);
+    expect(notices[0]?.args?.address).toBe(OWNER);
     await channel.close();
   });
 
@@ -286,7 +280,7 @@ describe('OwnerChannel live management', () => {
     await watch.channel.close();
 
     expect(watch.client.watchCalls).toEqual([
-      { identity: 'Role-owner', since: 0 }, { identity: 'Role-owner', since: 0 },
+      { since: 0 }, { since: 0 },
     ]);
     expect(watch.delays[0]).toBe(1_000);
     expect(watch.logs.some(line => line.includes('reason=OWNER_WATCH_STREAM_ERROR'))).toBe(true);
@@ -312,7 +306,7 @@ describe('OwnerChannel live management', () => {
     await vi.waitFor(() => expect(watch.client.watchCalls).toHaveLength(1));
     await vi.waitFor(() => expect(watch.readState().reason).toBe('OWNER_WATCH_CONNECTED'));
     await watch.channel.close();
-    expect(watch.client.watchCalls[0]).toEqual({ identity: 'Role-owner', since: 0 });
+    expect(watch.client.watchCalls[0]).toEqual({ since: 0 });
     expect(watch.readState()).toMatchObject({ version: 2, reconnects: 4, consecutiveFailures: 0 });
     expect(watch.readState()).not.toHaveProperty('cursor');
   });
@@ -374,8 +368,8 @@ describe('OwnerChannel live management', () => {
     expect(queuePrompt).not.toHaveBeenCalled();
     expect(client.calls.filter(call => call.name === 'sendMessage').map(call => call.args))
       .toEqual(expect.arrayContaining([
-        { contact: OWNER, text: 'The verification run is halfway complete.' },
-        { contact: OWNER, text: 'I found a useful unassigned Trello item.' },
+        { address: OWNER, text: 'The verification run is halfway complete.' },
+        { address: OWNER, text: 'I found a useful unassigned Trello item.' },
       ]));
     expect(client.calls.filter(call => call.name === 'sendMessage'
       && ['The verification run is halfway complete.', 'I found a useful unassigned Trello item.']
@@ -400,12 +394,12 @@ describe('OwnerChannel live management', () => {
     expect(queuePrompt).not.toHaveBeenCalled();
     const warning = client.calls.filter(call => call.name === 'sendMessage').at(-1)?.args;
     expect(warning).toEqual({
-      contact: OWNER,
+      address: OWNER,
       text: `⚠️ Owner-channel security warning: rejected a message from unauthorized sender CID `
         + `${INTRUDER}. Its body was not forwarded.`,
     });
     expect(JSON.stringify(warning)).not.toContain('MALICIOUS_BODY_MUST_NOT_BE_REFLECTED');
-    expect(client.calls.some(call => call.args?.contact === INTRUDER)).toBe(false);
+    expect(client.calls.some(call => call.args?.address === INTRUDER)).toBe(false);
     await channel.close();
   });
 
@@ -420,7 +414,7 @@ describe('OwnerChannel live management', () => {
     }], []);
     await channel.drain();
     expect(queuePrompt).not.toHaveBeenCalled();
-    expect(sends()).toContainEqual({ contact: OWNER, text: 'Progress note.' });
+    expect(sends()).toContainEqual({ address: OWNER, text: 'Progress note.' });
     // A mixed-case owner CID still authenticates as an owner, and the receipt
     // is addressed to the daemon-delivered sender form, never a rewritten one.
     client.batches.push([{
@@ -428,7 +422,7 @@ describe('OwnerChannel live management', () => {
     }], []);
     await channel.drain();
     expect(queuePrompt).toHaveBeenCalledOnce();
-    expect(sends().some(args => args?.contact === OWNER.toLowerCase()
+    expect(sends().some(args => args?.address === OWNER.toLowerCase()
       && String(args?.text).includes('Message received'))).toBe(true);
     await channel.close();
   });
@@ -452,20 +446,20 @@ describe('OwnerChannel live management', () => {
 
   it('routes a sole-owner relay through the daemon-known contact form of a canonical config CID', async () => {
     const { channel, client } = setup({ agent: AGENT, owners: [OWNER.toLowerCase()] });
-    client.view = { ...client.view, contacts: [{ name: 'Phone', container_id: OWNER }], pending: [] };
+    client.view = { ...client.view, contacts: [fixtureContact(OWNER, 'Phone')] };
     await channel.start();
     client.batches.push([{
       msg_id: 71, wire_id: 'agent-sole', from: { id: AGENT }, text: 'Sole owner note.',
     }], []);
     await channel.drain();
     const sends = client.calls.filter(call => call.name === 'sendMessage').map(call => call.args);
-    expect(sends).toContainEqual({ contact: OWNER, text: 'Sole owner note.' });
-    expect(sends.some(args => args?.contact === OWNER.toLowerCase())).toBe(false);
+    expect(sends).toContainEqual({ address: OWNER, text: 'Sole owner note.' });
+    expect(sends.some(args => args?.address === OWNER.toLowerCase())).toBe(false);
     await channel.close();
   });
 
   it('keeps an unroutable managed-agent message queued, NACKs the agent once, and relays after first owner contact', async () => {
-    const OWNER_TWO = 'F'.repeat(64);
+    const OWNER_TWO = agentId('owner-two') + '@' + 'F'.repeat(64);
     const { channel, client, queuePrompt, dir } = setup({
       agent: AGENT, owners: [OWNER, OWNER_TWO],
     });
@@ -481,12 +475,12 @@ describe('OwnerChannel live management', () => {
     await channel.drain();
 
     // No owner route exists yet, so nothing may be delivered or guessed…
-    expect(sends().filter(args => args?.contact === OWNER || args?.contact === OWNER_TWO))
+    expect(sends().filter(args => args?.address === OWNER || args?.address === OWNER_TWO))
       .toEqual([]);
     // …but the loss is not silent: the authenticated agent gets exactly one
     // bounded NACK correlated to its wire.
-    expect(sends().filter(args => args?.contact === AGENT)).toEqual([{
-      contact: AGENT, text: expect.stringContaining('queued'),
+    expect(sends().filter(args => args?.address === AGENT)).toEqual([{
+      address: AGENT, text: expect.stringContaining('queued'),
       replyToWireId: 'agent-unroutable',
     }]);
     // The body-free claim stays journaled and history-recoverable for replay.
@@ -499,8 +493,8 @@ describe('OwnerChannel live management', () => {
     // A replayed copy neither NACKs again nor delivers anywhere.
     client.batches.push([agentMessage]);
     await channel.drain();
-    expect(sends().filter(args => args?.contact === AGENT)).toHaveLength(1);
-    expect(sends().filter(args => args?.contact === OWNER || args?.contact === OWNER_TWO))
+    expect(sends().filter(args => args?.address === AGENT)).toHaveLength(1);
+    expect(sends().filter(args => args?.address === OWNER || args?.address === OWNER_TWO))
       .toEqual([]);
 
     // The first authenticated owner contact establishes the route; the replay
@@ -510,7 +504,7 @@ describe('OwnerChannel live management', () => {
       agentMessage,
     ], []);
     await channel.drain();
-    expect(sends().filter(args => args?.contact === OWNER_TWO
+    expect(sends().filter(args => args?.address === OWNER_TWO
       && args?.text === 'Escalation: need owner input.')).toHaveLength(1);
 
     // Now consumed: another replay cannot double-deliver.
@@ -529,7 +523,7 @@ describe('OwnerChannel live management', () => {
     await channel.drain();
     const sends = () => client.calls.filter(call => call.name === 'sendMessage').map(call => call.args);
     expect(sends()).toEqual([{
-      contact: AGENT, text: expect.stringContaining('was not relayed to an owner'),
+      address: AGENT, text: expect.stringContaining('was not relayed to an owner'),
       replyToWireId: 'agent-bad',
     }]);
     // Permanently consumed: a replay is inert.
@@ -547,15 +541,15 @@ describe('OwnerChannel live management', () => {
     client.batches.push([report], []);
     await channel.drain();
     const sends = () => client.calls.filter(call => call.name === 'sendMessage').map(call => call.args);
-    expect(sends().filter(args => args?.contact === AGENT)).toEqual([{
-      contact: AGENT, text: expect.stringContaining('uncertain'),
+    expect(sends().filter(args => args?.address === AGENT)).toEqual([{
+      address: AGENT, text: expect.stringContaining('uncertain'),
       replyToWireId: 'agent-uncertain',
     }]);
-    expect(sends().filter(args => args?.contact === OWNER)).toHaveLength(1);
+    expect(sends().filter(args => args?.address === OWNER)).toHaveLength(1);
     // The uncertain outcome is terminal: a replayed copy never re-sends.
     client.batches.push([report], []);
     await channel.drain();
-    expect(sends().filter(args => args?.contact === OWNER)).toHaveLength(1);
+    expect(sends().filter(args => args?.address === OWNER)).toHaveLength(1);
     await channel.close();
   });
 
@@ -729,27 +723,16 @@ describe('OwnerChannel live management', () => {
   it('lists and authorizes an established contact from the typed daemon view', async () => {
     const { channel, client } = setup();
     await channel.start();
-    client.view = {
-      contacts: [{ name: 'Phone', container_id: CONTACT }],
-      pending: [{ name: 'Laptop', container_id: 'C'.repeat(64), queued: 2 }],
-      roots: { [CONTACT]: { root_cid: 'D'.repeat(64), root_name: 'Human', role_id: 'r1' } },
-      degraded: [], renames: {},
-    };
+    client.view = { contacts: [fixtureContact(CONTACT, 'Phone')], origins: {} };
     const listed = await channel.manage({ action: 'contact_list' });
     if (listed.action !== 'contact_list') throw new Error('bad test response');
-    expect(listed.contacts).toEqual([
-      {
-        cid: CONTACT, name: 'Phone', status: 'established',
-        human: { cid: 'D'.repeat(64), name: 'Human' },
-      },
-      { cid: 'C'.repeat(64), name: 'Laptop', status: 'pending' },
-    ]);
+    expect(listed.contacts).toEqual([{ cid: CONTACT, name: 'Phone', status: 'established' }]);
 
     const authorized = await channel.manage({ action: 'owner_authorize', cid: CONTACT });
     if (authorized.action !== 'owner_authorize') throw new Error('bad test response');
     expect(authorized.owner.cid).toBe(CONTACT);
-    // A pending introduction is still not an owner.
-    await expect(channel.manage({ action: 'owner_authorize', cid: 'C'.repeat(64) }))
+    // An address absent from the daemon's contact view is ineligible.
+    await expect(channel.manage({ action: 'owner_authorize', cid: agentId('unknown') + '@' + 'C'.repeat(64) }))
       .rejects.toThrow(/unknown or pending contact/);
     await channel.close();
   });
@@ -778,7 +761,7 @@ describe('OwnerChannel live management', () => {
     if (listed.action !== 'contact_list') throw new Error('bad test response');
     expect(listed.contacts[0]).toMatchObject({ cid: CONTACT, name: 'Phone', status: 'established' });
     expect(listed.contacts[0]).not.toHaveProperty('bio');
-    expect(listed.contacts.map(contact => contact.status)).toEqual(['established', 'pending']);
+    expect(listed.contacts.map(contact => contact.status)).toEqual(['established']);
     const invite = await channel.manage({ action: 'contact_invite', name: 'Mobile' });
     expect(invite).toEqual({ action: 'contact_invite', invite: 'mock-invite-blob' });
     expect(client.calls.filter(call => call.name === 'bindIdentity')).toEqual([
@@ -823,7 +806,7 @@ describe('OwnerChannel live management', () => {
     const notices = client.calls.filter(call => call.name === 'sendMessage'
       && String(call.args?.text).includes('could not take over'));
     expect(notices).toEqual([{ name: 'sendMessage', args: {
-      contact: OWNER,
+      address: OWNER,
       text: `⚠️ Role owner channel could not take over 'Role-owner' from its previous supervisor. `
         + `Recovery: send /restart to retry the supervised handoff; if this repeats, inspect the web `
         + `console or run ours-fleet logs Role.`,
@@ -835,7 +818,7 @@ describe('OwnerChannel live management', () => {
   });
 
   it('keeps startup recovery local when no deterministic owner route exists', async () => {
-    const { channel, client } = setup({ owners: [OWNER, 'F'.repeat(64)] });
+    const { channel, client } = setup({ owners: [OWNER, agentId('unrouted') + '@' + 'F'.repeat(64)] });
     await channel.start();
     await expect(channel.manage({ action: 'startup_failure' }))
       .rejects.toThrow(/no authenticated owner conversation route/);
@@ -864,7 +847,7 @@ describe('OwnerChannel live management', () => {
     expect(await channel.manage({ action: 'contact_add', invite: 'fixture', name: 'Phone' }))
       .toMatchObject({ action: 'contact_add', status: 'pending' });
     expect((await channel.manage({ action: 'owner_list' })).action).toBe('owner_list');
-    await expect(channel.manage({ action: 'owner_authorize', cid: 'C'.repeat(64) }))
+    await expect(channel.manage({ action: 'owner_authorize', cid: agentId('unknown') + '@' + 'C'.repeat(64) }))
       .rejects.toThrow(/unknown or pending/);
     // Hex case is not identity: a case variant authorizes the SAME established
     // contact, and a repeat in any casing is the same owner, not a second slot.
@@ -905,7 +888,7 @@ describe('OwnerChannel live management', () => {
     ]);
     const owners = await channel.manage({ action: 'owner_list' });
     expect(owners).toMatchObject({ owners: [
-      { cid: OWNER, effective: false }, { cid: CONTACT, effective: true },
+      { cid: CONTACT, effective: true }, { cid: OWNER, effective: false },
     ] });
     client.batches.push([{
       msg_id: 4, wire_id: 'dynamic-owner-wire', from: { id: CONTACT, name: 'Mobile' }, text: 'go',
@@ -960,7 +943,7 @@ describe('OwnerChannel live management', () => {
       'Final answer',
     ]));
     expect(client.calls.filter(call => call.name === 'sendMessage')
-      .every(call => call.args?.contact === OWNER && call.args?.replyToWireId === wireId)).toBe(true);
+      .every(call => call.args?.address === OWNER && call.args?.replyToWireId === wireId)).toBe(true);
     expect(logs.join('\n')).not.toMatch(/implementation is complete|dependency download/);
     // Recording the mock send call does not mean final delivery and attachment
     // cleanup have finished. Wait for the durable completion receipt as well.
@@ -1030,7 +1013,7 @@ describe('OwnerChannel live management', () => {
       phase: 'blocked', message: 'Second request is waiting for an external dependency.' });
     const updates = client.calls.filter(call => call.name === 'sendMessage'
       && String(call.args?.text).match(/^(?:🔄|🚧)/));
-    expect(updates.map(call => [call.args?.contact, call.args?.replyToWireId])).toEqual([
+    expect(updates.map(call => [call.args?.address, call.args?.replyToWireId])).toEqual([
       [OWNER, wires[0]], [CONTACT, wires[1]],
     ]);
     await channel.close();
@@ -1094,9 +1077,9 @@ describe('OwnerChannel live management', () => {
     const reports = client.calls.filter(call => call.name === 'sendMessage'
       && String(call.args?.text).includes('Follow-up'));
     expect(reports.map(call => call.args)).toEqual([
-      { contact: CONTACT, replyToWireId: wireB,
+      { address: CONTACT, replyToWireId: wireB,
         text: '✅ Follow-up complete: The second specialist finished.' },
-      { contact: OWNER, replyToWireId: wireA,
+      { address: OWNER, replyToWireId: wireA,
         text: '🚧 Follow-up blocked: The first specialist needs an external dependency.' },
     ]);
     await channel.close();
@@ -1130,7 +1113,7 @@ describe('OwnerChannel live management', () => {
     await restarted.manage({ action: 'task_report', taskId: opened.taskId,
       phase: 'done', message: 'Restarted supervisor delivered the verified result.' });
     expect(restartedClient.calls).toContainEqual({ name: 'sendMessage', args: {
-      contact: OWNER, replyToWireId: wire,
+      address: OWNER, replyToWireId: wire,
       text: '✅ Follow-up complete: Restarted supervisor delivered the verified result.',
     } });
     const state = readFileSync(join(dir, '.owner-channel-tasks.json'), 'utf8');

@@ -52,6 +52,7 @@ function context(overrides: Partial<OwnerCommandContext> = {}): OwnerCommandCont
     }),
     role: 'Coordinator',
     harness: 'claude-code',
+    localCommands: ['clear', 'compact'],
     version: '9.9.9-test',
     snapshot: () => snapshot,
     interrupt: vi.fn(async () => undefined),
@@ -315,27 +316,27 @@ describe('owner command registry', () => {
     }
   });
 
-  it('passes /model with a valid id to the harness', async () => {
-    const ctx = context();
-    await dispatchOwnerCommand('/model claude-sonnet-5', ctx);
-    expect(ctx.runHarnessCommand).toHaveBeenCalledOnce();
-    expect(ctx.runHarnessCommand).toHaveBeenCalledWith('/model claude-sonnet-5');
+  it('passes /model only through the session settings capability', async () => {
+    const setLiveModel=vi.fn(async()=>{});
+    for(const harness of ['claude-code','codex','new-adapter']){
+      const ctx=context({harness,setLiveModel});
+      await dispatchOwnerCommand('/model example-model',ctx);
+      expect(ctx.runHarnessCommand).not.toHaveBeenCalled();
+      expect(setLiveModel).toHaveBeenCalledWith('example-model');
+    }
+    expect(setLiveModel).toHaveBeenCalledTimes(3);
   });
 
-  // codex-acp 1.1.7 executes only /compact locally; /clear and /model are not
-  // builtins and would fall through tryHandleCommand into sendPrompt, i.e.
-  // reach the model as an ordinary prompt. The registry must therefore refuse
-  // to forward them on the codex harness instead of pretending they work.
-  it('forwards only /compact on the codex harness', async () => {
-    const ctx = context({ harness: 'codex' });
+  it('uses the declared local command even for a new adapter', async () => {
+    const ctx = context({ harness: 'new-adapter', localCommands: ['compact'] });
     await dispatchOwnerCommand('/compact', ctx);
     expect(ctx.runHarnessCommand).toHaveBeenCalledOnce();
     expect(ctx.runHarnessCommand).toHaveBeenCalledWith('/compact');
   });
 
-  it('refuses /clear and /model on the codex harness with a truthful notice', async () => {
+  it('refuses undeclared /clear and missing model settings on a compact-only launch', async () => {
     for (const text of ['/clear', '/model claude-sonnet-5']) {
-      const ctx = context({ harness: 'codex' });
+      const ctx = context({ harness: 'codex', localCommands: ['compact'] });
       await dispatchOwnerCommand(text, ctx);
       expect(ctx.runHarnessCommand).not.toHaveBeenCalled();
       expect(ctx.replies).toEqual(
@@ -345,7 +346,7 @@ describe('owner command registry', () => {
 
   it('refuses all harness-forwarded commands on an unverified harness', async () => {
     for (const text of ['/clear', '/compact', '/model claude-sonnet-5']) {
-      const ctx = context({ harness: 'mystery-harness' });
+      const ctx = context({ harness: 'mystery-harness', localCommands: undefined });
       await dispatchOwnerCommand(text, ctx);
       expect(ctx.runHarnessCommand).not.toHaveBeenCalled();
       expect(ctx.replies).toHaveLength(1);
@@ -362,7 +363,7 @@ describe('owner command registry', () => {
   });
 
   it('returns help for a malformed /model argument', async () => {
-    for (const bad of ['claude sonnet', 'x'.repeat(200), 'a\nb', '$(rm -rf /)', '--flag']) {
+    for (const bad of ['x'.repeat(257), 'a\nb', 'a\0b', 'a\u007fb']) {
       const ctx = context();
       await dispatchOwnerCommand(`/model ${bad}`, ctx);
       expect(ctx.runHarnessCommand).not.toHaveBeenCalled();
@@ -677,12 +678,11 @@ it('Owner task show awaits health without changing the active lifecycle', async 
     expect(ctx.replies[0]).not.toContain('canary-token');
   });
 
-  it('/task cancel requires ID twice', async () => {
+  it('/task cancel accepts one ID', async () => {
     const t = await createTestTask();
     const ctx = context();
     await dispatchOwnerCommand(`/task cancel ${t.task_id}`, ctx);
-    expect(ctx.replies).toHaveLength(1);
-    expect(ctx.replies[0]).toContain('destructive');
+    expect(ctx.terminalTask).toHaveBeenCalledWith(t.task_id, 'cancelled');
   });
 
   it('/task cancel <id> <id> cancels a task', async () => {
@@ -693,7 +693,7 @@ it('Owner task show awaits health without changing the active lifecycle', async 
     expect(ctx.replies).toEqual([`terminal:${t.task_id}:cancelled`]);
   });
 
-  it('/task delete requires the exact task ID twice', async () => {
+  it('/task delete rejects conflicting IDs', async () => {
     const t = await createTestTask();
     const deleteTask = vi.fn(() => true);
     const ctx = context({ deleteTask });
@@ -741,7 +741,7 @@ it('Owner task show awaits health without changing the active lifecycle', async 
     await dispatchOwnerCommand(`/task start ${task.task_id}`, ctx);
     expect(ctx.replies).toHaveLength(1);
     expect(ctx.replies[0]).toContain('supervisor\\_stopped');
-    expect(ctx.replies[0]).toContain('Fleet Coordinator');
+    expect(ctx.replies[0]).toContain('Ask your agent to inspect');
     expect(ctx.replies[0]).not.toContain('Room provisioning complete');
     expect(ctx.replies[0]).not.toContain('Retry once');
   });
@@ -994,20 +994,19 @@ describe('owner-channel room subcommands', () => {
     expect(ctx.replies[0]).not.toContain('canary-token');
   });
 
-  it('/room close requires ID twice', async () => {
+  it('/room close accepts one ID', async () => {
     const r = await createTestRoom();
     const ctx = context();
     await dispatchOwnerCommand(`/room close ${r.room_id}`, ctx);
     expect(ctx.replies).toHaveLength(1);
-    expect(ctx.replies[0]).toContain('destructive');
+    expect(ctx.closeRoom).toHaveBeenCalledWith(r.room_id);
   });
 
-  it('/room delete requires ID twice', async () => {
+  it('/room delete accepts one ID', async () => {
     const r = await createTestRoom();
     const ctx = context();
     await dispatchOwnerCommand(`/room delete ${r.room_id}`, ctx);
-    expect(ctx.replies).toHaveLength(1);
-    expect(ctx.replies[0]).toContain('destructive');
+    expect(ctx.closeRoom).toHaveBeenCalledWith(r.room_id);
   });
 
   it('/room delete <id> <id> delegates to the durable external delete path', async () => {
@@ -1037,6 +1036,19 @@ describe('owner-channel room subcommands', () => {
     await dispatchOwnerCommand('/room show nonexistent', ctx);
     expect(ctx.replies).toHaveLength(1);
     expect(ctx.replies[0]).toContain('⚠️');
+  });
+
+  it('dispatches the selected room and task directly', async () => {
+    const {createTask} = await import('../src/rooms-tasks/task-state.js');
+    const task = createTask({title:'Work',origin:{type:'cli'},start:false});
+    const room = await createTestRoom();
+    const ctx = context({ createRoom: vi.fn(async () => room), startTask: vi.fn(async () => task), createTask: vi.fn(async () => task) });
+    await dispatchOwnerCommand('/room create --template=team Reviewed', ctx);
+    await dispatchOwnerCommand('/task create Work', ctx);
+    await dispatchOwnerCommand('/task start ' + task.task_id, ctx);
+    expect(ctx.createRoom).toHaveBeenCalledWith(expect.objectContaining({name:'Reviewed',template:'team'}));
+    expect(ctx.startTask).toHaveBeenCalledWith(task.task_id);
+    expect(ctx.createTask).toHaveBeenCalledWith(expect.objectContaining({title:'Work'}));
   });
 
   it('/room create creates a room', async () => {

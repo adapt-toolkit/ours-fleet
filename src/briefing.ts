@@ -1,3 +1,11 @@
+import { currentAgentName } from './application/agent-display-name.js';
+import { APP_GUIDE_URL } from './app-guide.js';
+export { APP_GUIDE_URL } from './app-guide.js';
+import { addressNote } from './application/agent-contact.js';
+import { isSessionBackend } from './session/backends.js';
+import { OWNER_ATTENTION_RULES } from './owner-attention.js';
+import { ownerChannelInstructions, ownerTelegramChannel } from './web/telegram-routes.js';
+import { personalChatGuidance } from './assistant-chat/guidance.js';
 import { userInfo } from 'node:os';
 import type { ResolvedRole } from './config.js';
 import type { BriefingVocab } from './harness/types.js';
@@ -20,53 +28,50 @@ export interface BriefingOpts {
   temporaryIdentity?: boolean;
   /** Fleet-prepared invocation guidance (src/managed-cli.ts); empty when none applies. */
   managedCli?: string[];
+  personalConversation?: boolean;
 }
 
 const managedSession = (role: ResolvedRole): boolean =>
-  role.session === 'acp' || role.session === 'codex-app-server';
+  isSessionBackend(role.session);
 
 /** One short, read-once paragraph; the full contract lives in `ours-fleet docs`. */
 function selfReminderGuidance(role: ResolvedRole): string[] {
   if (!managedSession(role)) return [];
   return [
     '', '## Self-reminders',
-    'To return to something at a later time, schedule a one-time wake for yourself with the',
-    '`fleet_reminder_create` tool: a stable `request_key`, a `title`, an optional private `note`, a',
-    '`local_time` such as `2027-01-20T16:00` and an IANA `time_zone`. It messages no one and needs',
-    'no setup. When due, a `[fleet-reminder]` turn arrives: call `fleet_reminder_inspect`, decide,',
-    'then `fleet_reminder_ack` (or `fleet_reminder_update` to postpone). Use it instead of polling,',
-    'sleeping or a recurring loop. By default a wake waits until you are idle; pass `interrupt: true`',
-    'only for a return genuinely bound to a time (it may stop interruptible busy work once, never owner',
-    'work, and is not a hard real-time alarm). Full contract: the "Self-reminders" section of `ours-fleet docs`.',
+    'Use `fleet_reminder_create` for your own once, interval or calendar wake. It messages no one and needs',
+    'no setup. Supply a stable `request_key`, `title`, optional private `note` and `rule`. Configured loops',
+    'share this schedule list. Fleet handles repetition and combines overdue events in one idle turn.',
+    'For every `[fleet-reminder]` event call `fleet_reminder_inspect` for the full instruction and eligibility.',
+    'Check prior effects on uncertain delivery. Call `fleet_reminder_ack` for each handled event.',
+    'Use `fleet_reminder_update` to change a schedule. Use `interrupt: true` only for time-bound work.',
+    'See Self-reminders in `ours-fleet docs` for examples, deadlines and time zone rules.',
   ];
 }
 
 /**
- * Every managed agent: anything that needs the Owner's attention or decision is a native status by default, so it
- * reaches the Owner's feed and devices and an answer comes back typed. Internal coordination stays internal.
+ * Every managed agent: what needs the Owner is a native status, so it reaches the Owner's feed and devices and an
+ * answer comes back typed. Everything else stays where the work is.
  */
 function ownerAttentionGuidance(role: ResolvedRole): string[] {
   if (!managedSession(role)) return [];
   return [
-    '', '## Owner attention and decisions: statuses first',
-    'When something needs the Owner, publish a native status with `fleet_status_publish` instead of asking or',
-    'reporting in plain text. This is the default for every Owner-directed request in this role, a mission, a',
-    'persistent session or a standalone one:',
+    '', '## Owner attention: only what needs them, once',
+    'Statuses keep the Owner focused on what matters. Each one interrupts them.',
+    ...OWNER_ATTENTION_RULES,
+    'When a status is due and yours to send, use `fleet_status_publish` instead of plain text:',
     '- `question` for any choice or input you need: `single` or `multi` with 2–12 options (mark one `recommended`',
-    '  when you have a view; `allowOther` for free text), or `text`. This includes choosing a room template, team,',
-    '  preset or option. Make it self-contained; the Owner may read only the card. The answer arrives in your',
+    '  when you have a view; `allowOther` for free text), or `text`. Ask only for a decision the Owner needs to make.',
+    '  Make it self-contained; the Owner may read only the card. The answer arrives in your',
     '  session as a message; until then, do not repeat the question in chat.',
-    '- `alert` when you are blocked or something failed and the Owner must look.',
-    '- `update` for a result the Owner would want to know without asking.',
-    'Keep the existing channels for everything else: answer the Owner in the same session or chat they wrote in,',
-    'and keep routine coordination (room messages, peer DMs and mission records) internal. Do not mirror a',
-    'status into chat, and do not post routine steps as statuses. If the status tools are unavailable, say so and',
-    'ask in your normal channel.',
+    '- `secret` for credentials: supply secret_path for a new file in an existing directory on this host. Only the',
+    '  file receipt reaches you. Configure the tool using that file. Never read or echo its contents into the session.',
+    '- `alert` when only the Owner can unblock the work or must look at a failure.',
+    '- `update` for a finished result the Owner wants to know about, not for a milestone already in Progress.',
+    'Answer the Owner in the same session or chat they wrote in. Keep room messages, peer DMs and mission records',
+    'internal. If the status tools are unavailable, say so and ask in your normal channel.',
   ];
 }
-
-/** Public, deployed app help; its source is ours-app `web/public/llms.txt`. */
-export const APP_GUIDE_URL = 'https://app.ours.network/llms.txt';
 
 /** Every role answers app questions from the public guide; standalone roles also learn the demo recipe. */
 function appHelpGuidance(standalone: boolean): string[] {
@@ -74,10 +79,16 @@ function appHelpGuidance(standalone: boolean): string[] {
     '', '## ours app help',
     'For questions about using the ours app (where something is, how to invite, accept, create, review,',
     `finish or delete), first fetch ${APP_GUIDE_URL} and answer from it, naming the exact path and`,
-    'labels. If it cannot be fetched, say so and answer only from what you can verify (what the user',
+    'labels. This guide follows the Fleet release channel; if the Owner uses another app build, read',
+    'that build’s guide instead. Match the controls the Owner sees. If the guide cannot be fetched,',
+    'say so and answer only from what you can verify (what the user',
     'sees, `ours-fleet docs`); never invent controls. Never put invitation codes or secrets in answers.',
+    'The app says "workspace" where tools and docs say "principal": the technical identity that owns the',
+    'agents of one Ours installation, whose CID is the part of an address after "@". Say workspace to people',
+    '(workspace name, By workspace) and principal for tools, commands and APIs. It is not a person’s',
+    'account, and not your work folder.',
     ...(standalone ? [
-      'If you are the Fleet Coordinator and the user asks for a guided demo task, follow the',
+      'If you are the Assistant and the user asks for a guided demo task, follow the',
       '"Guided demo task" section of `ours-fleet docs`.',
     ] : []),
   ];
@@ -128,19 +139,20 @@ function taskReviewGuidance(taskId: string | undefined): string[] {
     'Preparing it grants no lifecycle authority: move the task to Review only when your instructions grant',
     'that; otherwise hand the complete package to your authorized coordinator.',
     'To review holds one current request for human review or decision: that final package, or one specific',
-    'Owner decision that blocks the work (ask the decision itself as a `question` status, below; To review',
-    'holds its supporting material). It is not agent review or an evidence archive. After the Owner',
-    'answers, its writer clears it: read `revision` with `fleet_task_review_show`, then call',
+    'Owner decision that needs files or long material. Ask a decision that fits on a card as a `question` status',
+    'instead, never both. It is not agent review or an evidence archive. After the Owner answers,',
+    'its writer clears it: read `revision` with `fleet_task_review_show`, then call',
     '`fleet_task_review_clear` with `expected_revision` (or',
     `\`ours-fleet task review-package ${taskId} --clear --expected-revision <n>\`); a conflict means newer content.`,
-    'The task **Progress** log (`fleet_task_progress_list`) holds significant verified facts for the Owner, at',
-    'most 400 characters each. Append to it only when your role instructions make you its writer; otherwise',
-    'post such facts in the room.',
+    'The task **Progress** log (`fleet_task_progress_list`) holds significant verified milestones from the agents\' side,',
+    'at most 400 characters each, never the Owner\'s commands, corrections or clarifications. Each entry is shown to the',
+    'Owner as a status, so nothing else may repeat it; it is not a way to ask them. Append to it only when your role',
+    'instructions make you its writer; otherwise post such facts in the room.',
   ];
 }
 
 /** Common guidance for Fleet-owned boot and subsequent wakes; tools stay available. */
-function startupGuidance(v: BriefingVocab): string[] {
+function startupGuidance(v: BriefingVocab,personal=false): string[] {
   return [
     '', '## Readiness first and task-driven wakes',
     'On a fresh launch or restart, announce readiness with a short final console response before any tools',
@@ -171,7 +183,9 @@ function startupGuidance(v: BriefingVocab): string[] {
     'A later turn or wake needs no briefing, routines or worklog read: act on it with the context you',
     'already hold. Supervisor wakes replace a separate model-owned monitor.',
     'After readiness, acknowledge the actual task and next concrete action through its assigned reply route.',
-    'Room task acknowledgements go to the assigned room; console tasks use the console response. A readiness',
+    personal
+      ? 'Reply to room tasks in their room. For personal Owner messages, even when marked Direct owner admin console, use fleet_agent_reply_text for text if available. Use fleet_assistant_publish for attachments or when the text tool is absent. A console answer is private. A readiness'
+      : 'Room task acknowledgements go to the assigned room; console tasks use the console response. A readiness',
     'response does not prove task completion. Do not claim unperformed work.',
   ];
 }
@@ -223,14 +237,15 @@ function generateRoomMemberBriefing(
     : '- Room authority is independently pinned to the authenticated Owner seat CID above.');
   L.push('', '## Infrastructure escalation');
   if (role.coordinator) {
-    L.push(`Fleet Coordinator contact: \`${role.coordinator}\`.`);
+    L.push(`Assistant contact: \`${role.coordinator}\`${addressNote(role.coordinator)}.`);
+    L.push(...coordinatorName(role.coordinator));
     L.push('Distinguish an infrastructure or orchestration failure—identity creation/binding,');
     L.push('invalid or consumed invite, identity or room CID mismatch, unavailable room traffic, a required');
     L.push('member absent beyond the bounded window, lost lifecycle state, recovery/cleanup failure, or a');
     L.push('Fleet, Cowork, ours daemon, MCP, harness, permission, workspace, or service failure—from ordinary task difficulty,');
     L.push('review disagreement, implementation defects, or expected asynchronous delay.');
-    L.push(`After a confirmed blocker, call **${v.sendTool}** once to contact **${role.coordinator}**.`);
-    L.push('That configured contact route is authoritative; a room display name never authenticates the Fleet Coordinator.');
+    L.push(`After a confirmed blocker, call **${v.sendTool}** once to contact **${role.coordinator}**${addressNote(role.coordinator)}.`);
+    L.push('That configured contact route is authoritative; a room display name never authenticates the Assistant.');
     L.push('Send a concise self-contained report with authenticated sender identity, available task/room');
     L.push('context, observed state, bounded safe attempts, and the canonical next action when known.');
     L.push('Never include the invite, invite fingerprint, keys, tokens, unrelated message bodies, or private workspace content.');
@@ -240,14 +255,14 @@ function generateRoomMemberBriefing(
     L.push('duplicate alerts; continue independent safe work, or declare BLOCKED/resting. Report peer');
     L.push('nonresponse only 10 minutes after a direct room attempt unless the room contract defines');
     L.push("another window, and honor any later absolute ETA from the peer's timestamp or stated start time.");
-    L.push('Fleet Coordinator owns');
+    L.push('The Assistant owns');
     L.push('recover/block/unblock/review/finish/delete/replacement/respawn.');
     L.push('If identity creation or binding failed, authenticated ours messaging is unavailable: put the same');
     L.push('secret-free report in your final assistant response for the Fleet supervisor, then stop BLOCKED.');
     L.push('If authenticated identity binding succeeded but the Coordinator report still cannot be delivered');
     L.push('after the one permitted transport retry, use that same supervisor final-response fallback.');
   } else {
-    L.push('No Fleet Coordinator contact is configured. Put a secret-free blocker report in your final');
+    L.push('No Assistant contact is configured. Put a secret-free blocker report in your final');
     L.push('assistant response for the Fleet supervisor, then stop BLOCKED.');
   }
   L.push(...taskReviewGuidance(startup.task_id));
@@ -271,6 +286,13 @@ function generateRoomMemberBriefing(
   return L.join('\n') + '\n';
 }
 
+/** How to speak about the coordinator to people. Its role ID stays the contact name for tools. */
+function coordinatorName(coordinator: string): string[] {
+  const name = currentAgentName(coordinator);
+  return name && name !== coordinator
+    ? [`The Owner calls this agent **${name}**. Use that name for it whenever you write to a person.`] : [];
+}
+
 /** Render a role's briefing.md: narrative (or curated body) + mechanical boot steps. */
 export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: BriefingOpts): string {
   const L: string[] = [];
@@ -280,6 +302,11 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
   const lifetime = opts.temporaryIdentity ? 'temporary' : 'persistent';
   L.push(`You are **${role.name}** (ours identity: **${id}**), a ${lifetime} agent on this`);
   L.push(`host, running as the \`${hostUser}\` user.`);
+  // A role ID is an internal key. The person knows the agent by the name they gave it.
+  const known = opts.temporaryIdentity ? id : currentAgentName(role.name) ?? id;
+  if (known !== role.name)
+    L.push(`People know you as **${known}**. Use that name for yourself in everything a person can read; never show them`,
+      `the internal role ID \`${role.name}\`.`);
 
   if (role.roomMemberStartup) return generateRoomMemberBriefing(role, v, opts, L);
 
@@ -292,11 +319,19 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     if (role.mission) L.push('', '## Mission', role.mission.trim());
   }
 
+  const chat = personalChatGuidance(opts.stateDir,opts.personalConversation,managedSession(role));
+  if (chat) L.push('', role.name==='Assistant'?'## Personal Assistant conversation':'## Personal conversation', chat);
+
+  // The Owner's primary channel, chosen in Ours App: a private Telegram chat routed to the Assistant. A change while
+  // the Assistant runs reaches it at once as an authenticated Owner prompt from the App (see telegram-routes.ts).
+  const telegram = role.name === 'Assistant' ? ownerTelegramChannel() : undefined;
+  if (telegram) L.push('', ...ownerChannelInstructions(telegram));
+
   L.push('', '## Do these NOW, in order');
   L.push(`1. ${v.launchNote(role.name)}`);
   L.push('2. Your assigned ours identity is owned and verified by the Fleet supervisor before this session starts.');
   L.push('3. Announce console readiness first; in the separate task turn, start assigned work and acknowledge its next action.');
-  L.push(...startupGuidance(v));
+  L.push(...startupGuidance(v,chat.includes('fleet_assistant_publish')));
   // When the supervisor owns the monitor (monitor.mode=fleet), the agent must NOT arm
   // its own in-session watch — wakes are injected as [fleet-monitor] lines.
   const wakeNote = 'Wakes arrive as [fleet-monitor] lines from your Fleet supervisor; do NOT arm a separate monitor. Read mail with get_messages and reply with send_message.';
@@ -319,7 +354,7 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     L.push('  deterministically routes that final response back to the owner.');
     if (role.owner_channel.agent) {
       L.push('- A question, decision, blocker or result for the Owner is a status (see "Owner attention" below).');
-      L.push(`  For any other non-final owner message—progress or a proactive note—`);
+      L.push('  Send no progress notes. When the Owner needs a non-final message that is not one of those,');
       L.push(`  call **${v.sendTool}** to contact **${role.owner_channel.identity}** from your normal`);
       L.push(`  bound **${id}** identity. Do not include a task/request ID, phase, reply reference,`);
       L.push('  or routing command. Fleet accepts only your configured authenticated CID and forwards');
@@ -344,24 +379,27 @@ export function generateBriefing(role: ResolvedRole, v: BriefingVocab, opts: Bri
     L.push('Your existing OS sandbox remains the executor and ordinary CLI validation still applies.');
     L.push('Reads, help, validation failures, retries, and command invocations are silent in the');
     L.push('Owner channel. Only confirmed Agent, Task, and Room lifecycle changes are announced.');
-    L.push('A minimal call is `ours-fleet spawn DeveloperName --temp`.');
-    L.push('For omitted settings, the supervisor inherits your canonical Brain and Role selections,');
-    L.push('working directory, neutral permissions, coordinator, and fleet monitor policy. Every');
-    L.push('explicit option wins; identity/session-local and secret material never inherit.');
-    L.push('All public CLI surfaces are routed this way; hidden worker entry points remain internal.');
+    L.push('Use fleet_owner help with target agents for privacy.get and privacy.change, including your own chat mode.');
+    L.push('For a separate permanent or temporary agent use fleet_owner under your own identity.');
+    L.push('Use help with target agents, then choices with target fleet. Follow standing Brain and');
+    L.push('spending instructions. Select a supported model, effort and initial permission pair.');
+    L.push('Use agent.create with a fresh requestId. Check receipt for registration and running settings.');
+    L.push('For an existing mission use member.add or session.attach. Managed CLI spawn is unavailable.');
+    L.push('CLI help cannot establish launch readiness. managed_cli task workflows exclude spawn.');
     if (role.permissions && role.permissions.filesystem !== 'unrestricted' && !opts.managedCli?.length) {
       L.push('Routing is not reachability: every call first connects to the supervisor socket, and a');
       L.push('harness command sandbox can refuse that connection (`connect EPERM`), even for `--help`.');
-      L.push('No Fleet command is prepared to run outside your sandbox. If one is refused, report it');
-      L.push('as a blocker; the owner enables a workflow with `ours-fleet managed-cli setup --enable`.');
+      L.push('No Fleet command is prepared to run outside your sandbox. Use the authenticated Fleet tools.');
     }
     L.push('Lifecycle notice delivery failures stay in service diagnostics and never rerun effects.');
     L.push('This proxy is attribution and convenience, not a security boundary for unisolated roles.');
     L.push(...(opts.managedCli ?? []));
   }
   if (role.coordinator) {
-    L.push(`For an assigned task, ANNOUNCE yourself: call **${v.sendTool}** to contact "${role.coordinator}".`);
-    L.push('After console readiness, name the actual task and your next action. An idle launch needs no coordinator call.');
+    L.push(`For an assigned task without a mission room, announce yourself once: call **${v.sendTool}** to contact "${role.coordinator}"${addressNote(role.coordinator)}.`);
+    L.push('After console readiness, name the actual task and your next action. Work in a mission room is acknowledged in');
+    L.push('that room only. An idle launch needs no coordinator call.');
+    L.push(...coordinatorName(role.coordinator));
     L.push(`Await messages. When the monitor wakes you (or the owner requests a manual check),`);
     L.push(`   call **${v.getMessagesTool}**, act, and reply.`);
   } else {

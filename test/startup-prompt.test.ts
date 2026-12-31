@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { OWNER_ATTENTION_RULES } from '../src/owner-attention.js';
+import { describe, expect, it, vi } from 'vitest';
+import { agentDir } from '../src/paths.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -97,6 +99,56 @@ describe('managed readiness and deferred work', () => {
       writeFileSync(join(dir, 'WORKLOG.md'), '- opened the PR\n');
       expect(worklogRecordsPriorWork(dir)).toBe(true);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('requires a visible acceptance and no timed updates from the active personal Assistant, including resume', () => {
+    const dir = agentDir('Assistant');
+    const briefing = () => generateBriefing({ ...role, name: 'Assistant', session: 'acp' },
+      makeCodexAdapter().vocabulary, { ...opts, stateDir: dir });
+    try {
+      vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', '1');
+      for (const text of [managedStartupPrompt(dir, 'fresh'), managedStartupPrompt(dir, 'resume', true), briefing()]) {
+        expect(text).toContain('after readiness');
+        expect(text).toMatch(/immediately.*fleet_assistant_publish.*first step/i);
+        expect(text).not.toMatch(/about a minute|regularly thereafter|report progress/);
+        expect(text).toMatch(/Before ending.*fleet_reminder_create.*next check/);
+        expect(text).toMatch(/A check with no such news needs no message/);
+        expect(text).toContain('Deliver the outcome once: via fleet_assistant_publish');
+        // The shared rules reach every route exactly once.
+        for (const rule of OWNER_ATTENTION_RULES) expect(text.split(rule), rule).toHaveLength(2);
+        expect(text).toContain('answer immediately');
+        expect(text).toContain('request_key');
+        expect(text).toContain('fleet_assistant_task');
+        expect(text).toContain('fleet_assistant_team_readiness');
+        expect(text).toContain('same task');
+        expect(text).toContain('expectedBrief');
+        expect(text).toContain('never ask for a room template');
+        expect(text).not.toContain('choosing a room template');
+        expect(text).toContain('current turn');
+        expect(text).not.toContain('Settings → Brains');
+        expect(text).toContain('smallest sufficient team');
+        expect(text).toContain('Pass agreed choices in brains to readiness and start');
+        expect(text).toContain('in_progress');
+        expect(text).toContain('restart');
+        expect(text).not.toContain('Silent turns are allowed.');
+      }
+      expect(managedStartupPrompt(agentDir('Assistant', true), 'fresh')).not.toContain('fleet_assistant_publish');
+      for (const mode of ['pause', 'invalid']) {
+        vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT', mode);
+        expect(managedStartupPrompt(dir, 'resume')).not.toContain('fleet_assistant_publish');
+        expect(briefing()).not.toContain('fleet_assistant_publish');
+        expect(briefing()).not.toContain('fleet_assistant_stage_file');
+        for (const text of [briefing(), managedStartupPrompt(dir, 'resume'), managedStartupPrompt(dir, 'fresh')]) {
+          expect(text).toContain('Personal chat is paused');
+          expect(text).toContain('privacy.get');
+          expect(text).toContain('privacy.change');
+          expect(text).toContain('Telegram');
+          expect(text).toContain('ours-fleet assistant-chat on');
+          expect(text).toContain('ours-fleet restart Assistant');
+          if (mode) expect(text).toContain('OURS_FLEET_ASSISTANT_CHAT');
+        }
+      }
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it.each([makeCodexAdapter(), makeClaudeCodeAdapter()])('preserves role content, routing and recovery for $id', adapter => {

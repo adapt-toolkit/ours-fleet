@@ -2,22 +2,45 @@ import { mkdtempSync, chmodSync, statSync, rmSync, readFileSync, symlinkSync, un
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { attachmentPrompt, storeAgentAttachment, MAX_ATTACHMENT_BYTES, prepareAttachmentPresentation, presentAttachmentEvent, readAgentAttachment } from '../../src/web/agent-attachments.js';
+import { attachmentPrompt, storeAgentAttachment, storeUploadedAttachment, MAX_ATTACHMENT_BYTES, prepareAttachmentPresentation, presentAttachmentEvent, readAgentAttachment } from '../../src/web/agent-attachments.js';
 const dirs:string[]=[];const temp=()=>{const dir=mkdtempSync(join(tmpdir(),'fleet-attachments-'));dirs.push(dir);return dir;};
 afterEach(()=>{for(const dir of dirs.splice(0))rmSync(dir,{recursive:true,force:true});});
 const input=(name='hello.txt',data=Buffer.from('exact file bytes'))=>({name,mimeType:'application/octet-stream',data:data.toString('base64')});
 describe('agent attachment storage',()=>{
+ it('yields during big uploads, preserving the exact on-disk contract and canonical padding',async()=>{
+  const body=input('block.dat',Buffer.alloc(4*1024*1024+1,43));
+  const root=temp();
+  let tick=false;
+  setImmediate(()=>{tick=true;});
+  const result=await storeUploadedAttachment(root,'gen',body);
+  expect(tick).toBe(true);
+  expect(result).toEqual(storeAgentAttachment(root,'gen',body));
+  expect(await storeUploadedAttachment(root,'gen',body)).toEqual(result);
+  for(const data of ['A===','AA=A','ab==','AA==AAAA',body.data.slice(0,1048574)+'=='+body.data.slice(1048576),body.data+'AAAA'])
+    await expect(storeUploadedAttachment(root,'gen',{...body,data})).rejects.toThrow(/Invalid/);
+  await expect(storeUploadedAttachment(root,'gen',input('large',Buffer.alloc(MAX_ATTACHMENT_BYTES+1)))).rejects.toThrow(/20 MiB/);
+ });
+ it('requires an exact base64 round trip even for unicode, URL-safe input, whitespace and internal padding',async()=>{
+  const root=temp();
+  for(const data of ['AＡA=', 'AŁA=', 'AA_=', 'AA-=', 'AA =', 'AA\t=', 'AA\n=', 'AA\u0000=', 'AA==AAAA', 'QQ=='.padStart(1048576,'A')+'AAAA','AB==','AAB=']){
+   await expect(storeUploadedAttachment(root,'gen',{...input(),data})).rejects.toThrow(/Invalid/);
+  }
+  for(const size of [0,1,2,3,786431,786432,786433]){
+   const file=Buffer.alloc(size,0xff);
+   const saved=await storeUploadedAttachment(root,'gen',input('test.bin',file));
+   expect(saved.size).toEqual(size);
+  }
+ });
  it('preserves bytes, safely names paths, and gives identical IDs and prompts on retry',()=>{
   const dir=temp(),body=input('../../metadata.json'),a=storeAgentAttachment(dir,'gen1',body),b=storeAgentAttachment(dir,'gen1',body);expect(a).toEqual(b);
   const prompt=attachmentPrompt(dir,'gen1',[a.id],'Read this');const files=JSON.parse(prompt.slice(prompt.indexOf('[\n')));expect(readFileSync(files[0].path).toString()).toBe('exact file bytes');expect(files[0].path.startsWith(join(dir,'web-attachments',a.id)+'/')).toBe(true);expect(attachmentPrompt(dir,'gen1',[a.id],'Read this')).toBe(prompt);
   expect(()=>attachmentPrompt(dir,'gen2',[a.id],'')).toThrow(/different agent session/);expect(()=>attachmentPrompt(temp(),'gen1',[a.id],'')).toThrow();
  });
- it.each([0o755,0o775])('accepts normal runtime parent mode %i but keeps upload storage private',(parentMode)=>{
+ it.each([0o755,0o775])('accepts runtime parent mode %i and readable upload storage (M1)',(parentMode)=>{
   const dir=temp();chmodSync(dir,parentMode);const a=storeAgentAttachment(dir,'gen1',input());
   expect(attachmentPrompt(dir,'gen1',[a.id],'')).toContain('hello.txt');expect(statSync(dir).mode&0o777).toBe(parentMode);
   const root=join(dir,'web-attachments');expect(statSync(root).mode&0o777).toBe(0o700);expect(statSync(join(root,a.id)).mode&0o777).toBe(0o700);
-  chmodSync(root,0o775);expect(()=>attachmentPrompt(dir,'gen1',[a.id],'')).toThrow(/directory/);expect(()=>storeAgentAttachment(dir,'gen1',input())).toThrow(/directory/);
-  chmodSync(root,0o700);chmodSync(dir,0o777);expect(()=>storeAgentAttachment(dir,'gen1',input())).toThrow(/directory/);
+  chmodSync(root,0o775);expect(attachmentPrompt(dir,'gen1',[a.id],'')).toContain('hello.txt');expect(storeAgentAttachment(dir,'gen1',input()).id).toBeTruthy();
  });
  it('rejects malformed/oversize data and invalid IDs without guessing a file',()=>{
   const dir=temp();expect(()=>storeAgentAttachment(dir,'gen1',{...input(),data:'a=='})).toThrow();expect(()=>storeAgentAttachment(dir,'gen1',input('large',Buffer.alloc(MAX_ATTACHMENT_BYTES+1)))).toThrow(/20 MiB/);expect(() => attachmentPrompt(dir, 'gen1', ['../outside'], '')).toThrow();

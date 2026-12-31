@@ -1,3 +1,4 @@
+import { messageSource, TurnMessages, type MessageSource } from '../session/message-activity.js';
 import { readFileReference, type FileReferenceHandler } from '../file-delivery/reference.js';
 import * as managedMcp from '@ours.network/mcp/server';
 import type { FileDeliveryInput, DeliveredFile } from '../file-delivery/types.js';
@@ -17,6 +18,11 @@ import { registerReminderTools, type ReminderToolBackend } from '../reminders/to
 import { registerTaskTools, type TaskToolBinding } from '../rooms-tasks/task-tools.js';
 import { registerStatusTools, type StatusToolBinding } from '../statuses/status-tools.js';
 
+import type { ChatBinding, ManagedRuntime } from '../assistant-chat/binding.js';
+import { registerIntentTool } from '../assistant-chat/intent-tool.js';
+import { registerTeamTools } from '../assistant-chat/team-tools.js';
+import { registerChatTools } from '../assistant-chat/tools.js';
+
 export interface EndpointOptions {
   socket: string;
   capability: string;
@@ -33,6 +39,15 @@ export interface EndpointOptions {
   task?: () => TaskToolBinding | undefined;
   /** Status publish/close/get for this agent, with or without a task. */
   status?: () => StatusToolBinding | undefined;
+  personal?: () => ChatBinding | undefined;
+  managedRuntime?: () => ManagedRuntime | undefined;
+  currentTurn?: () => readonly string[] | undefined;
+  messages?: (turn: readonly string[], source: MessageSource) => void;
+  chatTools?: () => boolean;
+  teamReadiness?: Parameters<typeof registerTeamTools>[3];
+  teamInputs?: Parameters<typeof registerIntentTool>[3];
+  teamStart?: Parameters<typeof registerIntentTool>[4];
+  stage?: EndpointOptions['currentChatFile'];
 }
 const ORPHAN_PROBE_TIMEOUT_MS = 1_000;
 
@@ -106,6 +121,26 @@ export async function startMcpEndpoint(
   // Every managed Agent offers current-chat delivery, so a package without the contract is a broken install, not a quiet downgrade.
   if (options.currentChatFile && (managedMcp as typeof managedMcp & { MANAGED_FILE_DELIVERY_VERSION?: number }).MANAGED_FILE_DELIVERY_VERSION !== 1)
     throw Error('INCOMPATIBLE_MANAGED_FILE_DELIVERY: installed @ours.network/mcp lacks MANAGED_FILE_DELIVERY_VERSION 1; reinstall Fleet with its pinned @ours.network/mcp');
+  // The descriptor is published after listen. Verify the live binding per connection and response.
+  const offersWork = options.managedRuntime || (options.personal && options.teamInputs && options.teamStart);
+  const deliveries = offersWork
+    ? new (await import('../application/telegram-deliveries.js')).TelegramDeliveries() : undefined;
+  const owner=offersWork?new (await import('../application/owner-operations.js')).OwnerTickets():undefined;
+  const ownerTool=owner?await import('../assistant-chat/owner-tool.js'):undefined;
+  const currentTurn = () => options.currentTurn ? options.currentTurn() : options.personal?.()?.runtime.promptIds?.();
+  async function observeInbox(payload: unknown, turn: readonly string[]) {
+    const {cid,generation} = options.runtime.snapshot;
+    if (!cid || generation !== options.generation || turn !== currentTurn()) return;
+    const { verifiedMessagePeer } = await import('../assistant-chat/agent-scope.js');
+    const source = await messageSource(payload,cid,verifiedMessagePeer,async wireId => {
+      const delivery = await deliveries?.resolve(wireId,cid);
+      return !!delivery?.inTurn?.(turn);
+    });
+    if (!source || turn !== currentTurn()) return;
+    const now = options.runtime.snapshot;
+    if (now.generation === generation && now.cid === cid && ['READY','SERVING'].includes(now.phase))
+      options.messages?.(turn, source);
+  }
   const sockets = new Set<Wire>();
   const readers = new Map<Wire, FileCallbacks>();
   let ownerReadBusy = false;
@@ -120,18 +155,37 @@ export async function startMcpEndpoint(
     let authenticated = false;
     let inFlight = 0;
     const ids = new Set<string | number>();
+    const inbox = new Map<string | number, readonly string[] | undefined>();
     const deadline = setTimeout(() => wire.close(), 5000);
     deadline.unref();
     const transport: Transport = {
       start: async () => {},
       send: async (message: JSONRPCMessage) => {
+        let received = false, turn: readonly string[] | undefined;
         if (
           'id' in message &&
           message.id !== undefined &&
           ('result' in message || 'error' in message)
-        )
+        ) {
+          turn = inbox.get(message.id);
+          received = inbox.delete(message.id);
           ids.delete(message.id);
+        }
+        // Revoke private output before the model sees inbox contents.
+        // Sender classification is asynchronous and only labels activity.
+        if (received && turn?.length && 'result' in message && !message.result.isError)
+          TurnMessages.inboxDelivery(turn, message.result.structuredContent);
         await wire.send({ kind: 'mcp', value: message });
+        // Only a successful, correlated host response can attest to delivery.
+        if (received && 'result' in message && !message.result.isError) {
+          try {
+            if (options.messages && turn?.length && turn === currentTurn())
+              void observeInbox(message.result.structuredContent,turn).catch(()=>{});
+            const bound = deliveries ? options.personal?.() : undefined;
+            if (bound) deliveries?.accept(message.result.structuredContent, bound.cid,
+              turn === bound.runtime.promptIds?.() ? turn : undefined);
+          } catch { /* fail closed without losing the delivered inbox */ }
+        }
       },
       close: async () => wire.close(),
     };
@@ -159,7 +213,21 @@ export async function startMcpEndpoint(
     });
     if (options.reminders) registerReminderTools(mcp, options.reminders, admit);
     if (options.task) registerTaskTools(mcp, options.task, admit);
-    if (options.status) registerStatusTools(mcp, options.status, admit);
+    const personal = options.personal ?? (() => undefined);
+    const managed = options.managedRuntime;
+    if ((managed || personal()) && options.teamReadiness)
+      registerTeamTools(mcp, personal, admit, options.teamReadiness, managed);
+    if ((managed || personal()) && options.teamInputs && options.teamStart)
+      registerIntentTool(mcp, personal, admit, options.teamInputs, options.teamStart, managed);
+    if (ownerTool && owner && (managed || personal()?.runtime.role === 'Assistant')) {
+      const register: (server: typeof mcp, bind: typeof personal, check: typeof admit,
+        tickets: NonNullable<typeof owner>,
+        runtime?: EndpointOptions['managedRuntime']) => void = ownerTool.registerOwnerTool;
+      register(mcp, personal, admit, owner, managed);
+    }
+    if (options.personal && (options.personal() || options.chatTools?.()) && options.stage)
+      registerChatTools(mcp, options.personal, admit, (input, extra) => options.stage!(input, extra, files));
+    if (options.status) registerStatusTools(mcp, options.status, admit, {personal:!!options.personal?.()});
     wire.onClose = () => {
       clearTimeout(deadline);
       sockets.delete(wire);
@@ -179,6 +247,14 @@ export async function startMcpEndpoint(
           !timingSafeEqual(actual, expected)
         )
           throw Error('UNAUTHORIZED_BRIDGE');
+        if(frame.ownerTicket!==undefined){
+          if(!owner||typeof frame.ownerTicket!=='string'||!/^[a-f0-9]{64}$/.test(frame.ownerTicket))throw Error('forbidden');
+          const claim=owner.take(frame.ownerTicket);
+          if(!claim)throw Error('forbidden');
+          wire.onFrame=()=>wire.close();
+          void wire.send({kind:'owner-claim',claim}).then(()=>socket.end(),()=>wire.close());
+          return;
+        }
         authenticated = true;
         clearTimeout(deadline);
         void mcp
@@ -196,6 +272,8 @@ export async function startMcpEndpoint(
       if ('method' in message && 'id' in message) {
         if (ids.has(message.id) || ids.size >= 64) throw Error('MCP_REQUEST_LIMIT');
         ids.add(message.id);
+        if ((deliveries || options.messages) && message.method === 'tools/call' && message.params?.name === 'get_messages')
+          inbox.set(message.id, currentTurn());
       }
       transport.onmessage?.(message);
     };

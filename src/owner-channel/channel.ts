@@ -1,15 +1,20 @@
+import { readChannelAddress, saveChannelAddress } from './channel-identity.js';
+import { CommandDelivery } from './command-delivery.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { canonicalCid, type OwnerAttachmentConfig, type OwnerChannelConfig } from '../config.js';
+import { canonicalAddress, OURS_ADDRESS, type OwnerAttachmentConfig, type OwnerChannelConfig } from '../config.js';
 import { DAEMON_RECOVERY_DEADLINE_MS } from '../daemon-recovery.js';
 import { replaceFileAtomically } from '../atomic-file.js';
+import { SessionManagement } from '../application/session-management.js';
 import { TaskRoomApplicationService } from '../application/task-room-service.js';
 import { RoleLifecycleService } from '../application/role-command-service.js';
 import { RoleRepository } from '../application/role-repository.js';
 import { FleetQueryService } from '../application/fleet-query-service.js';
+import { describePermissionMode } from '../permissions.js';
+import { OwnerPromptReplay } from '../session/conversation-input.js';
 import { interruptSession, queueSessionPrompt } from '../application/session-mutations.js';
 import { pickBackend } from '../supervisor/index.js';
 import {
@@ -78,8 +83,9 @@ interface AttachmentGroup {
 }
 
 export interface OwnerChannelOptions {
+  localCommands?: readonly ('clear' | 'compact')[];
   role: string;
-  /** Harness id of the role (e.g. 'claude-code', 'codex'); gates which slash commands may be forwarded. */
+  /** Harness id for notices. Command capabilities come from the selected launch. */
   harness: string;
   config: OwnerChannelConfig;
   session: AgentSession;
@@ -183,7 +189,6 @@ export interface OwnerContact {
    * from anything a contact controls.
    */
   kind?: string;
-  human?: { cid?: string; name?: string };
 }
 
 interface ActiveOwnerRequest {
@@ -341,6 +346,14 @@ export class OwnerChannel implements OwnerChannelHandle {
       options.log(`[${options.role}] owner lifecycle outbox corrupt; lifecycle delivery disabled`);
   }
 
+  /** The configured name finds the channel's Ours agent once; its saved address does afterwards, so it can be renamed. */
+  private async bindIdentity(): Promise<void> {
+    const { stateDir, config } = this.options;
+    await this.client.bindIdentity(config.identity, readChannelAddress(stateDir, config.identity));
+    const bound = this.client.boundIdentityCid?.();
+    if (bound) saveChannelAddress(stateDir, config.identity, bound);
+  }
+
   async start(): Promise<void> {
     this.stopping = false;
     this.shutdownDegraded = false;
@@ -355,7 +368,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       const bindStartedAt = now();
       for (;;) {
         try {
-          await this.client.bindIdentity(this.options.config.identity);
+          await this.bindIdentity();
           await this.registerTypedCommands();
           break;
         } catch (error) {
@@ -453,7 +466,8 @@ export class OwnerChannel implements OwnerChannelHandle {
     return this.queueManagement(async () => {
       if (!this.ready || this.stopping) throw new Error('owner-channel MCP client is unavailable');
       const permission = event.permissionMode
-        ? `${event.permissionMode.fleetMode}/${event.permissionMode.nativeMode}` : undefined;
+        ? describePermissionMode(event.harness,event.permissionMode) ??
+          `${event.permissionMode.fleetMode}/${event.permissionMode.nativeMode}` : undefined;
       await this.sendProactiveMessage(
         renderFleetLifecycleEvent({ kind: 'agent_started', eventId: event.creationActionId,
           id: event.role, name: event.role,
@@ -607,7 +621,7 @@ export class OwnerChannel implements OwnerChannelHandle {
         await this.recoveryStage('start', this.client.start(), deadlineAt);
         if (superseded()) throw new Error('owner recovery epoch superseded');
         await this.recoveryStage(
-          'bind', this.client.bindIdentity(this.options.config.identity), deadlineAt);
+          'bind', this.bindIdentity(), deadlineAt);
         if (superseded()) throw new Error('owner recovery epoch superseded');
         await this.recoveryStage('register_commands', this.registerTypedCommands(), deadlineAt);
         if (superseded()) throw new Error('owner recovery epoch superseded');
@@ -715,7 +729,7 @@ export class OwnerChannel implements OwnerChannelHandle {
         if (Buffer.byteLength(request.invite) > 48 * 1024)
           throw new Error('invite exceeds 49152 bytes');
         this.assertLabel(request.name);
-        let added: { display: string; cid: string };
+        let added: { contactName: string; address: string };
         try {
           added = await this.client.addContact({
             invite: request.invite, ...(request.name ? { name: request.name } : {}),
@@ -725,7 +739,7 @@ export class OwnerChannel implements OwnerChannelHandle {
           // the control response, CLI stderr, or supervisor logs.
           throw new Error('the ours daemon could not accept the contact invite');
         }
-        const contact = this.contact(added.cid, added.display, 'pending');
+        const contact = this.contact(added.address, added.contactName, 'pending');
         return { action: request.action, status: 'pending', ...(contact ? { contact } : {}) };
       }
       case 'owner_list':
@@ -744,7 +758,7 @@ export class OwnerChannel implements OwnerChannelHandle {
         if (this.authorizations.effective().has(request.cid))
           throw new Error(`owner '${request.cid}' is already authorized`);
         const contacts = await this.contacts();
-        if (!contacts.some(contact => canonicalCid(contact.cid) === canonicalCid(request.cid)
+        if (!contacts.some(contact => canonicalAddress(contact.cid) === canonicalAddress(request.cid)
           && ['established', 'active', 'connected'].includes(contact.status.toLowerCase())))
           throw new Error(`cannot authorize unknown or pending contact CID '${request.cid}'`);
         return { action: request.action, owner: this.authorizations.authorize(request.cid) };
@@ -800,38 +814,23 @@ export class OwnerChannel implements OwnerChannelHandle {
    */
   private async contacts(): Promise<OwnerContact[]> {
     const view = await this.client.listContacts();
-    const rows = [
-      ...(Array.isArray(view?.contacts) ? view.contacts : [])
-        .map(row => this.contact(row?.container_id, row?.name, 'established', view)),
-      ...(Array.isArray(view?.pending) ? view.pending : [])
-        .map(row => this.contact(row?.container_id, row?.name, 'pending', view)),
-    ];
+    const rows = (Array.isArray(view?.contacts) ? view.contacts : [])
+      .map(row => this.contact(row.address, row?.name, 'established'));
     return rows.filter((row): row is OwnerContact => Boolean(row))
       .sort((a, b) => a.cid.localeCompare(b.cid));
   }
 
   private contact(
-    cidValue: unknown, nameValue: unknown, status: 'established' | 'pending',
-    view?: OursContactsView,
+    addressValue: unknown, nameValue: unknown, status: 'established' | 'pending',
   ): OwnerContact | undefined {
-    const cid = String(cidValue ?? '');
-    if (!/^[A-Fa-f0-9]{64}$/.test(cid)) return undefined;
-    const root = view?.roots?.[cid];
-    const rootCid = String(root?.root_cid ?? '');
-    return {
-      cid,
-      name: this.safeMetadata(nameValue ?? cid),
-      status,
-      ...(root ? { human: {
-        ...(/^[A-Fa-f0-9]{64}$/.test(rootCid) ? { cid: rootCid } : {}),
-        ...(root.root_name ? { name: this.safeMetadata(root.root_name) } : {}),
-      } } : {}),
-    };
+    const cid = String(addressValue ?? '');
+    if (!OURS_ADDRESS.test(cid)) return undefined;
+    return { cid, name: this.safeMetadata(nameValue ?? cid), status };
   }
 
   private assertCid(cid: string): void {
-    if (typeof cid !== 'string' || !/^[A-Fa-f0-9]{64}$/.test(cid))
-      throw new Error('contact CID must be exactly 64 hexadecimal characters');
+    if (typeof cid !== 'string' || !OURS_ADDRESS.test(cid))
+      throw new Error('contact must be an Ours address of the form <agent ID>@<principal CID>');
   }
 
   private assertLabel(label: string | undefined): void {
@@ -1323,7 +1322,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       const queued = await queueSessionPrompt(this.options.session,
         this.ownerAttachmentPrompt(sender, originWireId, requestId, admitted, group.caption),
         {
-          ...this.ownerPromptPolicy(),
+          ...this.ownerPromptPolicy(sender.id),
           origin: { kind: 'owner', requestId,
             ...(group.caption ? { displayText: String(group.caption.text ?? '') } : {}) },
         });
@@ -1361,8 +1360,13 @@ export class OwnerChannel implements OwnerChannelHandle {
       return true;
     } catch (error) {
       if (requestDir) await removeRequestDirectory(requestDir).catch(() => undefined);
-      if (outbox) await rm(outbox, { recursive: true, force: true }).catch(() => undefined);
+      if (outbox && !(error instanceof OwnerPromptReplay)) await rm(outbox, { recursive: true, force: true }).catch(() => undefined);
       try { this.attachmentRecovery.remove(recovery.id); } catch {}
+      if (error instanceof OwnerPromptReplay) {
+        for (const wire of handledWireIds) this.state.remember(wire);
+        this.options.log(`[${this.options.role}] attachment request already admitted as ${error.receipt.promptId}`);
+        return true;
+      }
       this.logError(`attachment request ${requestId.slice(0, 12)} admission failed`, error);
       await this.send(sender.id, ownerNotices.attachmentFailed(), originWireId);
       for (const wire of handledWireIds) this.state.remember(wire);
@@ -1436,11 +1440,11 @@ export class OwnerChannel implements OwnerChannelHandle {
     try {
       queued = await queueSessionPrompt(this.options.session,
         this.ownerPrompt(sender, text, wireId), {
-        ...this.ownerPromptPolicy(),
+        ...this.ownerPromptPolicy(sender.id),
         origin: { kind: 'owner', requestId, displayText: text },
       });
     } catch (error) {
-      await rm(outbox, { recursive: true, force: true });
+      if (!(error instanceof OwnerPromptReplay)) await rm(outbox, { recursive: true, force: true });
       if (error instanceof SessionControlError
           && (error.reasonCode === ACP_CANCEL_DEADLINE_EXCEEDED
             || error.reasonCode === CODEX_APP_SERVER_CANCEL_DEADLINE_EXCEEDED)) {
@@ -1450,6 +1454,11 @@ export class OwnerChannel implements OwnerChannelHandle {
         this.options.log(`[${this.options.role}] owner request ${requestId.slice(0, 12)} `
           + `held for adapter resume reason=${error.reasonCode}`);
         return false;
+      }
+      if (error instanceof OwnerPromptReplay) {
+        this.state.remember(wireId);
+        this.options.log(`[${this.options.role}] owner request already admitted as ${error.receipt.promptId}`);
+        return true;
       }
       this.logError('request delivery failed', error);
       await this.send(sender.id, ownerNotices.deliveryFailed(this.options.role), wireId);
@@ -1482,10 +1491,18 @@ export class OwnerChannel implements OwnerChannelHandle {
     return true;
   }
 
-  private ownerPromptPolicy() {
-    if (this.options.startupPending?.()) return { interrupt: false, steer: true };
+  private ownerPromptPolicy(sender: string) {
+    const ownerDelivery = {
+      senderDigest: createHash('sha256').update(canonicalAddress(sender)).digest('hex'),
+      verify: () => {
+        if (this.stopping || !this.isEffectiveOwner(sender)) throw new Error('Owner authorization changed.');
+      },
+    };
+    if (this.options.startupPending?.()) return { ownerDelivery, interrupt: false, steer: true, afterTool: true };
     return {
+      ownerDelivery,
       interrupt: this.options.config.interrupt,
+      afterTool: true,
       ...(this.options.config.interrupt ? { interruptSource: 'owner' as const } : {}),
     };
   }
@@ -1500,6 +1517,37 @@ export class OwnerChannel implements OwnerChannelHandle {
   private async handleCommand(
     sender: { id: string; name: string }, text: string, wireId: string,
   ): Promise<void> {
+    const delivery = new CommandDelivery(this.options.stateDir, wireId, this.options.role, sender.id, text);
+    const sessionCommand = /^\/(?:clear|compact|model)(?:\s|$)/i.test(text);
+    if (sessionCommand) {
+      if (this.inFlight.has(wireId) || this.state.has(wireId)) return;
+      let previous: ReturnType<CommandDelivery['previous']>;
+      try {
+        previous = delivery.previous();
+      } catch (error) {
+        // Leave the original receipt in place as a replay fence. JSON parser
+        // messages can contain file contents and must not reach the log.
+        const reason = error instanceof SyntaxError ? 'malformed' :
+          (error as NodeJS.ErrnoException)?.code ?? 'invalid binding or receipt';
+        this.options.log(`[${this.options.role}] isolated Owner command receipt ${this.requestId(wireId).slice(0,12)} (${reason})`);
+        previous = 'inconclusive';
+      }
+      if (previous) {
+        if (this.stopping) return;
+        if (previous !== 'revoked' && this.isEffectiveOwner(sender.id)) {
+          const label = text.split(/\s+/, 1)[0].toLowerCase();
+          await this.send(sender.id, ownerNotices.commandOutcome(label, previous), wireId)
+            .catch(error => this.logError('Owner command receipt notice failed', error));
+        }
+        this.state.remember(wireId);
+        return;
+      }
+    }
+    const memberReview = () => ({
+      assertOwner: () => {
+        if (this.stopping || !this.isEffectiveOwner(sender.id)) throw Error('Owner authorization changed.');
+      },
+    });
     const provisioningCommand = async <T>(run: () => Promise<T>): Promise<T> => {
       beginFleetAuditCollection();
       setFleetAuditLifecycleCheckpoint(events => this.notifyFleetLifecycle(events));
@@ -1517,7 +1565,9 @@ export class OwnerChannel implements OwnerChannelHandle {
       version: VERSION,
       snapshot: () => this.options.session.snapshot(),
       interrupt: () => interruptSession(this.options.session, 'owner'),
-      runHarnessCommand: command => this.runHarnessCommand(sender, command, wireId),
+      localCommands: this.options.localCommands,
+      runHarnessCommand: command => this.runHarnessCommand(sender, command, wireId, delivery),
+      setLiveModel: this.options.session.configureModel ? model => this.setLiveModel(sender, model, wireId, delivery) : undefined,
       restart: mode => this.restartSelf(sender, mode, wireId),
       comments: () => this.commentsState(),
       setComments: enabled => {
@@ -1532,21 +1582,20 @@ export class OwnerChannel implements OwnerChannelHandle {
       terminalTask: (taskId, kind, outcome) =>
         this.terminalTaskFromOwner(sender, taskId, kind, outcome, wireId),
       createTask: input => provisioningCommand(async () => {
-        const service = new TaskRoomApplicationService(this.options.configPath);
+        const service = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
         const task = await service.createTask({
-          ...input,
+          ...input, memberReview: memberReview(),
           actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
         });
-        if (!input.backlog && !input.noRoom && task.room_id) {
-          const outcome = service.taskProvisioningOutcome(task.task_id);
-          if (outcome.kind === 'in_progress' && !outcome.next_action)
-            await this.fleetOps.provisionTask(task.task_id);
+        if (!input.backlog && !input.noRoom && (task.room_id || task.layout)) {
+          await service.launchTaskProvisioning(task.task_id);
         }
         return task;
       }),
-      startTask: taskId => provisioningCommand(async () => {
-        const service = new TaskRoomApplicationService(this.options.configPath);
+      startTask: (taskId) => provisioningCommand(async () => {
+        const service = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
         const task = await service.startTask({
+          memberReview: memberReview(),
           actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id }, taskId,
         });
         // A zero-duration observation repairs a ready notice after a crash or
@@ -1555,8 +1604,7 @@ export class OwnerChannel implements OwnerChannelHandle {
           actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
           taskId: task.task_id, waitMs: 0,
         });
-        if (outcome.kind === 'in_progress' && !outcome.next_action)
-          await this.fleetOps.provisionTask(task.task_id);
+        await service.launchTaskProvisioning(task.task_id);
         return outcome;
       }),
       observeTaskReadiness: taskId =>
@@ -1595,18 +1643,21 @@ export class OwnerChannel implements OwnerChannelHandle {
       getTemplateQuery: name => new TaskRoomApplicationService(this.options.configPath).getTemplate(name),
       createRoom: input => provisioningCommand(() =>
         new TaskRoomApplicationService(this.options.configPath).createRoom({
-          ...input, actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
+          ...input, memberReview: memberReview(), actor: { kind: 'authenticated_owner', surface: 'messenger', cid: sender.id },
         })),
       recentEvents: limit => this.options.session.eventsSince(0).slice(-limit),
       readWorklogTail: maxChars => this.readWorklogTail(maxChars),
-      reply: async replyText => { await this.send(sender.id, replyText, wireId); },
+      reply: async replyText => {
+        if (!this.stopping && this.isEffectiveOwner(sender.id))
+          await this.send(sender.id, replyText, wireId);
+      },
       replyHtml: async (filename, html) => {
         const directory = join(this.options.stateDir, '.owner-channel-report-outbox', this.requestId(wireId));
         const path = join(directory, filename);
         await mkdir(directory, { recursive: true, mode: 0o700 });
         try {
           await writeFile(path, html, { flag: 'wx', mode: 0o600 });
-          await this.client.sendFile({ contact: sender.id, path, filename, replyToWireId: wireId });
+          await this.client.sendFile({ address: sender.id, path, filename, replyToWireId: wireId });
         } finally { await rm(directory, { recursive: true, force: true }); }
       },
     };
@@ -1617,7 +1668,8 @@ export class OwnerChannel implements OwnerChannelHandle {
     }
     // Harness commands own their wire until the queued turn settles; everything
     // else is complete now and must never replay.
-    if (!this.inFlight.has(wireId)) this.state.remember(wireId);
+    if (!this.inFlight.has(wireId) && !(this.stopping && sessionCommand))
+      this.state.remember(wireId);
   }
 
   /**
@@ -1660,7 +1712,8 @@ export class OwnerChannel implements OwnerChannelHandle {
     const sender = this.sender(message);
     try {
       await this.handleTypedCommand(payload.command, payload.arguments, {
-        sender_cid: sender.id, sender_name: sender.name, request_wire_id: wireId,
+        sender_cid: message.from.id, sender_agent_id: message.from.agent_id,
+        sender_name: sender.name, request_wire_id: wireId,
       });
     } catch (error) {
       // Expected handler failures (unauthorized/invalid typed input) are
@@ -1673,7 +1726,7 @@ export class OwnerChannel implements OwnerChannelHandle {
   private async handleTypedCommand(
     name: string, input: unknown, context: Readonly<OursCommandContext>,
   ): Promise<null> {
-    const sender = { id: context.sender_cid, name: context.sender_name };
+    const sender = { id: context.sender_agent_id ? canonicalAddress(`${context.sender_agent_id}@${context.sender_cid}`) : '', name: context.sender_name };
     const wireId = context.request_wire_id;
     if (!this.isEffectiveOwner(sender.id)) {
       this.options.log(
@@ -1696,20 +1749,63 @@ export class OwnerChannel implements OwnerChannelHandle {
     }
   }
 
+  private async setLiveModel(sender: { id: string }, model: string, wireId: string, delivery: CommandDelivery) {
+    const allowed = () => !this.stopping && this.isEffectiveOwner(sender.id);
+    const guard = () => {
+      if (!allowed()) throw Error('Owner authorization changed.');
+    };
+    const command = '/model';
+    guard();
+    await this.send(sender.id, ownerNotices.commandStarted(command), wireId);
+    const live = SessionManagement.local(this.options.role, (change, verify) => {
+      if (change && !delivery.release(change.generation, () => this.commandAdmission(sender.id)))
+        throw Error('Owner command is not dispatchable.');
+      return this.options.session.configureModel!(change, verify);
+    }, guard);
+    const result = await live.selectModel(model).catch(() => ({ error: 'unconfirmed' as const }));
+    delivery.settle(!result.error ? 'completed' : result.error === 'unconfirmed' ? 'inconclusive' : 'refused');
+    if (!allowed()) return;
+    await this.send(sender.id, ownerNotices.modelOutcome(command, result.error), wireId)
+      .catch(error => this.logError('model outcome notice failed', error));
+  }
+
+  private commandAdmission(owner: string) {
+    if (!this.isEffectiveOwner(owner)) return 'revoked';
+    return this.stopping ? 'hold' : 'send';
+  }
+
   /** Queue raw slash text to the harness and report the turn's outcome. */
   private async runHarnessCommand(
-    sender: { id: string; name: string }, command: string, wireId: string,
+    sender: { id: string; name: string }, command: '/clear' | '/compact', wireId: string, delivery: CommandDelivery,
   ): Promise<void> {
+    const allowed = () => !this.stopping && this.isEffectiveOwner(sender.id);
+    if (!allowed()) throw Error('Owner authorization changed.');
     const requestId = this.requestId(wireId);
+    const generation = this.options.session.snapshot().generation;
+    if (!generation) throw Error('Missing session generation.');
     const queued = await queueSessionPrompt(this.options.session, command, {
       origin: { kind: 'owner', requestId },
+      releaseGuard: () => delivery.release(generation, () => {
+        const admission = this.commandAdmission(sender.id);
+        if (admission !== 'send') return admission;
+        return this.options.session.snapshot().generation === generation ? 'send' : 'revoked';
+      }),
     });
     this.inFlight.add(wireId);
-    const receipt = this.send(sender.id, ownerNotices.commandStarted(command), wireId)
-      .then(() => undefined)
-      .catch(error => this.logError(`command ${command} acceptance notice failed`, error));
+    const receipt = allowed()
+      ? this.send(sender.id, ownerNotices.commandStarted(command), wireId)
+          .catch(error => this.logError('command acceptance notice failed', error))
+      : undefined;
     const task = queued.completion.then(async result => {
+      delivery.settle(this.isEffectiveOwner(sender.id) ? result.outcome : 'revoked');
       await receipt;
+      if (!this.isEffectiveOwner(sender.id)) {
+        this.state.remember(wireId);
+        return;
+      }
+      // A stopped queue is still covered by MessageRecoveryState. On the
+      // next launch only a command without a dispatch receipt can run.
+      if (this.stopping) return;
       const output = result.succeeded ? this.commandOutput(result.output) : undefined;
       await this.send(sender.id,
         ownerNotices.commandOutcome(command, result.outcome, output), wireId);
@@ -1734,10 +1830,13 @@ export class OwnerChannel implements OwnerChannelHandle {
     const command = mode === 'fresh' ? '/force-restart' : '/restart';
     await this.prepareRestart(this.options.role, mode);
     await this.send(sender.id,
-      ownerNotices.restarting(this.options.role, command, mode), wireId);
+      ownerNotices.restarting(this.options.role, command, mode, this.options.harness), wireId);
     this.state.remember(wireId);
     this.options.log(`[${this.options.role}] owner requested ${command}`);
-    await this.fleetOps.restart(mode);
+    if(!this.isEffectiveOwner(sender.id)) throw new Error('Owner authorization changed.');
+    const owner=createHash('sha256').update(canonicalAddress(sender.id)).digest('hex');
+    const actionId='owner-'+createHash('sha256').update(JSON.stringify([this.options.role,owner,wireId])).digest('hex');
+    await this.fleetOps.restart(mode,{owner,actionId});
   }
 
   /**
@@ -1747,30 +1846,26 @@ export class OwnerChannel implements OwnerChannelHandle {
   private async closeRoomFromOwner(
     sender: { id: string; name: string }, roomId: string, wireId: string,
   ): Promise<void> {
-    const app = new TaskRoomApplicationService(this.options.configPath);
+    const app = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
     const actor = { kind: 'authenticated_owner' as const, surface: 'messenger' as const, cid: sender.id };
-    await app.requestRoomDeletion({ actor, roomId });
+    const accepted = await app.requestRoomDeletion({ actor, roomId });
     await this.send(sender.id, renderMarkdownFailure({
-      kind: 'pending', subject: `/room delete ${roomId} ${roomId}`,
-      detail: 'The deletion request was accepted and is still being settled.',
-      action: `Run /room delete ${roomId} ${roomId} again if deletion remains pending.`,
+      kind: 'pending', subject: `/room delete ${roomId}`,
+      detail: accepted.room ? 'The deletion request was accepted and is still being settled.'
+        : 'The deletion request was accepted. Cowork has not confirmed deletion.',
+      action: `Run /room delete ${roomId} again if deletion remains pending.`,
     }), wireId);
     this.state.remember(wireId);
-    try {
-      await this.fleetOps.closeRoom(roomId);
-    } catch (error) {
-      await app.recordRoomSettlementError({ actor, roomId,
-        error: error instanceof Error ? error.message : String(error),
-        recoveryHint: `External delete worker failed to start. Retry /room delete ${roomId} ${roomId}.` });
-      throw error;
-    }
+    const result = await app.launchRoomDeletionWorker(roomId, !!accepted.room, 0,
+      `External delete worker failed to start. Retry /room delete ${roomId}.`);
+    if (result.error) throw new Error(result.error);
   }
 
   /** Accept a permanent any-state deletion, acknowledge it, then hand cleanup to a durable worker. */
   private async deleteTaskFromOwner(
     sender: { id: string; name: string }, taskId: string, wireId: string,
   ): Promise<void> {
-    const app = new TaskRoomApplicationService(this.options.configPath);
+    const app = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
     const actor = { kind: 'authenticated_owner' as const, surface: 'messenger' as const, cid: sender.id };
     const accepted = await app.requestTaskDeletion({ actor, taskId });
     if (accepted.status === 'already_absent') {
@@ -1782,20 +1877,14 @@ export class OwnerChannel implements OwnerChannelHandle {
       return;
     }
     await this.send(sender.id, renderMarkdownFailure({
-      kind: 'pending', subject: `/task delete ${taskId} ${taskId}`,
+      kind: 'pending', subject: `/task delete ${taskId}`,
       detail: 'The deletion was accepted; cleanup is settling in the background.',
-      action: `Repeat /task delete ${taskId} ${taskId} if it remains pending.`,
+      action: `Repeat /task delete ${taskId} if it remains pending.`,
     }), wireId);
     this.state.remember(wireId);
-    try {
-      await this.fleetOps.settleTaskDeletion(taskId);
-    } catch (error) {
-      await app.recordDeletionError({
-        actor, taskId, error: error instanceof Error ? error.message : String(error),
-        recoveryHint: `External delete worker failed to start. Retry /task delete ${taskId} ${taskId}.`,
-      });
-      throw error;
-    }
+    const result = await app.launchTaskDeletionWorker({ taskId, waitMs: 0,
+      recoveryHint: `External delete worker failed to start. Retry /task delete ${taskId}.` });
+    if (result.error) throw new Error(result.error);
   }
 
   private async terminalTaskFromOwner(
@@ -1805,7 +1894,7 @@ export class OwnerChannel implements OwnerChannelHandle {
     outcome: import('../rooms-tasks/types.js').TaskOutcome | undefined,
     wireId: string,
   ): Promise<void> {
-    const app = new TaskRoomApplicationService(this.options.configPath);
+    const app = new TaskRoomApplicationService(this.options.configPath, { workers: this.fleetOps });
     const actor = { kind: 'authenticated_owner' as const, surface: 'messenger' as const, cid: sender.id };
     const plan = kind === 'done'
       ? await app.completeTask({ actor, taskId, outcome })
@@ -1827,15 +1916,9 @@ export class OwnerChannel implements OwnerChannelHandle {
       action: `Repeat /task ${kind === 'done' ? 'done' : 'cancel'} ${taskId} if it remains pending.`,
     }), wireId);
     this.state.remember(wireId);
-    try {
-      await this.fleetOps.settleTask(taskId);
-    } catch (error) {
-      await app.recordSettlementError({
-        actor, taskId, error: error instanceof Error ? error.message : String(error),
-        recoveryHint: `External settle worker failed to start. Retry the identical task command.`,
-      });
-      throw error;
-    }
+    const result = await app.continueTaskSettlement(taskId, 0,
+      'External settle worker failed to start. Retry the identical task command.');
+    if (result.error) throw new Error(result.error);
   }
 
   /** Code-point-safe tail of the worklog, or undefined when there is none. */
@@ -1865,13 +1948,13 @@ export class OwnerChannel implements OwnerChannelHandle {
 
   private isAgentSender(cid: string): boolean {
     const agent = this.options.config.agent;
-    return agent !== undefined && cid !== '' && canonicalCid(cid) === canonicalCid(agent);
+    return agent !== undefined && cid !== '' && canonicalAddress(cid) === canonicalAddress(agent);
   }
 
   private isEffectiveOwner(cid: string): boolean {
-    const canonical = canonicalCid(cid);
+    const canonical = canonicalAddress(cid);
     for (const owner of this.effectiveOwners())
-      if (canonicalCid(owner) === canonical) return true;
+      if (canonicalAddress(owner) === canonical) return true;
     return false;
   }
 
@@ -1984,7 +2067,7 @@ export class OwnerChannel implements OwnerChannelHandle {
         if (caption) await this.send(contact, caption, replyTo);
         for (const file of admitted) {
           await this.client.sendFile({
-            contact, path: file.path, filename: file.filename,
+            address: contact, path: file.path, filename: file.filename,
             ...(replyTo ? { replyToWireId: replyTo } : {}),
           });
         }
@@ -2071,8 +2154,8 @@ export class OwnerChannel implements OwnerChannelHandle {
   private async routableContact(route: { contact: string; basis: string }): Promise<string> {
     if (route.basis !== 'sole-owner') return route.contact;
     try {
-      const canonical = canonicalCid(route.contact);
-      const match = (await this.contacts()).find(entry => canonicalCid(entry.cid) === canonical);
+      const canonical = canonicalAddress(route.contact);
+      const match = (await this.contacts()).find(entry => canonicalAddress(entry.cid) === canonical);
       return match?.cid ?? route.contact;
     } catch {
       return route.contact;
@@ -2093,7 +2176,7 @@ export class OwnerChannel implements OwnerChannelHandle {
   }
 
   private async warnOwnerOfUnauthorizedSender(cid: string): Promise<void> {
-    const source = /^[A-Fa-f0-9]{64}$/.test(cid)
+    const source = OURS_ADDRESS.test(cid)
       ? cid
       : `invalid-${createHash('sha256').update(cid).digest('hex').slice(0, 12)}`;
     try {
@@ -2336,7 +2419,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       // send_file is the only delivery route an agent is given: a tool call either
       // delivers or reports an error, where a file written to disk does neither.
       'To send the owner a file — now or later in this turn — call ours `send_file`:',
-      `contact: ${this.options.config.identity}`,
+      this.relayTarget(),
       'and the path of the finished file. Fleet routes it to the authenticated owner.',
       'A file written anywhere else is not delivered and nothing will report that it was not.',
       'Use descriptive unique filenames. Send nothing the owner did not request or should not receive.',
@@ -2354,7 +2437,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       'Fleet extracts and routes your final assistant response deterministically; do not send the final through ours.',
       ...(this.options.config.agent ? [
         'For any non-final message you want the owner to see—an update, blocker, suggestion, or later proactive note—call ours send_message with:',
-        `contact: ${this.options.config.identity}`,
+        this.relayTarget(),
         'and the message text. Do not add a task ID, request ID, reply reference, phase, or routing command.',
         'Fleet accepts this relay only from your configured authenticated agent CID and forwards every accepted message as a new owner-channel message.',
       ] : [
@@ -2363,7 +2446,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       // send_file is the only delivery route an agent is given: a tool call either
       // delivers or reports an error, where a file written to disk does neither.
       'To send the owner a file — now or later in this turn — call ours `send_file`:',
-      `contact: ${this.options.config.identity}`,
+      this.relayTarget(),
       'and the path of the finished file. Fleet routes it to the authenticated owner.',
       'A file written anywhere else is not delivered and nothing will report that it was not.',
       'Use descriptive unique filenames. Send nothing the owner did not request or should not receive.',
@@ -2381,13 +2464,19 @@ export class OwnerChannel implements OwnerChannelHandle {
     return createHash('sha256').update(wireId).digest('hex');
   }
 
+  /** How the managed agent names this channel in its Ours tools: by address, which a rename does not change. */
+  private relayTarget(): string {
+    const address = this.client.boundIdentityCid?.();
+    return address ? `address: ${address}` : `contact: ${this.options.config.identity}`;
+  }
+
   ownerChannelCid(): string | undefined {
     return this.ready && !this.stopping ? this.client.boundIdentityCid?.() : undefined;
   }
 
   private send(contact: string, text: string, replyTo?: string): Promise<void> {
     return this.client.sendMessage({
-      contact, text, ...(replyTo ? { replyToWireId: replyTo } : {}),
+      address: contact, text, ...(replyTo ? { replyToWireId: replyTo } : {}),
     });
   }
 
@@ -2397,7 +2486,7 @@ export class OwnerChannel implements OwnerChannelHandle {
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       await this.client.sendFile({
-        contact,
+        address: contact,
         path: join(outbox, entry.name),
         filename: entry.name,
         replyToWireId: replyTo,
@@ -2425,11 +2514,10 @@ export class OwnerChannel implements OwnerChannelHandle {
   }
 
   private sender(message: InboundMessage): { id: string; name: string } {
-    // Authenticated routing data, straight from the daemon's typed envelope.
-    // The id still goes through the CID checks in acceptedSender/isEffectiveOwner.
-    const source = message.from as { id?: unknown; name?: unknown } | undefined;
-    const id = String(source?.id ?? '');
-    return { id, name: String(source?.name ?? id) };
+    // Authenticated routing data, straight from the daemon's typed envelope: the
+    // sender's principal CID and identity name form its address, which goes
+    // through the address checks in acceptedSender/isEffectiveOwner.
+    return { id: message.from?.address ?? '', name: message.from?.name ?? '' };
   }
 
   private async watchLoop(generation: number): Promise<void> {
@@ -2456,7 +2544,7 @@ export class OwnerChannel implements OwnerChannelHandle {
           state, 'OWNER_WATCH_CONNECTING', { reconnected: attempts > 0 });
         attempts++;
         for await (const _event of this.client.watchNotifications(
-          this.options.config.identity, { since: 0, signal: ctrl.signal },
+          { since: 0, signal: ctrl.signal },
         )) {
           if (this.stopping || generation !== this.watchGeneration) return;
           state = this.writeWatchState(

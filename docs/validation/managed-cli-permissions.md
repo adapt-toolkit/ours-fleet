@@ -10,7 +10,7 @@
 Declare the workflow on the Agent, or let Fleet add the one key for you:
 
 ```sh
-ours-fleet managed-cli setup --enable FleetCoordinator   # adds managed_cli: [task-workflow]
+ours-fleet managed-cli setup --enable Assistant   # adds managed_cli: [task-workflow]
 ours-fleet managed-cli setup                             # generate / reconcile, starts nothing
 ours-fleet managed-cli status                            # compare only, exit 1 when not current
 ```
@@ -175,7 +175,7 @@ inside the command sandbox the Coordinator's session creates a task, starts it â
 a Cowork room is provisioned and a room member agent is really spawned through
 the supervisor â€” runs `task show`, `room show`, `room members`, `task block`,
 `task unblock`, `task review` and `task finish`, which retires the member and
-the room. Every command is typed in the pinned form and must have a successful
+archives the room. Every command is typed in the pinned form and must have a successful
 audit row; the task must end `done`. `FLEET_TEST_HARNESS=claude` puts the
 Coordinator on bundled Claude ACP with its OS sandbox enabled (the member stays
 on Codex). Only the model provider is scripted; the daemon runs without a broker.
@@ -208,8 +208,8 @@ command; each run prints how many. The spawned member's Agent Template declares
 prepared: a Codex native member gets its own record, rules in its own workspace
 and a temporary holder; a Codex ACP member with `approval: allow` has no command
 sandbox, so its launch records `not-required` and generates nothing. After
-`task finish` the run asserts that the member's live state, Fleet's room record
-and the Cowork room are gone, and that the member's rules were removed.
+`task finish` the current test expects the member's live state to be gone,
+the room to be closed in Fleet and Cowork, and that the member's rules were removed.
 
 Not qualified, and not claimed:
 
