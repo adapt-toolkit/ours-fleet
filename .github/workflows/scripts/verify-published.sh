@@ -27,7 +27,7 @@ expected="sha512-$(openssl dgst -sha512 -binary "$tarball" | base64 -w0)"
 
 # The registry can take a moment to serve a new version.
 published=""
-for _ in $(seq "${VERIFY_ATTEMPTS:-30}"); do
+for _ in $(seq "${VERIFY_ATTEMPTS:-60}"); do
   published="$(npm view "$name@$version" dist.integrity --prefer-online 2>/dev/null || true)"
   [[ -n "$published" ]] && break
   sleep "${VERIFY_DELAY:-10}"
