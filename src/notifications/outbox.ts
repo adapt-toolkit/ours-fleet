@@ -104,7 +104,8 @@ export class NotificationOutbox {
   constructor(private readonly file: string, private readonly config: ProducerConfig,
     private readonly project: (value: unknown, id: string) => Promise<NotificationInput>,
     private readonly warn: (message: string) => void = () => {},
-    private readonly canDeliver: () => boolean = () => true) {
+    /** false: the send must never go out, so it is dropped. 'hold': that cannot be told now, so it waits unsent. */
+    private readonly canDeliver: () => boolean | 'hold' = () => true) {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     const saved = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { entries: [] };
     // Only the current state shape is read; anything else is refused and left unchanged on disk.
@@ -160,7 +161,9 @@ export class NotificationOutbox {
         const value = entry.payload ?? await this.project(entry.value, entry.id);
         if (!isNotificationInput(value)) continue;
         // Repeat the privacy check even for frozen, already-attempted payloads.
-        if (!this.canDeliver()) {
+        const allowed = this.canDeliver();
+        if (allowed === 'hold') break;
+        if (!allowed) {
           this.persist(this.entries.filter(e => !same(entry.id)(e)));
           continue;
         }

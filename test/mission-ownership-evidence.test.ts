@@ -9,6 +9,7 @@ import { readSessionOwnership, recordSessionOwnership, SESSION_OWNERSHIP_FILE } 
 import { TEMP_SUPERVISOR_FILE } from '../src/temp-lifecycle.js';
 import { stateRoot } from '../src/paths.js';
 import { FleetNotificationProducer } from '../src/notifications/fleet-producer.js';
+import { fixtureInstance } from './fixtures/agent-instance.js';
 import { TaskNotificationProducer } from '../src/notifications/task-producer.js';
 import { associateRoomNotifications, bootstrapMissionRooms, drainMissionCleanup } from '../src/notifications/mission-ownership.js';
 import {
@@ -83,7 +84,7 @@ it('an unavailable sidecar holds a completion instead of emitting it unowned; re
   cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); });
   const root = join(dir, 'agents'), roleDir = join(root, 'member'), state = join(dir, 'outboxes'); mkdirSync(root);
   const live = { origin: `http://127.0.0.1:${(server.address() as any).port}`, token: 't'.repeat(40) };
-  let producer = new FleetNotificationProducer([root], state, live); cleanup.push(() => producer.close());
+  let producer = new FleetNotificationProducer([root], state, live, undefined, fixtureInstance); cleanup.push(() => producer.close());
   const store = new ConversationEventStore(join(roleDir, '.conversation'), { roleId: 'member' }); cleanup.push(() => store.close());
   // The generation's binding is not in the observed ledger range: only the sidecar can attribute it.
   writeFileSync(join(roleDir, SESSION_OWNERSHIP_FILE), '{"schema":1');
@@ -95,7 +96,7 @@ it('an unavailable sidecar holds a completion instead of emitting it unowned; re
   await producer.close();
   // Repaired evidence, restarted observer: the held completion is emitted once, labelled with the exact task.
   writeFileSync(join(roleDir, SESSION_OWNERSHIP_FILE), JSON.stringify({ schema: 1, generations: { g: { launchId: 'l', taskId: TASK } } }));
-  producer = new FleetNotificationProducer([root], state, live);
+  producer = new FleetNotificationProducer([root], state, live, undefined, fixtureInstance);
   await vi.waitFor(async () => { producer.poll(); await producer.drain(); expect(accepted).toHaveLength(1); });
   expect(accepted[0]).toMatchObject({ eventId: `member:g:${done.seq}`, taskId: TASK });
 });
@@ -117,7 +118,7 @@ it('an existing role whose sidecar is unavailable at startup gets no checkpoint 
   store.append({ kind: 'session.ownership', sessionGeneration: 'g', payload: { launchId: 'l', taskId: TASK } });
   writeFileSync(join(roleDir, SESSION_OWNERSHIP_FILE), '{"schema":1,"generations":');
   vi.useFakeTimers({ toFake: ['Date'] }); cleanup.push(() => vi.useRealTimers());
-  const producer = new FleetNotificationProducer([root], state, live); cleanup.push(() => producer.close());
+  const producer = new FleetNotificationProducer([root], state, live, undefined, fixtureInstance); cleanup.push(() => producer.close());
   store.append({ kind: 'prompt.admitted', promptId: 'p', source: 'browser', sessionGeneration: 'g', payload: {} });
   const done = store.append({ kind: 'turn.completed', promptId: 'p', sessionGeneration: 'g', payload: { outcome: 'completed' } });
   producer.poll(); await producer.drain(); producer.poll(); await producer.drain();
@@ -132,7 +133,7 @@ it('an existing role whose sidecar is unavailable at startup gets no checkpoint 
 it('a binding already persisted in the checkpoint needs no sidecar: after a restart with an unavailable sidecar the completion is labelled', async () => {
   const dir = mkdtempSync(join('.test-artifacts', 'sidecar-trusted-')), { accepted, config: live } = await receiver();
   const root = join(dir, 'agents'), roleDir = join(root, 'member'), state = join(dir, 'outboxes'); mkdirSync(root);
-  let producer = new FleetNotificationProducer([root], state, live); cleanup.push(() => producer.close());
+  let producer = new FleetNotificationProducer([root], state, live, undefined, fixtureInstance); cleanup.push(() => producer.close());
   const store = new ConversationEventStore(join(roleDir, '.conversation'), { roleId: 'member' }); cleanup.push(() => store.close());
   store.append({ kind: 'session.ownership', sessionGeneration: 'g', payload: { launchId: 'l', taskId: TASK } });
   store.append({ kind: 'prompt.admitted', promptId: 'p', source: 'browser', sessionGeneration: 'g', payload: {} });
@@ -145,7 +146,7 @@ it('a binding already persisted in the checkpoint needs no sidecar: after a rest
   });
   await producer.close();
   mkdirSync(join(roleDir, SESSION_OWNERSHIP_FILE));                                // the sidecar is now unreadable (EISDIR)
-  producer = new FleetNotificationProducer([root], state, live);
+  producer = new FleetNotificationProducer([root], state, live, undefined, fixtureInstance);
   store.append({ kind: 'turn.completed', promptId: 'p', sessionGeneration: 'g', payload: { outcome: 'completed' } });
   await vi.waitFor(async () => { producer.poll(); await producer.drain(); expect(accepted).toHaveLength(1); });
   expect(accepted[0].taskId).toBe(TASK);

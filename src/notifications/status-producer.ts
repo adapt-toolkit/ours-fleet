@@ -45,9 +45,18 @@ export function statusRequest(status: StatusRecord, event: StatusNotificationEve
 }
 
 /**
+ * A push opens the card's chat, so that chat must still be there. A resolve only marks the card's own notification as
+ * read, by its event ID: it is due even when the chat is gone, or the row stays unread forever. Any other operation is
+ * unknown to this release and stays where it is.
+ */
+const deliverable = (status: StatusRecord, event: StatusNotificationEvent) => event.op === 'resolve'
+  || (event.op === 'send' && (!status.personal || matchesCard(status)));
+
+/**
  * Sends the push and resolve events committed with each status change. Owned by the Fleet manager, so pushes do not
  * depend on the web console. Events stay durable in their status until the service accepts them; per status they go
- * strictly in order (a resolve never precedes its send). A rejected event is retained and retried on the recovery
+ * strictly in order (a resolve never precedes its send, except that a personal card whose chat is gone is never sent:
+ * its resolve goes alone and withdraws the send). A rejected event is retained and retried on the recovery
  * timer only; one status's failure does not block others.
  */
 export class StatusNotificationProducer {
@@ -104,8 +113,8 @@ export class StatusNotificationProducer {
     const key=recipient(this.config);
     const all = pendingStatusNotifications().filter(row=>{
       const p=row.personal;
+      if(!row.notification_events!.some(event=>deliverable(row,event)))return false;
       if(!p)return true;
-      if(!matchesCard(row))return false;
       if(p.blocked)return this.firstPass && bindPersonalEvent(row,key,null);
       return p.recipient?p.recipient===key:bindPersonalEvent(row,key);
     });
@@ -145,7 +154,7 @@ export class StatusNotificationProducer {
 
       for (const event of status.notification_events!) {
         if (this.stopped) return;
-        if(status.personal && !matchesCard(status))break;
+        if(!deliverable(status,event))continue;
         const { path, body } = statusRequest(status, event);
         try {
           const { response, text } = await this.post(path, body);

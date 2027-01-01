@@ -4,11 +4,12 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { FleetNotificationProducer } from '../src/notifications/fleet-producer.js';
+import { fixtureInstance } from './fixtures/agent-instance.js';
 
 it('serves real HTTP during a native-observed twelve-role backlog and catches up every checkpoint without notification sends',async()=>{
   const home=mkdtempSync(join(tmpdir(),'notification-native-http-')),root=join(home,'agents');mkdirSync(root);
   vi.stubEnv('OURS_FLEET_HOME',home);const request=vi.fn();vi.stubGlobal('fetch',request);
-  const producer=new FleetNotificationProducer([root],join(home,'outboxes'),{origin:'http://127.0.0.1:1',token:'x'.repeat(40)});
+  const producer=new FleetNotificationProducer([root],join(home,'outboxes'),{origin:'http://127.0.0.1:1',token:'x'.repeat(40)}, undefined, fixtureInstance);
   const queues=()=>(producer as any).queues as Map<string,any>;
   let total=0,servedAt=-1;
   const progress=()=>[...queues().values()].reduce((sum,queue)=>sum+(queue.checkpoint?.offset??0),0);

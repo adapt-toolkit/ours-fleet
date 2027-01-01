@@ -1,10 +1,13 @@
 import { shownAgentName } from '../application/agent-display-name.js';
 import { agentDir } from '../paths.js';
+import { currentAgentId } from '../agent-renames.js';
+import { replaceFileAtomically } from '../atomic-file.js';
+import { agentInstance } from './agent-instance.js';
 import { privateTranscriptBlocked } from '../assistant-chat/binding.js';
 import { observeFleetResources } from '../application/resource-observer.js';
 import { cleanupDir, drainNotificationTargetCleanup, notificationAgentId, hasPendingNotificationTargetCleanup } from './target-cleanup.js';
-import { closeSync, existsSync, lstatSync, openSync, readSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { basename, join, relative, resolve, sep } from 'node:path';
+import { closeSync, existsSync, lstatSync, openSync, readSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import { NotificationOutbox, type ProducerConfig } from './outbox.js';
 import type { ConversationEventV1 } from '../session/conversation-types.js';
@@ -38,6 +41,10 @@ interface Checkpoint { segment: string; offset: number; prompts: string[]; disca
 const MAX_BINDINGS = 16;
 const BATCH_BYTES = 256 * 1024;
 const TURN_ROLES = 4, TURN_MS = 8;
+/** A failed admission is retried after 1 s, then twice as long each time up to this. */
+const RETRY_MIN_MS = 1000, RETRY_MAX_MS = 60_000;
+/** The same failure of the same role is logged again only after this long. */
+const REPEAT_LOG_MS = 60 * 60_000;
 const RUNTIME_FILES = new Set(['.session-ownership.json', '.monitor-status', '.monitor-state.json', '.notify-cursor', '.session-events.jsonl', '.session-events.jsonl.1', '.subscription-usage.json']);
 function bind(bindings: Record<string, string | null>, event: ConversationEventV1): void {
   const payload = event.payload as { launchId?: unknown; taskId?: unknown } | undefined;
@@ -56,11 +63,73 @@ function seedBindings(roleDir: string): Record<string, string | null> | undefine
   catch { return undefined; }
 }
 
+/** At most `length` bytes of a ledger segment. */
+function readAt(file: string, offset: number, length: number): Buffer {
+  const fd = openSync(file, 'r'), buffer = Buffer.alloc(length);
+  try { return buffer.subarray(0, readSync(fd, buffer, 0, length, offset)); } finally { closeSync(fd); }
+}
+const startsRecord = (file: string, offset: number) => offset === 0 || readAt(file, offset - 1, 1)[0] === 10;
+/** When the ledger's first record was written; undefined when that cannot be told. */
+function ledgerStart(file: string): number | undefined {
+  const head = readAt(file, 0, 64 * 1024), end = head.indexOf(10);
+  try { return Date.parse(JSON.parse(head.subarray(0, Math.max(0, end)).toString('utf8')).at) || undefined; }
+  catch { return undefined; }
+}
+/**
+ * Earlier releases named a role's state after its directory, so an agent created again under the same name found the
+ * state of the deleted one. A ledger only grows and keeps its segments: a checkpoint that does not fit this ledger, or
+ * was last written before the ledger began, is a position in another one.
+ */
+function checkpointFits(checkpoint: Checkpoint, writtenAt: number, dir: string, segments: string[]): boolean {
+  if (!segments.includes(checkpoint.segment)) return false;
+  const file = join(dir, checkpoint.segment);
+  if (statSync(file).size < checkpoint.offset) return false;
+  if (!checkpoint.discarding && !startsRecord(file, checkpoint.offset)) return false;
+  const start = ledgerStart(join(dir, segments[0]));
+  return start === undefined || start <= writtenAt + 1000;
+}
+/**
+ * A name-keyed queue could hold a deleted agent's unsent completions beside its successor's. An event ID is
+ * `<name>:<session generation>:<ledger sequence>`: a send belongs to this agent when its completed turn is in this
+ * ledger. The ledger is read from its newest segment back, one bounded batch per turn.
+ */
+interface Adoption { saved: { entries: unknown[]; checkpoint?: Checkpoint }; segments: string[]; offset: number; partial: boolean; wanted: Set<string>; found: Set<string>; }
+const turnOf = (entry: unknown) => /^[^:]+:(.+:\d+)$/.exec(String((entry as { id?: unknown } | null)?.id))?.[1];
+/** Read one batch; true once every send is found or the whole ledger was read. */
+function findTurns(adoption: Adoption, dir: string): boolean {
+  const segment = adoption.segments.at(-1);
+  if (!segment || adoption.found.size === adoption.wanted.size) return true;
+  const batch = readAt(join(dir, segment), adoption.offset, BATCH_BYTES), end = batch.lastIndexOf(10);
+  if (end < 0) {
+    // The rest of the segment (possibly a torn record), or the middle of an oversized record.
+    if (batch.length < BATCH_BYTES) { adoption.segments.pop(); adoption.offset = 0; adoption.partial = false; }
+    else { adoption.offset += batch.length; adoption.partial = true; }
+    return false;
+  }
+  const lines = batch.subarray(0, end).toString('utf8').split('\n');
+  if (adoption.partial) lines.shift();
+  for (const line of lines) {
+    if (!line.includes('"turn.completed"')) continue;
+    try {
+      const event = JSON.parse(line) as ConversationEventV1, turn = `${event.sessionGeneration}:${event.seq}`;
+      if (event.kind === 'turn.completed' && adoption.wanted.has(turn)) adoption.found.add(turn);
+    } catch { /* A damaged record proves nothing. */ }
+  }
+  adoption.offset += end + 1; adoption.partial = false;
+  return false;
+}
+/** What failed, without quoting the data: a JSON parse error's own message contains it. */
+const failure = (error: unknown) => error instanceof SyntaxError ? 'invalid JSON' : error instanceof Error ? error.message : String(error);
+
 /** Read durable supervisor ledgers without restarting agents or attaching a
  * conversation controller. Each tick reads at most 256 KiB per role, from its
- * checkpoint; it never loads a complete transcript or requests model history. */
+ * checkpoint; it never loads a complete transcript or requests model history.
+ * A role's checkpoint and queued sends belong to its agent's unique ID
+ * (`agentInstance`), never to the name or directory another agent can reuse. */
 export class FleetNotificationProducer {
+  /** By agent ID, with the directory each agent was found in. */
   private readonly queues = new Map<string, NotificationOutbox>();
+  private readonly folders = new Map<string, string>();
   private readonly observation = new AbortController();
   private continuation?: ReturnType<typeof setTimeout>;
   private continuationAt = Infinity;
@@ -68,10 +137,14 @@ export class FleetNotificationProducer {
   private readonly retryAt = new Map<string, number>();
   private discoveryNeeded = true;
   private stopped = false;
-  private readonly existing = new Map<string, Checkpoint | null>();
+  private readonly adoptions = new Map<string, Adoption>();
+  private readonly failures = new Map<string, number>();
+  private readonly logged = new Map<string, { reason: string; at: number }>();
+  private readonly existing = new Map<string, { id?: string; head?: Buffer; boundary: Checkpoint | null }>();
   private cleanup?: Promise<void>;
   constructor(private readonly roots: string[], private readonly stateDir: string,
-    private readonly config: ProducerConfig, private readonly warn: (line: string) => void = () => {}) {
+    private readonly config: ProducerConfig, private readonly warn: (line: string) => void = () => {},
+    private readonly identify: (roleDir: string) => string | undefined = agentInstance) {
     let healthy = true;
     observeFleetResources({ retryWatchFailures: true, roots, paths:[...roots,cleanupDir()],
       onInvalidated:path=>this.accept(path) }, state => {
@@ -92,11 +165,14 @@ export class FleetNotificationProducer {
     // This pass reads directory/file metadata only, never ledger contents.
     for (const root of roots) for (const name of this.names(root)) {
       const roleDir = join(root, name), dir = join(roleDir, '.conversation');
+      let id: string | undefined;
+      try { id = this.identify(roleDir); } catch { /* The scan reports an unreadable record; the boundary is still this moment's. */ }
       try {
         if (!existsSync(dir) || lstatSync(dir).isSymbolicLink()) continue;
-        const segment = this.segments(dir).at(-1);
-        if (segment) this.existing.set(roleDir, {segment, offset:statSync(join(dir, segment)).size, prompts:[]});
-      } catch { this.existing.set(roleDir, null); }
+        const segments = this.segments(dir), segment = segments.at(-1);
+        // Without an owner's ID, the ledger itself is recognized by its first bytes.
+        if (segment) this.existing.set(roleDir, {id, ...(id ? {} : {head:readAt(join(dir, segments[0]), 0, 1024)}), boundary:{segment, offset:statSync(join(dir, segment)).size, prompts:[]}});
+      } catch { this.existing.set(roleDir, {boundary:null}); }
     }
     this.poll();
   }
@@ -129,21 +205,17 @@ export class FleetNotificationProducer {
   }
   private flush(): void {
     if (this.stopped) return;
-    this.cleanup ??= drainNotificationTargetCleanup(async target => {
+    this.cleanup ??= drainNotificationTargetCleanup(async (target, instance) => {
       const name=notificationAgentId(target);
       if(!name || !/^[A-Za-z0-9_-]+$/.test(name))return;
-      // A recreated or retained role still has a valid target. Filesystem errors cannot prove removal.
+      // The ID names exactly the removed agent, whoever uses its name now.
+      if(instance)await this.retireState(instance,join(this.stateDir,instance+'.json'));
+      // State or a removal from before IDs. A recreated or retained role still has a valid target. Filesystem errors cannot prove removal.
       for(const root of this.roots){try{lstatSync(join(root,name));return;}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}}
       for(const root of this.roots){
-        const roleDir=join(root,name),queue=this.queues.get(roleDir);
-        if(queue){await queue.retire();this.queues.delete(roleDir);}
-        else {
-          const file=join(this.stateDir,createHash('sha256').update(roleDir).digest('hex')+'.json');
-          if(existsSync(file)){
-            const queue=new NotificationOutbox(file,this.config,async()=>{throw Error('retired target');});
-            try{await queue.retire();}finally{await queue.close();}
-          }
-        }
+        const roleDir=join(root,name);
+        for(const [id,folder] of this.folders)if(folder===roleDir)await this.retireState(id,join(this.stateDir,id+'.json'));
+        await this.retireState(undefined,this.nameKeyedState(roleDir));
       }
     }).catch(()=>{}).finally(()=>{this.cleanup=undefined;
       try{if(hasPendingNotificationTargetCleanup())this.resume(3000);}catch{}
@@ -167,42 +239,110 @@ export class FleetNotificationProducer {
       this.resume(Math.max(0, next - Date.now()));
     }
   }
+  private async retireState(id: string | undefined, file: string): Promise<void> {
+    const queue = id === undefined ? undefined : this.queues.get(id);
+    if (queue) { await queue.retire(); this.queues.delete(id!); this.folders.delete(id!); return; }
+    if (!existsSync(file)) return;
+    const closed = new NotificationOutbox(file, this.config, async () => { throw Error('retired target'); });
+    try { await closed.retire(); } finally { await closed.close(); }
+  }
+  private nameKeyedState(roleDir: string): string {
+    return join(this.stateDir, createHash('sha256').update(roleDir).digest('hex') + '.json');
+  }
+  /** Move a role's state from an earlier release to its agent's ID, once. False while that needs another turn. */
+  private adoptNameKeyedState(id: string, roleDir: string, segments: string[]): boolean {
+    const file = join(this.stateDir, id + '.json'), previous = this.nameKeyedState(roleDir);
+    if (!existsSync(previous)) return true;
+    // The ID's own state is authoritative: the old file is left over from an interrupted move.
+    if (existsSync(file)) { rmSync(previous); return true; }
+    const dir = join(roleDir, '.conversation');
+    let adoption = this.adoptions.get(id);
+    if (!adoption) {
+      const saved = JSON.parse(readFileSync(previous, 'utf8'));
+      if (!saved || !Array.isArray(saved.entries)) throw new Error('Unsupported notification outbox state');
+      if (!saved.checkpoint || checkpointFits(saved.checkpoint, statSync(previous).mtimeMs, dir, segments)) {
+        adoption = { saved, segments: [...segments], offset: 0, partial: false, found: new Set(),
+          wanted: new Set((saved.entries as unknown[]).flatMap(entry => turnOf(entry) ?? [])) };
+        this.adoptions.set(id, adoption);
+      }
+    }
+    if (adoption) {
+      if (!findTurns(adoption, dir)) return false;
+      const { saved, found } = adoption, entries = saved.entries.filter(entry => found.has(turnOf(entry) ?? ''));
+      replaceFileAtomically(file, JSON.stringify({ ...saved, entries }), 0o600, {}, { durable: true });
+      this.adoptions.delete(id);
+      if (entries.length === saved.entries.length) { rmSync(previous); return true; }
+    }
+    // What is left is a deleted agent's; it must not open this agent's chat. Kept on disk, never read again.
+    renameSync(previous, previous + '.stale');
+    this.warn(`Notification state of a deleted agent set aside; ${this.label(roleDir)} now has its own`);
+    return true;
+  }
+  /**
+   * A send opens the chat by name, so that name must be this agent's still. Once the agent's directory is gone (a
+   * finished mission member is archived) its last completions are delivered while nobody else has the name. A directory
+   * whose owner cannot be told may be a successor's: the send waits.
+   */
+  private ownsName(id: string, roleDir: string): boolean | 'hold' {
+    const name = basename(roleDir);
+    let known = true;
+    for (const dir of new Set([roleDir, agentDir(name), agentDir(name, true)])) {
+      let owner: string | undefined;
+      try { owner = this.identify(dir); if (!owner && existsSync(dir)) known = false; } catch { known = false; }
+      if (owner && owner !== id) return false;
+    }
+    return known || 'hold';
+  }
+  private label(roleDir: string): string { return `${basename(dirname(roleDir))}/${basename(roleDir)}`; }
+  private outbox(id: string, roleDir: string, segments: string[], journalAllowed: () => boolean): NotificationOutbox | undefined {
+    let outbox = this.queues.get(id);
+    if (outbox) return outbox;
+    const roleId = basename(roleDir);
+    if (!this.adoptNameKeyedState(id, roleDir, segments)) return undefined;
+    outbox = new NotificationOutbox(join(this.stateDir, id + '.json'), this.config,
+      async (value, eventId) => ({ eventId, title: `${shownAgentName(roleId, 'Your agent')}: agent completed`, body: 'Your agent finished responding. Open the chat to view the result.',
+        ...(value as object), target: { kind: 'agent', agentId: roleId } }), this.warn,
+      () => journalAllowed() && this.ownsName(id, roleDir));
+    this.queues.set(id, outbox); this.folders.set(id, roleDir);
+    return outbox;
+  }
   private scanRole(roleDir: string, deadline: number): void {
       const roleId = basename(roleDir), dir = join(roleDir, '.conversation');
+      const failures = this.failures.get(roleDir) ?? 0;
+      this.failures.delete(roleDir); // Set again only if this attempt fails too.
       const journalAllowed = () => roleDir !== agentDir(roleId) || !privateTranscriptBlocked(roleId);
       try {
         if (!existsSync(dir) || lstatSync(dir).isSymbolicLink()) return;
         const segments = this.segments(dir);
         if (!segments.length) return;
-        let outbox = this.queues.get(roleDir);
-        if (!outbox) {
-          const key = createHash('sha256').update(roleDir).digest('hex');
-          outbox = new NotificationOutbox(join(this.stateDir, key + '.json'), this.config,
-            async (value, eventId) => ({ eventId, title: `${shownAgentName(roleId, 'Your agent')}: agent completed`, body: 'Your agent finished responding. Open the chat to view the result.',
-              ...(value as object), target: { kind: 'agent', agentId: roleId } }), this.warn, journalAllowed);
-          this.queues.set(roleDir, outbox);
-        }
+        const id = this.identify(roleDir);
+        if (!id) return; // No agent owns this directory (now): there is nobody to notify about.
+        const outbox = this.outbox(id, roleDir, segments, journalAllowed);
+        if (!outbox) { this.dirty.add(roleDir); return; }
         if (!outbox.checkpoint) {
-          const initial = this.existing.get(roleDir);
+          const seen = this.existing.get(roleDir);
+          // The boundary is this agent's unless another one had the directory at startup.
+          const initial = seen && (seen.id === id || (!seen.id && (!seen.head || readAt(join(dir, segments[0]), 0, seen.head.length).equals(seen.head)))) ? seen.boundary : undefined;
           if (initial === null) throw Error('Notification startup ledger boundary unavailable');
           // History before the startup boundary is skipped, but the live generation's binding may lie in it:
           // seed it from the role's durable ownership sidecar.
           if (initial) {
             const bindings = seedBindings(roleDir);
             if (!bindings) { this.warn('Notification ownership evidence unavailable; ledger admission held'); this.retryAt.set(roleDir, Date.now() + 30_000); this.dirty.add(roleDir); return; }
-            outbox.saveCheckpoint({ ...initial, bindings });
+            // A record still being written at startup belongs to the skipped history as a whole.
+            outbox.saveCheckpoint({ ...initial, bindings, ...(startsRecord(join(dir, initial.segment), initial.offset) ? {} : { discarding: true }) });
           } else outbox.saveCheckpoint({segment:segments[0], offset:0, prompts:[]});
         }
         const saved = outbox.checkpoint as Checkpoint;
         const current = { ...saved, prompts: [...saved.prompts], messages: { ...saved.messages }, bindings: { ...saved.bindings },
           admitted: { ...saved.admitted } };
         let index = segments.indexOf(current.segment);
-        if (index < 0) { this.warn('Notification ledger segment unavailable; checkpoint retained'); return; }
+        if (index < 0) { this.warn(`Notification ledger segment unavailable for ${this.label(roleDir)}; checkpoint retained`); return; }
         const file = join(dir, current.segment), size = statSync(file).size;
-        if (size < current.offset) { this.warn('Notification ledger truncated; checkpoint retained'); return; }
+        if (size < current.offset) { this.warn(`Notification ledger truncated for ${this.label(roleDir)}; checkpoint retained`); return; }
         let remaining = size - current.offset;
         while (remaining === 0 && index < segments.length - 1) {
-          current.segment = segments[++index]; current.offset = 0;
+          current.segment = segments[++index]; current.offset = 0; current.discarding = false;
           remaining = statSync(join(dir, current.segment)).size;
         }
         if (remaining === 0) {
@@ -227,8 +367,12 @@ export class FleetNotificationProducer {
           if (current.discarding) {
             current.offset += end - position + 1; position = end + 1; current.discarding = false; continue;
           }
-          const event = JSON.parse(buffer.subarray(position, end).toString('utf8')) as ConversationEventV1;
-          if (event.schemaVersion !== 1 || event.roleId !== roleId) throw new Error('invalid ledger event');
+          let event: ConversationEventV1;
+          try { event = JSON.parse(buffer.subarray(position, end).toString('utf8')); }
+          catch { throw new Error(`invalid record in ${current.segment} at byte ${current.offset}`); }
+          // A rename keeps the agent and its ledger: earlier records carry the earlier name.
+          if (event?.schemaVersion !== 1 || (event.roleId !== roleId && currentAgentId(event.roleId) !== roleId))
+            throw new Error(`unsupported or foreign record in ${current.segment} at byte ${current.offset}`);
           const prompt = `${event.sessionGeneration}:${event.promptId}`;
           if (event.kind === 'session.ownership') bind(current.bindings, event);
           if (event.kind === 'prompt.admitted' && !event.personalChat && journalAllowed() && event.promptId && ['browser', 'owner_admin_console', 'owner_channel'].includes(event.source ?? '')
@@ -266,11 +410,16 @@ export class FleetNotificationProducer {
           this.retryAt.set(roleDir, Date.now() + (unavailable ? 30_000 : 1000)); this.dirty.add(roleDir);
         } else if ((current.segment !== saved.segment || current.offset !== saved.offset)
           && (current.offset < statSync(join(dir, current.segment)).size || index < segments.length - 1)) this.dirty.add(roleDir);
-      } catch {
-        this.warn('Notification ledger admission pending; checkpoint will replay');
+      } catch (error) {
         // Retained, not-yet-admitted ledger work needs its own next-due wake;
         // the outbox sender can retry only events that were already admitted.
-        this.retryAt.set(roleDir, Date.now() + 1000); this.dirty.add(roleDir);
+        const failed = failures + 1, delay = Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** Math.min(failed - 1, 16));
+        this.failures.set(roleDir, failed);
+        this.retryAt.set(roleDir, Date.now() + delay); this.dirty.add(roleDir);
+        const reason = failure(error), last = this.logged.get(roleDir);
+        if (last?.reason === reason && Date.now() - last.at < REPEAT_LOG_MS) return;
+        this.logged.set(roleDir, { reason, at: Date.now() });
+        this.warn(`Notification ledger admission pending for ${this.label(roleDir)}: ${reason}; checkpoint will replay (attempt ${failed}, retrying at most ${RETRY_MAX_MS / 1000} s apart)`);
       }
   }
   private resume(delay = 0) {
