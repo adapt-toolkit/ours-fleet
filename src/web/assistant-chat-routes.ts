@@ -162,7 +162,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
   try{chatSummary();setup=project(b,s=>setupView(s,b.scope))}catch{return {mode:'read_only',canSend:false,canUpload:false,reason:'storage_unavailable'}}
   if(!chatEnabled())return {mode:'read_only',scopeToken:b.scope,canSend:false,canUpload:false,online:false};
   const online=!!b.cid&&await assistantOnline();
-  return {mode:'personal',scopeToken:b.scope,canSend:true,canUpload:true,online,...(setup?{setup}:{}),
+  return {mode:'personal',scopeToken:b.scope,canSend:true,canUpload:true,canOpenFiles:!!b.cid,online,...(setup?{setup}:{}),
     ...(b.restoredFrom ? {restoredFrom:b.restoredFrom} : {})};
  });
  // The first conversation: setup answers and the Assistant's lines are kept like any other message.
@@ -254,7 +254,7 @@ export function registerChatRoutes(app:FastifyInstance,services:WebServices,auth
     online=!!control.submitPromptV2&&(await control.describe()).features.includes('identity_bound_prompts');
   }catch{/* Stopped sessions keep their durable queue. */}
   const canSend=state.mode==='personal';
-  return {roleId:id,instance:description.instance,scopeToken:binding.scope,generation:binding.generation,mode:state.mode,canSend,canUpload:canSend,online};
+  return {roleId:id,instance:description.instance,scopeToken:binding.scope,generation:binding.generation,mode:state.mode,canSend,canUpload:canSend,canOpenFiles:canSend,online};
  });
  for(const routeBase of [base,personal]){
  const read=<T>(req:FastifyRequest,write:boolean,work:(s:ChatStore,b:ChatConfig)=>T):T=>{
