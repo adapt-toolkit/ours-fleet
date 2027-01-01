@@ -5,9 +5,12 @@ import type { StatusRecord } from '../statuses/status-store.js';
 import { staged, linkFiles } from './files.js';
 import { openChat, digest, pushLabel, pushTitle } from './store.js';
 import { activePrompts, type ChatBinding } from './binding.js';
+import { memberKey, readMember } from '../supervisor/catalog.js';
 
 export interface PersonalCard {
  promptIds?:string[]; blocked?:number; recipient?:string|null; scope:string; seq:number; id:string; original:string; push:{title:string;body:string};
+ /** The publishing agent's unique ID (its catalog incarnation). Cards of earlier releases have only the conversation's. */
+ agent?:string;
  editedAt?:number; edits:Array<{key:string;digest:string;revision:number}>;
 }
 export const cardDigest=(r:StatusRecord)=>digest([r.kind,r.title,r.body,r.interaction??null,r.supersedes??null,
@@ -25,7 +28,8 @@ export function prepareCard(b:ChatBinding,record:StatusRecord){
     if(f.name!==a.name||f.mime!==a.media_type||f.size!==a.size||f.sha256!==a.sha256)throw Error('invalid_file');
    }
    linkFiles(s,b.scope,files,id);
-   return {id,promptIds:activePrompts(b.runtime),recipient:currentRecipient(),scope:b.scope,seq:s.reserve(),original:cardDigest(record),edits:[],
+   const agent=readMember(memberKey(b.runtime.role,'permanent'))?.incarnation;
+   return {id,...(agent?{agent}:{}),promptIds:activePrompts(b.runtime),recipient:currentRecipient(),scope:b.scope,seq:s.reserve(),original:cardDigest(record),edits:[],
     push:{title:pushTitle(b.runtime.role,b.runtime.name),body:pushLabel(record.kind==='question'?'question':'update')}};
   });
  }finally{s.close()}

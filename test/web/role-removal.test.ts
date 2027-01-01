@@ -8,6 +8,7 @@ import { RoleRemovalService } from '../../src/application/role-removal-service.j
 import { agentDir, stateRoot } from '../../src/paths.js';
 import { makeTempSupervisorLauncher, prepareTempSupervisor } from '../../src/temp-lifecycle.js';
 import { writeV2Fixture } from '../v2-fixture.js';
+import { registerMember } from '../../src/supervisor/catalog.js';
 import {
   GENERATED_AGENT_SOURCE_MARKER, recordGeneratedAgentSource,
 } from '../../src/generated-agent-source.js';
@@ -262,17 +263,18 @@ describe('safe web role removal', () => {
   });
 });
 
-it.each(['direct','web'])('queues canonical notification retirement only after authorized %s removal',async(surface)=>{
+it.each([['direct',false],['web',false],['direct',true],['web',true]] as const)('queues canonical notification retirement only after authorized %s removal, by the agent ID when registered (%s)',async(surface,registered)=>{
  const oldOrigin=process.env.OURS_NOTIFICATIONS_ORIGIN,oldToken=process.env.OURS_NOTIFICATIONS_PRODUCER_TOKEN;
  process.env.OURS_NOTIFICATIONS_ORIGIN='http://127.0.0.1:1';process.env.OURS_NOTIFICATIONS_PRODUCER_TOKEN='t'.repeat(40);
  try{
   const {root,service}=fixture(surface==='direct'?'  Worker: {}\n':'  Stable: {}\n');mkdirSync(agentDir('Worker'),{recursive:true});
+  const id=registered?(await registerMember({name:'Worker',kind:'permanent',dir:agentDir('Worker')})).member.incarnation:undefined;
   if(surface==='direct')recordGeneratedAgentSource(agentDir('Worker'),join(root,'fleet.yaml'),join(root,'fleet','agents','Worker.yaml'));
   if(surface==='direct')await service.removeDirect({actor:{kind:'local_control',surface:'cli'},role:'Worker'});
   else await service.removeWeb({role:'Worker',confirmation:'Worker'});
   const dir=join(stateRoot(),'notifications','removed-targets');
   expect(readdirSync(dir)).toHaveLength(1);
-  expect(JSON.parse(readFileSync(join(dir,readdirSync(dir)[0]),'utf8'))).toEqual({target:{kind:'agent',agentId:'Worker'}});
+  expect(JSON.parse(readFileSync(join(dir,readdirSync(dir)[0]),'utf8'))).toEqual({target:{kind:'agent',agentId:'Worker'},...(registered?{instance:id}:{})});
  }finally{
   if(oldOrigin===undefined)delete process.env.OURS_NOTIFICATIONS_ORIGIN;else process.env.OURS_NOTIFICATIONS_ORIGIN=oldOrigin;
   if(oldToken===undefined)delete process.env.OURS_NOTIFICATIONS_PRODUCER_TOKEN;else process.env.OURS_NOTIFICATIONS_PRODUCER_TOKEN=oldToken;
