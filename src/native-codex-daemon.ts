@@ -22,7 +22,7 @@ export class CodexDaemonRecovery {
 
   private authorized(): boolean {
     const current = this.options.authorization();
-    return (this.options.platform ?? process.platform) === 'linux'
+    return ['linux', 'darwin'].includes(this.options.platform ?? process.platform)
       && isAbsolute(this.options.home) && normalize(this.options.home) === this.options.home
       && !!this.grant && !!current && current.grant === this.grant && current.codexHome === this.options.home
       && current.codexSocket === defaultCodexSocket(this.options.home);

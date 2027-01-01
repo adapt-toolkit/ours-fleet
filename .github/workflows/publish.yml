@@ -54,6 +54,22 @@ jobs:
       - run: npm pack --dry-run
         working-directory: integrations/codex/ours-fleet
 
+  # Not a release gate: real launchd and the real Codex daemon on macOS, without signing in to Codex.
+  macos-codex:
+    runs-on: macos-latest
+    name: macOS Codex discovery
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.4'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm install --global @openai/codex@0.180.0
+      - run: node test/native-codex-launchd.integration.mjs
+
   # Bumps all package versions in one [skip ci] commit (each from
   # max(local, npm-published)) and pushes back to main via a GitHub App token.
   # Gated on gates going green.
