@@ -16,7 +16,7 @@ const codexHome = join(root, 'codex'), profile = join(root, 'profile.json'), log
 const label = `network.ours.test.${randomUUID()}`, plist = join(root, `${label}.plist`), domain = `gui/${process.getuid()}`;
 mkdirSync(codexHome, { mode: 0o700 });
 writeFileSync(join(root, 'token'), 'unused\n', { mode: 0o600 });
-writeFileSync(profile, JSON.stringify({ endpoint: 'http://127.0.0.1:9', expectedInstanceId: randomUUID(), credentialPath: join(root, 'token') }), { mode: 0o600 });
+writeFileSync(profile, JSON.stringify({ serverUrl: 'http://127.0.0.1:9', endpoint: 'http://127.0.0.1:9/daemon', expectedInstanceId: randomUUID(), credentialPath: join(root, 'token') }), { mode: 0o600 });
 const env = { PATH: process.env.PATH, HOME: process.env.HOME, OURS_FLEET_HOME: root, OURS_CONFIG: profile, CODEX_HOME: codexHome };
 const cli = (...args) => run(process.execPath, [resolve('dist/cli.js'), 'participation', ...args], { env, timeout: 60_000 });
 const daemon = (...args) => run('codex', ['app-server', 'daemon', ...args], { env, timeout: 90_000 });
