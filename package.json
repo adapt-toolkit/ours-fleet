@@ -1,6 +1,6 @@
 {
   "name": "@ours.network/fleet",
-  "version": "2.6.4",
+  "version": "3.0.0",
   "description": "Harness-agnostic fleet of persistent, identity-bound AI agents. Declarative fleet.yaml, managed native/ACP sessions, supervision, and ours.network messaging.",
   "type": "module",
   "license": "FSL-1.1-Apache-2.0",
@@ -57,9 +57,9 @@
     "@fastify/websocket": "^11.2.0",
     "@libp2p/crypto": "5.2.2",
     "@libp2p/websockets": "10.1.31",
-    "@ours.network/cli": "7.0.0-nightly.4",
-    "@ours.network/mcp": "3.0.0-nightly.8",
-    "@ours.network/sdk": "7.0.0-nightly.4",
+    "@ours.network/cli": "7.0.0",
+    "@ours.network/mcp": "3.0.0",
+    "@ours.network/sdk": "7.0.0",
     "commander": "^12.1.0",
     "fastify": "^5.5.0",
     "libp2p": "3.6.2",
@@ -75,7 +75,7 @@
     "@agentclientprotocol/codex-acp": "2.7.0"
   },
   "devDependencies": {
-    "@ours.network/daemon": "7.0.0-nightly.4",
+    "@ours.network/daemon": "7.0.0",
     "@types/node": "^22.20.4",
     "@types/qrcode": "^1.5.6",
     "@types/ws": "^8.18.1",

@@ -99,7 +99,8 @@ jobs:
     if: needs.version-bump.outputs.bumped == 'true'
     runs-on: ubuntu-latest
     name: Publish to npm
-    timeout-minutes: 15
+    # npm can take several minutes to serve each new version; every package waits for it.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,27 +115,37 @@ jobs:
       # Gates already ran the full suite against the shipping source. The release
       # commit changes versions only, so build its artifacts here without letting
       # npm publish invoke prepublishOnly and rerun the entire suite flakily.
-      - run: npm run build
+      # The commit time keeps the package identical when this job is run again.
+      - run: SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" npm run build
       - name: Publish @ours.network/fleet
         run: |
           bash .github/workflows/scripts/publish-guard.sh stable package.json latest
-          npm publish --access public --ignore-scripts
+          # A rerun continues after the packages that are already published.
+          npm view "$(jq -r '.name + "@" + .version' package.json)" version 2>/dev/null | grep -q . || npm publish --access public --ignore-scripts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Verify the published @ours.network/fleet before the next package
+        run: bash .github/workflows/scripts/verify-published.sh .
       - name: Publish @ours.network/fleet-claude-code
         working-directory: integrations/claude-code
         run: |
           bash ../../.github/workflows/scripts/publish-guard.sh stable package.json latest
-          npm publish --access public
+          # A rerun continues after the packages that are already published.
+          npm view "$(jq -r '.name + "@" + .version' package.json)" version 2>/dev/null | grep -q . || npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Verify the published @ours.network/fleet-claude-code before the next package
+        run: bash .github/workflows/scripts/verify-published.sh integrations/claude-code
       - name: Publish @ours.network/fleet-codex
         working-directory: integrations/codex/ours-fleet
         run: |
           bash ../../../.github/workflows/scripts/publish-guard.sh stable package.json latest
-          npm publish --access public
+          # A rerun continues after the packages that are already published.
+          npm view "$(jq -r '.name + "@" + .version' package.json)" version 2>/dev/null | grep -q . || npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Verify the published @ours.network/fleet-codex before the next package
+        run: bash .github/workflows/scripts/verify-published.sh integrations/codex/ours-fleet
       - name: Summary
         run: |
           echo "Published @ours.network/fleet@${{ needs.version-bump.outputs.cli-version }}, @ours.network/fleet-claude-code@${{ needs.version-bump.outputs.plugin-version }}, and @ours.network/fleet-codex@${{ needs.version-bump.outputs.codex-plugin-version }}." >> "$GITHUB_STEP_SUMMARY"
