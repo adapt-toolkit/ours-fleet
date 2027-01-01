@@ -144,6 +144,47 @@ it('a directory that belongs to no agent is not read; a manually launched tempor
   expect(sent).toEqual([next]); expect(readdirSync(state)).toEqual([launchId + '.json']);
 });
 
+it.each(['permanent', 'temporary'] as const)('a deleted agent\'s queued send never opens the chat of a %s agent that took its name, also on a retry', async kind => {
+  const id = await register(), old = ledger('before'); up = false;
+  const producer = start(); const pending = old.turn('old'); await settle(producer);
+  expect(saved(id).entries.map((entry: any) => entry.id)).toEqual([pending]);
+  old.store.close(); await remove();
+  await registerMember({ name: NAME, kind, dir: agentDir(NAME, kind === 'temporary') });
+  up = true; await producer.drain();
+  expect(sent).toEqual([]); expect(saved(id).entries).toEqual([]);
+});
+
+it('the last completion of an agent that was archived is still delivered while nobody else has its name', async () => {
+  await register(); const old = ledger('before'); up = false;
+  const producer = start(); const last = old.turn('last'); await settle(producer);
+  old.store.close(); await remove(); up = true; await producer.drain();
+  expect(sent).toEqual([last]);
+});
+
+it('an upgrade separates a deleted agent\'s queued sends from the current agent\'s in the same file', async () => {
+  const id = await register(), { turn } = ledger('after', NAME, 4096);
+  const first = turn('first'); for (let n = 0; n < 30; n++) turn('more-' + n);
+  const last = turn('last'), segments = readdirSync(join(dirOf(), '.conversation')).filter(name => name.startsWith('events-')).sort();
+  expect(segments.length).toBeGreaterThan(1);
+  earlierRelease({ segment: segments.at(-1), offset: statSync(segment(segments.length)).size, prompts: [] },
+    [first, `${NAME}:prior:2`, last].map(event => ({ id: event, value: { anchor: { kind: 'fleet-message', messageId: 'm' } }, targetVersion: 1 })));
+  const producer = start(); await settle(producer);
+  expect(sent).toEqual([first, last]); expect(saved(id).entries).toEqual([]);
+  expect(JSON.parse(readFileSync(nameKeyed() + '.stale', 'utf8')).entries).toHaveLength(3);
+});
+
+it('a directory without an agent at startup keeps its boundary only for its own ledger', async () => {
+  // Another agent's ledger replaces it: the new agent's first turn is news.
+  const old = ledger('prior'); old.turn('much-longer-than-the-next-one'); const producer = start();
+  old.store.close(); rmSync(dirOf(), { recursive: true, force: true });
+  await register(); const now = ledger('now'), first = now.turn('new'); await settle(producer);
+  expect(sent).toEqual([first]);
+  // The same ledger gets its agent registered later: its history stays history.
+  const late = ledger('late', 'Late'); late.turn('history'); const second = start(); await settle(second);
+  await register('Late'); const news = late.turn('news'); await settle(second);
+  expect(sent.filter(event => event.startsWith('Late'))).toEqual([news]);
+});
+
 it('removal retires exactly the removed agent\'s state, even when its name is already used again', async () => {
   up = false;
   const before = await register(), old = ledger('before'), producer = start(); old.turn('p'); await settle(producer);

@@ -86,7 +86,7 @@ import { ConversationEventStore } from '../src/session/conversation-store.js';
 import { FleetNotificationProducer } from '../src/notifications/fleet-producer.js';
 import { agentsRoot, agentDir } from '../src/paths.js';
 import { join } from 'node:path';
-import { rmSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 it('never notifies from the journal of a persistent agent, even before its first personal chat', async () => {
   const { home, ready } = await provision();
   const id = 'Existing';
@@ -344,6 +344,23 @@ it('a card closed before its push was confirmed is only resolved once its chat i
     await producer.drain(); await producer.drain();
     expect(fake.requests.map(r => r.path)).toEqual(['/api/v1/resolve']);
     expect(findStatus(card.status_id)).not.toHaveProperty('notification_events');
+  } finally { await producer.close(); }
+});
+
+it('an operation this release does not know is never sent, whatever else the card has pending', async () => {
+  const { first, ready } = await provision();
+  const fake = inbox(), producer = new StatusNotificationProducer(config, () => {}, fake.request, false);
+  try {
+    const card = ask(first.runtime, 'unknown');
+    await producer.drain(); await producer.drain();
+    close(first.runtime, card.status_id);
+    const file = join(stateRoot(), 'statuses', card.author.identity_cid, card.status_id + '.json');
+    const stored = JSON.parse(readFileSync(file, 'utf8')), unknown = { op: 'announce', eventId: `status:${card.status_id}:1`, delivery: 'inbox' };
+    writeFileSync(file, JSON.stringify({ ...stored, notification_events: [unknown, ...stored.notification_events] }));
+    await recreate(ready); fake.requests.length = 0;
+    await producer.drain(); await producer.drain();
+    expect(fake.requests.map(r => r.path)).toEqual(['/api/v1/resolve']);
+    expect(findStatus(card.status_id)!.notification_events).toEqual([unknown]);
   } finally { await producer.close(); }
 });
 

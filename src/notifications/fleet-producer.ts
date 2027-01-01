@@ -88,6 +88,25 @@ function checkpointFits(checkpoint: Checkpoint, writtenAt: number, dir: string, 
   const start = ledgerStart(join(dir, segments[0]));
   return start === undefined || start <= writtenAt + 1000;
 }
+/**
+ * The queued sends whose completed turn is in this ledger. One name-keyed queue could hold a deleted agent's unsent
+ * completions beside its successor's; an event ID is `<name>:<session generation>:<ledger sequence>`.
+ */
+function sendsFrom<T>(entries: T[], dir: string, segments: string[]): T[] {
+  const turnOf = (entry: T) => { const id = (entry as { id?: unknown } | null)?.id; return typeof id === 'string' ? id.slice(id.indexOf(':') + 1) : ''; };
+  const wanted = new Set(entries.map(turnOf)), found = new Set<string>();
+  for (const segment of [...segments].reverse()) {
+    if (found.size === wanted.size) break;
+    for (const line of readFileSync(join(dir, segment), 'utf8').split('\n')) {
+      if (!line.includes('"turn.completed"')) continue;
+      try {
+        const event = JSON.parse(line) as ConversationEventV1, turn = `${event.sessionGeneration}:${event.seq}`;
+        if (event.kind === 'turn.completed' && wanted.has(turn)) found.add(turn);
+      } catch { /* A damaged record proves nothing. */ }
+    }
+  }
+  return entries.filter(entry => found.has(turnOf(entry)));
+}
 /** What failed, without quoting the data: a JSON parse error's own message contains it. */
 const failure = (error: unknown) => error instanceof SyntaxError ? 'invalid JSON' : error instanceof Error ? error.message : String(error);
 
@@ -109,7 +128,7 @@ export class FleetNotificationProducer {
   private stopped = false;
   private readonly failures = new Map<string, number>();
   private readonly logged = new Map<string, { reason: string; at: number }>();
-  private readonly existing = new Map<string, { id?: string; boundary: Checkpoint | null }>();
+  private readonly existing = new Map<string, { id?: string; head?: Buffer; boundary: Checkpoint | null }>();
   private cleanup?: Promise<void>;
   constructor(private readonly roots: string[], private readonly stateDir: string,
     private readonly config: ProducerConfig, private readonly warn: (line: string) => void = () => {},
@@ -138,8 +157,9 @@ export class FleetNotificationProducer {
       try { id = this.identify(roleDir); } catch { /* The scan reports an unreadable record; the boundary is still this moment's. */ }
       try {
         if (!existsSync(dir) || lstatSync(dir).isSymbolicLink()) continue;
-        const segment = this.segments(dir).at(-1);
-        if (segment) this.existing.set(roleDir, {id, boundary:{segment, offset:statSync(join(dir, segment)).size, prompts:[]}});
+        const segments = this.segments(dir), segment = segments.at(-1);
+        // Without an owner's ID, the ledger itself is recognized by its first bytes.
+        if (segment) this.existing.set(roleDir, {id, ...(id ? {} : {head:readAt(join(dir, segments[0]), 0, 1024)}), boundary:{segment, offset:statSync(join(dir, segment)).size, prompts:[]}});
       } catch { this.existing.set(roleDir, {boundary:null}); }
     }
     this.poll();
@@ -225,14 +245,26 @@ export class FleetNotificationProducer {
     if (existsSync(file)) { rmSync(previous); return; }
     const text = readFileSync(previous, 'utf8'), saved = JSON.parse(text);
     if (!saved || !Array.isArray(saved.entries)) throw new Error('Unsupported notification outbox state');
-    if (!saved.checkpoint || checkpointFits(saved.checkpoint, statSync(previous).mtimeMs, join(roleDir, '.conversation'), segments)) {
-      replaceFileAtomically(file, text, 0o600, {}, { durable: true });
-      rmSync(previous);
-      return;
+    const dir = join(roleDir, '.conversation');
+    if (!saved.checkpoint || checkpointFits(saved.checkpoint, statSync(previous).mtimeMs, dir, segments)) {
+      const entries = saved.entries.length ? sendsFrom(saved.entries, dir, segments) : [];
+      replaceFileAtomically(file, JSON.stringify({ ...saved, entries }), 0o600, {}, { durable: true });
+      if (entries.length === saved.entries.length) { rmSync(previous); return; }
     }
-    // Its queued sends are the deleted agent's too; they must not open this agent's chat. Kept on disk, never read again.
+    // What is left is a deleted agent's; it must not open this agent's chat. Kept on disk, never read again.
     renameSync(previous, previous + '.stale');
     this.warn(`Notification state of a deleted agent set aside; ${this.label(roleDir)} now has its own`);
+  }
+  /**
+   * A send opens the chat by name, so it needs that name to be this agent's still. After the agent itself is gone
+   * (a finished mission member is archived) its last completions are delivered only while nobody else has the name.
+   */
+  private ownsName(id: string, roleDir: string): boolean {
+    const name = basename(roleDir);
+    return [...new Set([roleDir, agentDir(name), agentDir(name, true)])].every(dir => {
+      const owner = this.identify(dir);
+      return owner === undefined ? dir === roleDir || !existsSync(dir) : owner === id;
+    });
   }
   private label(roleDir: string): string { return `${basename(dirname(roleDir))}/${basename(roleDir)}`; }
   private outbox(id: string, roleDir: string, segments: string[], journalAllowed: () => boolean): NotificationOutbox {
@@ -243,8 +275,7 @@ export class FleetNotificationProducer {
     outbox = new NotificationOutbox(join(this.stateDir, id + '.json'), this.config,
       async (value, eventId) => ({ eventId, title: `${shownAgentName(roleId, 'Your agent')}: agent completed`, body: 'Your agent finished responding. Open the chat to view the result.',
         ...(value as object), target: { kind: 'agent', agentId: roleId } }), this.warn,
-      // The chat is opened by name: once another agent has the name, this agent's sends have nowhere to go.
-      () => journalAllowed() && [id, undefined].includes(this.identify(roleDir)));
+      () => journalAllowed() && this.ownsName(id, roleDir));
     this.queues.set(id, outbox); this.folders.set(id, roleDir);
     return outbox;
   }
@@ -263,7 +294,7 @@ export class FleetNotificationProducer {
         if (!outbox.checkpoint) {
           const seen = this.existing.get(roleDir);
           // The boundary is this agent's unless another one had the directory at startup.
-          const initial = seen && (seen.id === undefined || seen.id === id) ? seen.boundary : undefined;
+          const initial = seen && (seen.id === id || (!seen.id && (!seen.head || readAt(join(dir, segments[0]), 0, seen.head.length).equals(seen.head)))) ? seen.boundary : undefined;
           if (initial === null) throw Error('Notification startup ledger boundary unavailable');
           // History before the startup boundary is skipped, but the live generation's binding may lie in it:
           // seed it from the role's durable ownership sidecar.
