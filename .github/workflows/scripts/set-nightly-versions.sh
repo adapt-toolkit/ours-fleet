@@ -9,9 +9,10 @@ packages=(
   "integrations/codex/ours-fleet:@ours.network/fleet-codex"
 )
 
-# Nightlies target the next minor after the highest stable @latest in the suite.
+# Nightlies target the next patch after the highest stable version in the suite, so they
+# always sort above the published stable: latest 3.0.1 -> 3.0.2-nightly.N.
 # NIGHTLY_BASE_MAJOR=<M> starts a breaking version line instead: the nightly base
-# becomes max(next minor, <M>.0.0), e.g. latest 2.6.4 + M=3 -> 3.0.0-nightly.N.
+# becomes max(next patch, <M>.0.0), e.g. latest 3.0.1 + M=4 -> 4.0.0-nightly.N.
 base_major="${NIGHTLY_BASE_MAJOR:-}"
 if [[ -n "$base_major" && ! "$base_major" =~ ^[1-9][0-9]*$ ]]; then
   echo "NIGHTLY_BASE_MAJOR must be a positive integer, got '$base_major'" >&2
@@ -24,10 +25,10 @@ for entry in "${packages[@]}"; do
   latest_v="$(npm view "$name" dist-tags.latest 2>/dev/null || echo 0.0.0)"
   base="$(printf '%s\n%s\n%s\n' "$base" "$local_v" "$latest_v" | sed 's/-.*//' | sort -V | tail -1)"
 done
-IFS=. read -r major minor _patch <<<"$base"
-minor_base="${major}.$((minor + 1)).0"
+IFS=. read -r major minor patch <<<"$base"
+nightly_base="${major}.${minor}.$((patch + 1))"
 if [[ -n "$base_major" ]]; then
-  minor_base="$(printf '%s\n%s\n' "$minor_base" "${base_major}.0.0" | sort -V | tail -1)"
+  nightly_base="$(printf '%s\n%s\n' "$nightly_base" "${base_major}.0.0" | sort -V | tail -1)"
 fi
 
 # Choose one collision-free nightly index across all three package histories.
@@ -43,10 +44,10 @@ for entry in "${packages[@]}"; do
       let max=0; for (const version of versions) { const match=String(version).match(re); if (match) max=Math.max(max, Number(match[1])); }
       process.stdout.write(String(max));
     });
-  ' "$minor_base")"
+  ' "$nightly_base")"
   (( index > max_index )) && max_index="$index"
 done
-version="${minor_base}-nightly.$((max_index + 1))"
+version="${nightly_base}-nightly.$((max_index + 1))"
 
 for entry in "${packages[@]}"; do
   dir="${entry%%:*}"

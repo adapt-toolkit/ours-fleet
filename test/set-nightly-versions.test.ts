@@ -49,10 +49,32 @@ esac
 }
 
 describe('set-nightly-versions.sh', () => {
-  it('keeps the next-minor nightly line without NIGHTLY_BASE_MAJOR', () => {
-    const r = run({ latest: '2.6.4', versions: ['2.6.4'] });
+  it('targets the next patch above the published stable', () => {
+    const r = run({ latest: '3.0.1', versions: ['3.0.0-nightly.74', '3.0.0', '3.0.1'] });
     expect(r.status, r.output).toBe(0);
-    expect(r.versions).toEqual(['2.7.0-nightly.1']);
+    expect(r.versions).toEqual(['3.0.2-nightly.1']);
+  });
+
+  it('continues the index of that patch', () => {
+    const r = run({ latest: '3.0.1', versions: ['3.0.1', '3.0.1-nightly.7', '3.0.2-nightly.9', '3.0.2-nightly.10'] });
+    expect(r.status, r.output).toBe(0);
+    expect(r.versions).toEqual(['3.0.2-nightly.11']);
+  });
+
+  it('never falls below a committed version that npm does not serve yet', () => {
+    const r = run({ latest: '2.6.3', versions: [] });
+    expect(r.status, r.output).toBe(0);
+    expect(r.versions).toEqual(['2.6.5-nightly.1']);
+  });
+
+  it('a breaking line left set after its stable release still sorts above that release', () => {
+    const r = run({ latest: '3.0.0', versions: ['3.0.0-nightly.74', '3.0.0'], baseMajor: '3' });
+    expect(r.status, r.output).toBe(0);
+    expect(r.versions).toEqual(['3.0.1-nightly.1']);
+  });
+
+  it('the release workflow starts no breaking line', () => {
+    expect(readFileSync(resolve('.github/workflows/publish.yml'), 'utf8')).not.toContain('NIGHTLY_BASE_MAJOR');
   });
 
   it('starts the 3.0.0-nightly.N line over latest 2.6.4 with NIGHTLY_BASE_MAJOR=3', () => {
