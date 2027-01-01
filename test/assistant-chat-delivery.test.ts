@@ -27,7 +27,7 @@ import { publish } from '../src/assistant-chat/tools.js';
 it('persists authenticated input before admission, isolates scope and denies raw output',async()=>{
  const b=enable();
  const services={repository:{list:async()=>[{id:'Assistant'}],get:async()=>({id:'Assistant'}),stateDir:()=>runtime.dir},
-  session:async()=>({describe:async()=>({features:['generation_bound_prompts','idle_bound_prompts','targeted_voice_interrupt']}),conversationPage:async()=>({snapshot:{sessionGeneration:'g1'},events:[{text:'PRIVATE-TRACE'}]})})} as any;
+  session:async()=>({readFileReference:async()=>({name:'report.md',mime:'text/markdown',size:6,data:Buffer.from('REPORT').toString('base64')}),describe:async()=>({snapshot:{alive:true,readiness:'idle',backend:'acp',sessionId:'s1',generation:'g1'},features:['generation_bound_prompts','idle_bound_prompts','targeted_voice_interrupt']}),conversationPage:async()=>({snapshot:{sessionGeneration:'g1'},events:[{text:'PRIVATE-TRACE'}]})})} as any;
  const boundary={origin:'http://127.0.0.1:49273',host:'127.0.0.1:49273'};
  const dir=join(home,'auth');mkdirSync(dir);
  const server=await buildWebServer(services,boundary,{auth:new WebAuth(boundary.origin,boundary.host,Date.now,new TrustedDeviceStore(dir))});
@@ -47,6 +47,11 @@ it('persists authenticated input before admission, isolates scope and denies raw
   expect((await get('/api/v1/roles/Assistant/conversation')).statusCode).toBe(403);
   expect((await get('/api/v1/roles/Assistant/voice-capabilities')).json()).toEqual({supported:true,scopeToken:b.scope,sessionGeneration:'g1'});
   expect((await app.inject({method:'POST',url:'/api/v1/roles/Assistant/live-presence',headers,payload:{expectedSessionGeneration:'g1'}})).statusCode).toBe(403);
+  expect((await get('/api/v1/assistant-chat/capabilities')).json()).toMatchObject({mode:'personal',canOpenFiles:true});
+  const fileRead=(scopeToken?:string)=>app.inject({method:'POST',url:'/api/v1/roles/Assistant/files/read',headers,payload:{path:'/home/me/report.md',scopeToken}});
+  expect((await fileRead(b.scope)).body).toBe('REPORT');
+  expect((await fileRead()).statusCode).toBe(403);
+  expect((await fileRead('other')).statusCode).toBe(403);
   expect((await get('/api/v1/previews?ids=Assistant')).body).not.toContain('PRIVATE-TRACE');
   expect((await get(url)).body).not.toContain('PRIVATE-TRACE');
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','pause');

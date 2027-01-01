@@ -1,4 +1,5 @@
 import {recordGreeting} from './welcome.js';
+import {hostFileLinks} from './guidance.js';
 import {linkRecovery} from './reply-recovery.js';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { FileDeliveryInput, DeliveredFile } from '../file-delivery/types.js';
@@ -43,7 +44,7 @@ export function registerChatTools(server:McpServer,bind:()=>ChatBinding|undefine
  const initial=bind();
  if(initial?.personalText && initial.agentFence){
   server.registerTool('fleet_agent_reply_text',{
-   description:'Send plain text to the Owner in your own personal chat. Reuse the same request_key only for retries. Each new message notifies.',
+   description:'Send plain text to the Owner in your own personal chat. Reuse the same request_key only for retries. Each new message notifies. '+hostFileLinks,
    inputSchema:z.strictObject({
     request_key:z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/),
     text:z.string().max(16384).refine(t=>!!t.trim() && Buffer.byteLength(t)<=16384),
@@ -57,7 +58,7 @@ export function registerChatTools(server:McpServer,bind:()=>ChatBinding|undefine
   }));
  }
  server.registerTool('fleet_assistant_publish',{
-  description:'Publish one personal message to the Owner, also proactively. Each new message notifies. Reuse the same request_key on retries. Final responses are private.',
+  description:'Publish one personal message to the Owner, also proactively. Each new message notifies. Reuse the same request_key on retries. Final responses are private. '+hostFileLinks,
   inputSchema:{request_key:z.string(),text:z.string().optional(),attachment_ids:z.array(z.string()).optional()}
  },input=>run(b=>publish(b,input)));
  server.registerTool('fleet_assistant_edit_card',{
