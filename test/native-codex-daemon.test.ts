@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CodexDaemonRecovery, type CodexDaemonGrant, type CodexDaemonOptions } from '../src/native-codex-daemon.js';
 import { withCodex } from '../src/native-codex-wake.js';
+import { serveCodex } from '../src/native-participation-cli.js';
 
 const home = '/private/codex-profile';
 const socket = `${home}/app-server-control/app-server-control.sock`;
@@ -93,11 +94,41 @@ it('honors stop and revocation without stopping the shared provider daemon', asy
   } finally { vi.useRealTimers(); }
 });
 
-it('does not perform Linux daemon recovery on another platform', async () => {
+it('starts and recovers the authorized default daemon on macOS within the same grant and retry limits', async () => {
+  let grant: CodexDaemonGrant | undefined = { grant: 'g', codexSocket: socket, codexHome: home };
+  let now = 0;
+  const run = vi.fn(async () => { throw Error('start failed'); });
+  const recovery = new CodexDaemonRecovery({ authorization: () => grant, home, platform: 'darwin', now: () => now, run });
+  await expect(recovery.start()).rejects.toThrow('start failed');
+  expect(run.mock.calls[0]).toMatchObject(['codex', ['app-server', 'daemon', 'start'], { timeout: 30_000, env: { CODEX_HOME: home } }]);
+  await recovery.recover(missing); expect(run).toHaveBeenCalledTimes(2);
+  now = 29_999; await recovery.recover(missing); expect(run).toHaveBeenCalledTimes(2);
+  now = 30_000; await recovery.recover(refused); expect(run).toHaveBeenCalledTimes(3);
+  now = 10_000_000;
+  for (const denied of [undefined, { grant: 'replaced', codexSocket: socket, codexHome: home }, { grant: 'g', codexSocket: '/custom.sock', codexHome: home }, { grant: 'g', codexSocket: socket }]) {
+    grant = denied;
+    expect(await recovery.start()).toBe(false); expect(await recovery.recover(missing)).toBe(false);
+  }
+  expect(run).toHaveBeenCalledTimes(3);
+});
+
+it('does not start a daemon on an unsupported platform', async () => {
   const run = vi.fn(async () => {});
-  const recovery = new CodexDaemonRecovery({ authorization: () => ({ grant: 'g', codexSocket: socket, codexHome: home }), home, platform: 'darwin', run });
+  const recovery = new CodexDaemonRecovery({ authorization: () => ({ grant: 'g', codexSocket: socket, codexHome: home }), home, platform: 'win32', run });
   expect(await recovery.start()).toBe(false); expect(await recovery.recover(missing)).toBe(false);
   expect(run).not.toHaveBeenCalled();
+});
+
+it('discovery without a Codex grant fails in a terminal and under systemd, and stops cleanly under the installed LaunchAgent', async () => {
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    for (const grant of [undefined, { grant: 'claude-only' }]) {
+      const store = { authorization: () => grant } as unknown as Parameters<typeof serveCodex>[0];
+      await expect(serveCodex(store, {})).rejects.toThrow('Enable participation with --codex first.');
+      await expect(serveCodex(store, { OURS_FLEET_LAUNCH_AGENT: '1' })).resolves.toBeUndefined();
+    }
+    expect(error).toHaveBeenCalledTimes(2);
+  } finally { error.mockRestore(); }
 });
 
 it.skipIf(process.platform !== 'linux')('recognizes actual absent and refused sockets from the public provider transport', async () => {

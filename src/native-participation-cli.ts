@@ -124,20 +124,34 @@ export function claudeNativeHooks(executable: string, entry: string) {
   } };
 }
 
-async function serveCodex(store: NativeParticipation): Promise<void> {
+/**
+ * launchd can only restart a job after every failed exit, so a job whose grant was revoked would be restarted forever.
+ * The installer's LaunchAgent sets OURS_FLEET_LAUNCH_AGENT=1: there a missing Codex grant is a clean stop.
+ */
+export async function serveCodex(store: NativeParticipation, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const grant = store.authorization();
-  if (!grant?.codexSocket) throw new Error('Enable participation with --codex first.');
+  if (!grant?.codexSocket) {
+    const message = 'Enable participation with --codex first.';
+    if (env.OURS_FLEET_LAUNCH_AGENT !== '1') throw new Error(message);
+    console.error(message);
+    return;
+  }
   const recovery = new CodexDaemonRecovery({ authorization: () => store.authorization(), home: defaultCodexHome(),
     log: line => console.error(line) });
   const workers = new Map<string, {task:Promise<void>;controller:AbortController}>();
   const retryAfter = new Map<string,number>();
+  let waiting: string | undefined;
   while (store.authorization()?.grant === grant.grant) {
     let ids: string[];
     try {
       ids = await listLoadedCodexThreads(grant.codexSocket,(id,metadata)=>store.setMetadata('codex',id,metadata));
       recovery.connected();
+      waiting = undefined;
     } catch (error) {
-      console.error('Waiting for the Codex App Server:', (error as Error).message);
+      const reason = (error as Error).message;
+      // A LaunchAgent logs to a plain file that nothing rotates: say why it waits once, not every 2.5 seconds.
+      if (env.OURS_FLEET_LAUNCH_AGENT !== '1' || reason !== waiting) console.error('Waiting for the Codex App Server:', reason);
+      waiting = reason;
       await recovery.recover(error);
       await sleep(2500);
       continue;

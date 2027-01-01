@@ -121,6 +121,12 @@ once before discovery at login. It uses the supported, idempotent
 process. Startup failure is reported rather than silently accepting a working
 connection.
 
+On macOS, installer setup uses one user LaunchAgent, `network.ours.native-codex`,
+which runs `participation serve-codex` at login. Discovery itself starts a missing
+authorized default daemon, so there is no separate startup job. launchd restarts the
+job after a failure; without a Codex grant the job stops cleanly instead of being
+restarted repeatedly.
+
 While that same grant remains active, discovery can retry an absent or refused
 default socket with a bounded daemon start (30-second command limit; retry delays
 30 seconds, then doubling to at most ten minutes). A successful provider read
