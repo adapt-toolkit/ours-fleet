@@ -48,8 +48,12 @@ const loopback = (url: URL) => ['127.0.0.1', '[::1]', 'localhost'].includes(url.
 /**
  * True only for the notification service of the workspace installed on this computer. The installer provisions the
  * instance-bound credential for a local client alone; a loopback address by itself can be a tunnel to another computer.
+ * Only a literal address counts: `localhost` is a name that something else may resolve.
  */
-export const localService = (config: ProducerConfig) => !!config.expectedInstanceId && loopback(new URL(config.origin));
+export function localService(config: ProducerConfig): boolean {
+  const url = new URL(config.origin);
+  return !!config.expectedInstanceId && url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname);
+}
 export function producerConfig(env: NodeJS.ProcessEnv = process.env, profile: () => ProfileLocation | undefined = defaultProfile,
   warn: (message: string) => void = () => {}): ProducerConfig | undefined {
   const origin = env.OURS_NOTIFICATIONS_ORIGIN, token = env.OURS_NOTIFICATIONS_PRODUCER_TOKEN;
