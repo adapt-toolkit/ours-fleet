@@ -108,7 +108,8 @@ it('tells a service on this computer what was read directly, even when a proxy i
     expect(fetched).not.toHaveBeenCalled(); expect(proxy.seen).toEqual([]);
     // The task producer sends its texts with fetch, but what was read only directly.
     restore?.();
-    producer = new TaskNotificationProducer(local, () => {});
+    // As the manager creates it: with the global fetch given explicitly.
+    producer = new TaskNotificationProducer(local, () => {}, fetch);
     await vi.waitFor(() => expect(service.seen.some(([, body]) => body.includes('entry-1'))).toBe(true), { timeout: 4000 });
     acknowledgeTaskProgress(task.task_id, ['entry-1']);
     await vi.waitFor(() => expect(service.seen.some(([url, body]) => url.endsWith('/resolve') && body.includes('entry-1'))).toBe(true), { timeout: 4000 });

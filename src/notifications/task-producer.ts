@@ -18,12 +18,10 @@ export class TaskNotificationProducer {
   private readonly shutdown = new AbortController();
   private bootstrapAttempted = false;
   private readonly read: ReadPushes;
-  private readonly request: typeof fetch;
   constructor(private readonly config: ProducerConfig, private readonly warn: (line: string) => void = () => {},
-    request?: typeof fetch,
+    private readonly request: typeof fetch = fetch,
     /** Existing tasks and their layout room CIDs, registered once per start before own-room OFF can be chosen. */
     private readonly missions?: { tasks: () => TaskRecord[]; layoutRooms: (task: TaskRecord) => string[] }) {
-    this.request = request ?? fetch;
     this.read = new ReadPushes(config, request);
     // Subscribe before startup replay: a commit while fetch is pending needs a second pass.
     observeFleetResources({ retryWatchFailures: true, paths: [tasksDir()], roots: [] }, state => {
