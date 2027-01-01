@@ -1,9 +1,10 @@
 import { observeFleetResources } from '../application/resource-observer.js';
 import { tasksDir } from '../rooms-tasks/task-state.js';
-import { acknowledgeTaskNotification, convertRetiredTaskNotifications, pendingTaskNotifications } from '../rooms-tasks/task-state.js';
+import { acknowledgeTaskNotification, contributionEventRead, convertRetiredTaskNotifications, pendingTaskNotifications } from '../rooms-tasks/task-state.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
 import { bootstrapMissionRooms, drainMissionCleanup } from './mission-ownership.js';
 import type { ProducerConfig } from './outbox.js';
+import { ReadPushes, RETRY_MS } from './read-pushes.js';
 
 /** The Fleet manager owns this sender even when the web console is stopped.
  * Events are already durable in their owning task commit, so no second outbox
@@ -16,10 +17,12 @@ export class TaskNotificationProducer {
   private stopped = false;
   private readonly shutdown = new AbortController();
   private bootstrapAttempted = false;
+  private readonly read: ReadPushes;
   constructor(private readonly config: ProducerConfig, private readonly warn: (line: string) => void = () => {},
     private readonly request: typeof fetch = fetch,
     /** Existing tasks and their layout room CIDs, registered once per start before own-room OFF can be chosen. */
     private readonly missions?: { tasks: () => TaskRecord[]; layoutRooms: (task: TaskRecord) => string[] }) {
+    this.read = new ReadPushes(config, request);
     // Subscribe before startup replay: a commit while fetch is pending needs a second pass.
     observeFleetResources({ retryWatchFailures: true, paths: [tasksDir()], roots: [] }, state => {
       if (state.health !== 'healthy') this.warn('Task notification observation unavailable; committed events retained');
@@ -56,6 +59,7 @@ export class TaskNotificationProducer {
       try { await bootstrapMissionRooms(this.config, this.missions.tasks, this.missions.layoutRooms, this.request); }
       catch { this.warn('Mission room registration failed; own-room message preference may be unavailable'); }
     }
+    if (await this.read.cancel(ids => ids.filter(contributionEventRead), this.shutdown.signal)) this.retry(RETRY_MS);
     const pending = pendingTaskNotifications(this.warn);
     if (!pending.length) return;
     const start = this.offset % pending.length;
@@ -84,6 +88,7 @@ export class TaskNotificationProducer {
               break;
             }
             acknowledgeTaskNotification(task.taskId, event.eventId);
+            if (/^task:[^:]+:(?:progress|review):/.test(event.eventId)) this.read.accepted(event.eventId);
           } catch {
             this.warn('Task notification delivery pending; committed event retained');
             break;

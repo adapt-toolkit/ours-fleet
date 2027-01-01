@@ -93,6 +93,8 @@ export class ChatStore {
    attach?.(id);
    const payload=owner?{commandId:'assistant:'+id,text:prompt??text,...(reference?{reference}:{})}:{
     eventId:'assistant:'+id,delivery:'push-only',title:pushTitle(input.agentId,input.agentName),body:pushLabel('message'),
+    // The producer may replace the label with the text. Pushes queued before this marker existed stay as committed.
+    ...(text.trim()?{preview:true}:{}),
     target:{kind:'agent',agentId:input.agentId??'Assistant'},anchor:{kind:'fleet-message',messageId:id}
    };
    this.db.prepare('INSERT INTO jobs(id,scope,kind,payload,recipient) VALUES(?,?,?,?,?)').run(id,scope,owner?(reference?'channel_owner':'owner'):'push',JSON.stringify(payload),owner?null:currentRecipient());

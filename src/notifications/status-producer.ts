@@ -18,6 +18,12 @@ const clip = (text: string, max: number) => {
   return out + '…';
 };
 
+/** Lines that have text, without Markdown heading, quote and list markers. */
+const plainLines = (text: string) => text.split('\n')
+  .map(line => line.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, '').trim()).filter(Boolean);
+/** The beginning of a chat message on one line; empty when nothing in it can be shown. */
+export const messagePreview = (text: string) => clip(plainLines(text).join(' '), PUSH_BODY_MAX);
+
 /** Push text from the kind's template: the agent's name and the status title; the body's first line as a preview. */
 export function statusPush(status: StatusRecord): { title: string; body: string } {
   const agent = status.author.display_name ?? status.author.role;
@@ -25,8 +31,7 @@ export function statusPush(status: StatusRecord): { title: string; body: string 
     return {title:agent,body:'Permission requested'};
   const template = statusKind(status.kind)?.push ?? '<Agent>: <title>';
   const title = clip(template.replace('<Agent>', agent).replace('<title>', status.title).replace('<Mission>', status.task_id ?? ''), PUSH_TITLE_MAX);
-  const line = status.body.split('\n').map(text => text.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, '').trim()).find(Boolean);
-  return { title, body: clip(line ?? 'Open the feed', PUSH_BODY_MAX) };
+  return { title, body: clip(plainLines(status.body)[0] ?? 'Open the feed', PUSH_BODY_MAX) };
 }
 
 /** The `/api/v1/send` or `/api/v1/resolve` request for one pending event. */

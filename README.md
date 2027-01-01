@@ -2187,6 +2187,10 @@ The installer binds a provisioned notification producer to its server URL and ex
 
 With a manually configured `OURS_NOTIFICATIONS_ORIGIN` and `OURS_NOTIFICATIONS_PRODUCER_TOKEN`, Fleet has no installation ID to verify the recipient. Changing either value leaves earlier sends and resolutions queued for their original credentials. Restore the original binding to drain them before rotating a manually supplied token. HTTP 400 and 409 pause the affected event until the next manager start. Other messages can still go out.
 
+A push for a personal chat message shows the beginning of its text (up to 200 characters) when the notification service belongs to the Ours workspace installed on the same computer as Fleet and its address is `http://127.0.0.1` or `http://[::1]`. Fleet connects to it directly, never through a configured proxy. That service keeps the preview in its private state file and encrypts it for the browser, so the browser's push provider cannot read it; the device may show it on its lock screen. With a service on another computer, at any other address or configured manually, Fleet sends only "New message". Pushes for questions and updates in the personal chat keep their fixed labels.
+
+While the owner uses the App on one device, the notification service can hold pushes for their other devices. When a personal chat message, a Progress entry or a To review request is read meanwhile, Fleet cancels its push. Fleet remembers which pushes to cancel only until the manager restarts: after a restart a held push can still arrive although its message was read.
+
 ### Switch the managed Assistant conversation
 
 The owner talks to every persistent agent, including Assistant, in its personal chat. It holds the owner's messages and what the agent publishes: answers, files and cards. Startup messages, tool activity and reasoning stay in Fleet's internal session records and are never shown there. Temporary, native and mission sessions keep their session view.
