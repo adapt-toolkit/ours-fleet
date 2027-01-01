@@ -154,6 +154,20 @@ it.each(['permanent', 'temporary'] as const)('a deleted agent\'s queued send nev
   expect(sent).toEqual([]); expect(saved(id).entries).toEqual([]);
 });
 
+it.each(['unregistered', 'with an unreadable record'])('a directory of the same name %s holds the earlier agent\'s send until its owner is known', async how => {
+  const id = await register(), old = ledger('before'); up = false;
+  const producer = start(); const pending = old.turn('old'); await settle(producer);
+  old.store.close(); await remove(); mkdirSync(dirOf(), { recursive: true });
+  const record = join(home, '.ours-fleet', 'supervisor', 'members', memberKey(NAME, 'temporary') + '.json');
+  if (how !== 'unregistered') writeFileSync(record, '{');
+  up = true; const lines = warnings.length; await producer.drain(); await producer.drain();
+  // Neither sent into an unknown agent's chat nor lost, and waiting is not reported as a failure every time.
+  expect(sent).toEqual([]); expect(saved(id).entries.map((entry: any) => entry.id)).toEqual([pending]);
+  expect(warnings.slice(lines).filter(line => line.includes('delivery pending'))).toEqual([]);
+  if (how === 'unregistered') { rmSync(dirOf(), { recursive: true }); await producer.drain(); expect(sent).toEqual([pending]); }
+  else { rmSync(record); await register(); await producer.drain(); expect(sent).toEqual([]); expect(saved(id).entries).toEqual([]); }
+});
+
 it('the last completion of an agent that was archived is still delivered while nobody else has its name', async () => {
   await register(); const old = ledger('before'); up = false;
   const producer = start(); const last = old.turn('last'); await settle(producer);

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { appendFileSync, mkdirSync, mkdtempSync, openSync, readdirSync, statSync, lstatSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -132,9 +133,41 @@ it('a cold start seeds a live generation binding from the durable sidecar, not t
   await vi.advanceTimersByTimeAsync(20);
   const queue=f.queues().get(fixtureInstance('Role0'));expect(queue.entries[0].value.taskId).toBe(task);
 });
+it('checks earlier queued sends against the ledger one bounded batch per turn, and lets other roles work meanwhile',async()=>{
+  const f=fixture();await f.producer.close();
+  const conversation=join(f.root,'Role0','.conversation');
+  const filler=(seq:number)=>JSON.stringify({schemaVersion:1,roleId:'Role0',sessionGeneration:'g',kind:'message.chunk',seq,text:'x'.repeat(50_000)})+'\n';
+  const turn=(seq:number)=>f.event('Role0',seq,'turn.completed');
+  // One record larger than a batch, and turns on both sides of it, over two segments of about 3 MiB in all.
+  f.write('Role0',turn(1)+Array.from({length:30},(_,n)=>filler(n+2)).join('')+JSON.stringify({kind:'message.chunk',text:'y'.repeat(600_000)})+'\n'+turn(40));
+  f.write('Role0',Array.from({length:20},(_,n)=>filler(n+41)).join('')+turn(70),2);
+  f.write('Other',f.event('Other',1));
+  const state=join(f.home,'outboxes'),legacy=join(state,createHash('sha256').update(join(f.root,'Role0')).digest('hex')+'.json');mkdirSync(state,{recursive:true});
+  const ids=['Role0:g:1','Role0:g:40','Role0:g:70','Role0:deleted:2'];
+  writeFileSync(legacy,JSON.stringify({entries:ids.map(id=>({id,value:{},targetVersion:1})),checkpoint:{segment:'events-000002.jsonl',offset:statSync(f.ledger('Role0',2)).size,prompts:[]}}));
+  const sizes:number[]=[],allocate=vi.spyOn(Buffer,'alloc').mockImplementation(((size:number)=>{sizes.push(size);return Buffer.from(new Uint8Array(size).buffer);}) as any);
+  vi.mocked(readFileSync).mockClear();
+  const has=(producer:any,role:string)=>producer.queues.has(fixtureInstance(role)),batches:number[]=[];let otherFirst=false;
+  const original=(FleetNotificationProducer.prototype as any).flush;
+  const flush=vi.spyOn(FleetNotificationProducer.prototype as any,'flush').mockImplementation(function(this:any){
+    const before=sizes.length;original.call(this);batches.push(sizes.slice(before).filter(size=>size===256*1024).length);
+    otherFirst||=has(this,'Other')&&!has(this,'Role0');
+  });
+  try{
+    const producer=new FleetNotificationProducer([f.root],state,{origin:'http://127.0.0.1:1',token:'x'.repeat(40)},undefined,fixtureInstance);close.push(()=>producer.close());
+    const queues=(producer as any).queues as Map<string,any>;
+    for(let n=0;n<200&&!has(producer,'Role0');n++)await vi.advanceTimersByTimeAsync(1);
+    // About 3 MiB in at least twelve batches, never more than four of them without yielding.
+    expect(batches.reduce((sum,count)=>sum+count,0)).toBeGreaterThanOrEqual(12);expect(Math.max(...batches)).toBeLessThanOrEqual(4);
+    expect(otherFirst).toBe(true);expect(Math.max(...sizes)).toBeLessThanOrEqual(256*1024);
+    expect(vi.mocked(readFileSync).mock.calls.filter(([path])=>String(path).startsWith(conversation+'/events-'))).toEqual([]);
+    expect(queues.get(fixtureInstance('Role0')).entries.map((entry:any)=>entry.id)).toEqual(ids.slice(0,3));
+    expect(JSON.parse(readFileSync(legacy+'.stale','utf8')).entries).toHaveLength(4);
+  }finally{allocate.mockRestore();flush.mockRestore();}
+});
 for(const rotate of [false,true])it(`retains the startup EOF boundary for a deferred existing role, rotation=${rotate}`,async()=>{
   const f=fixture(8,true);
-  const role=Array.from({length:8},(_,n)=>'Role'+n).find(name=>!f.queues().has(join(f.root,name)))!;
+  const role=Array.from({length:8},(_,n)=>'Role'+n).find(name=>!f.queues().has(fixtureInstance(name)))!;
   expect(role,'the completion must arrive before this existing role is initialized').toBeDefined();
   const later=f.event(role,3,'prompt.admitted')+f.event(role,4,'turn.completed');
   const file=rotate?f.write(role,later,2):f.ledger(role);
