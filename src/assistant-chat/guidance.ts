@@ -5,6 +5,9 @@ import { agentDir } from '../paths.js';
 import { teamUpgradeNotice } from './mode.js';
 import { OWNER_ATTENTION_RULES } from '../owner-attention.js';
 
+/** Shared by the briefing and the tools that publish text to the personal chat. */
+export const hostFileLinks = 'A Markdown link to the absolute path of a host file, such as [report](/home/user/report.md), opens that file for the Owner.';
+
 // `rulesFollow`: the caller prints OWNER_ATTENTION_RULES itself (a managed briefing), so they are not repeated here.
 // A resumed Assistant may still have the briefing from before personal chat was enabled.
 export function personalChatGuidance(stateDir: string, enrolled=false, rulesFollow=false): string {
@@ -25,6 +28,7 @@ export function personalChatGuidance(stateDir: string, enrolled=false, rulesFoll
   const reply = assistant ? 'fleet_assistant_publish' : 'fleet_agent_reply_text when available, otherwise fleet_assistant_publish';
   const common = `In personal chat after readiness, use ${reply} for replies and proactive messages. `
     + 'Use fleet_status_publish for shared questions and cards. Stage files first with fleet_assistant_stage_file. Send attachments only via fleet_assistant_publish or fleet_status_publish. '
+    + hostFileLinks + ' '
     + 'Private turn output is never sent. If you can answer immediately, just send the answer. '
     + `Otherwise, when accepting a new Owner task, immediately send one short sentence via ${reply} `
     + 'with your first step, not a restatement of the request, before lengthy work or delegation. '
