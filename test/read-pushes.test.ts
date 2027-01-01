@@ -1,5 +1,7 @@
 import { agentId } from './fixtures/agent-id.mjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -77,3 +79,39 @@ it('tries again after an outage, and gives up on a service that cannot cancel', 
   expect(await pushes.cancel(ids => ids, signal)).toBe(false);
   expect(calls).toHaveLength(2);
 });
+
+it('tells a service on this computer what was read directly, even when a proxy is configured', async () => {
+  const listen = async () => {
+    const seen: [string, string][] = [];
+    const server = http.createServer(async (req, res) => {
+      let body = ''; for await (const chunk of req) body += chunk;
+      seen.push([req.url!, body]); res.end(JSON.stringify({ id: 'ok' }));
+    });
+    server.on('connect', (req, socket) => { seen.push([req.url!, '']); socket.destroy(); });
+    await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+    return { seen, port: (server.address() as AddressInfo).port, close: () => new Promise(done => { server.closeAllConnections(); server.close(done); }) };
+  };
+  const service = await listen(), proxy = await listen();
+  // Node releases without this function cannot be switched at run time; there the direct path alone is checked.
+  const useProxy = (http as any).setGlobalProxyFromEnv as undefined | ((env: Record<string, string>) => () => void);
+  const restore = useProxy?.({ http_proxy: `http://127.0.0.1:${proxy.port}` });
+  const local = { origin: `http://127.0.0.1:${service.port}/notifications`, token: 't'.repeat(40), gatewayCredential: 'c', expectedInstanceId: 'i' };
+  const fetched = vi.fn(fetch); vi.stubGlobal('fetch', fetched);
+  const task = createTask({ title: 'Work', brief: 'b' });
+  const entry = { id: 'entry-1', at: new Date().toISOString(), author: { kind: 'agent', role: 'A' }, text: 'Done' };
+  updateTaskContribution(task.task_id, record => { record.progress = [entry as any]; return { value: null, changed: true }; });
+  let producer: TaskNotificationProducer | undefined;
+  try {
+    const pushes = new ReadPushes(local); pushes.accepted('one');
+    expect(await pushes.cancel(ids => ids, signal)).toBe(false);
+    expect(service.seen).toContainEqual(['/notifications/api/v1/resolve', '{"eventIds":["one"]}']);
+    expect(fetched).not.toHaveBeenCalled(); expect(proxy.seen).toEqual([]);
+    // The task producer sends its texts with fetch, but what was read only directly.
+    restore?.();
+    producer = new TaskNotificationProducer(local, () => {});
+    await vi.waitFor(() => expect(service.seen.some(([, body]) => body.includes('entry-1'))).toBe(true), { timeout: 4000 });
+    acknowledgeTaskProgress(task.task_id, ['entry-1']);
+    await vi.waitFor(() => expect(service.seen.some(([url, body]) => url.endsWith('/resolve') && body.includes('entry-1'))).toBe(true), { timeout: 4000 });
+    expect(fetched.mock.calls.filter(([url]) => String(url).endsWith('/resolve'))).toEqual([]);
+  } finally { await producer?.close(); restore?.(); await service.close(); await proxy.close(); }
+}, 15_000);

@@ -1,4 +1,5 @@
-import type { ProducerConfig } from './outbox.js';
+import { postLocal } from './local-request.js';
+import { localService, type ProducerConfig } from './outbox.js';
 
 const MAX_TRACKED = 1000, MAX_BATCH = 64;
 export const RETRY_MS = 5000;
@@ -11,7 +12,7 @@ export const RETRY_MS = 5000;
 export class ReadPushes {
   private readonly events = new Set<string>();
   private after = 0;
-  constructor(private readonly config: ProducerConfig, private readonly post: typeof fetch = (...args) => fetch(...args)) {}
+  constructor(private readonly config: ProducerConfig, private readonly post?: typeof fetch) {}
   accepted(eventId: string): void {
     this.events.add(eventId);
     if (this.events.size > MAX_TRACKED) this.events.delete(this.events.values().next().value!);
@@ -24,12 +25,15 @@ export class ReadPushes {
     if (Date.now() < this.after) return true;
     this.after = Date.now() + RETRY_MS;
     try {
-      const response = await this.post(this.config.origin + '/api/v1/resolve', { method: 'POST', redirect: 'error',
+      const url = this.config.origin + '/api/v1/resolve', init = {
         signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
         headers: { ...(this.config.gatewayCredential
           ? { 'X-Ours-Api-Token': this.config.gatewayCredential, 'X-Ours-Notifications-Producer': this.config.token }
-          : { Authorization: `Bearer ${this.config.token}` }), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ eventIds }) });
+          : { Authorization: `Bearer ${this.config.token}` }), 'Content-Type': 'application/json' } as Record<string, string>,
+        body: JSON.stringify({ eventIds }) };
+      // Like the messages themselves, what was read stays off any proxy configured for fetch.
+      const response = localService(this.config) && !this.post ? await postLocal(url, init)
+        : await (this.post ?? fetch)(url, { method: 'POST', redirect: 'error', ...init });
       await response.body?.cancel();
       // 400: an earlier service, which holds nothing and resolves only status events.
       if (!response.ok && response.status !== 400) return true;
