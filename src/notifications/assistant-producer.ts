@@ -1,5 +1,6 @@
 import { localService, type ProducerConfig } from './outbox.js';
 import { postLocal } from './local-request.js';
+import { ReadPushes } from './read-pushes.js';
 import { messagePreview } from './status-producer.js';
 import { recipient } from './personal-recipient.js';
 import { existsSync } from 'node:fs';
@@ -19,14 +20,14 @@ function request(s:ChatStore,scope:string,id:string,payload:Record<string,unknow
  const row=s.db.prepare('SELECT text FROM entries WHERE scope=? AND id=?').get(scope,id);
  return {...event,body:messagePreview(String(row?.text??''))||event.body};
 }
-export async function drainChatPush(s:ChatStore,config:ProducerConfig,post?:typeof fetch,signal?:AbortSignal){
+export async function drainChatPush(s:ChatStore,config:ProducerConfig,post?:typeof fetch,signal?:AbortSignal,accepted?:(eventId:string)=>void){
  const scopes=s.db.prepare("SELECT DISTINCT scope FROM jobs WHERE kind='push' AND (due<=? OR (recipient<>? AND error IS NULL))").all(Date.now(),recipient(config));
  for(const row of scopes){
   if(signal?.aborted)return;
-  await drainScope(s,{scope:String(row.scope)},config,post,signal);
+  await drainScope(s,{scope:String(row.scope)},config,post,signal,accepted);
  }
 }
-async function drainScope(s:ChatStore,b:{scope:string},config:ProducerConfig,post:typeof fetch|undefined,signal?:AbortSignal){
+async function drainScope(s:ChatStore,b:{scope:string},config:ProducerConfig,post:typeof fetch|undefined,signal?:AbortSignal,accepted?:(eventId:string)=>void){
  const key=recipient(config);
  const updateDelay=(change:()=>unknown)=>{
   const wasDelayed=s.delayed(b.scope);
@@ -63,7 +64,7 @@ async function drainScope(s:ChatStore,b:{scope:string},config:ProducerConfig,pos
     const ack=await response.json() as {id?:string;capacityWarning?:string};
     if(!ack.id)throw Error('missing_receipt');
     capacityWarning(s,b.scope,ack.capacityWarning==='receipts');
-    updateDelay(done);continue;
+    updateDelay(done);accepted?.('assistant:'+job.id);continue;
    }
    await response.body?.cancel();
    error='HTTP_'+response.status;
@@ -85,7 +86,9 @@ export class AssistantProducer {
  private readonly timer:ReturnType<typeof setInterval>;
  private active?:Promise<void>;
  private store?:ChatStore;
+ private readonly read:ReadPushes;
  constructor(private config:ProducerConfig,private warn:(message:string)=>void){
+  this.read=new ReadPushes(config);
   this.timer=setInterval(()=>this.drain(),1000);
   this.timer.unref();this.drain();
  }
@@ -97,7 +100,10 @@ export class AssistantProducer {
     this.store=openChat(stateRoot());
     this.store.db.prepare("UPDATE jobs SET due=0 WHERE kind='push' AND recipient=? AND error IN ('HTTP_400','HTTP_409')").run(recipient(this.config));
    }
-   await drainChatPush(this.store,this.config,undefined,this.stop.signal);
+   const store=this.store;
+   await drainChatPush(store,this.config,undefined,this.stop.signal,id=>this.read.accepted(id));
+   await this.read.cancel(ids=>store.db.prepare("SELECT 'assistant:'||id AS event FROM entries WHERE seen=1 AND id IN (SELECT substr(value,11) FROM json_each(?))")
+    .all(JSON.stringify(ids)).map(row=>String(row.event)),this.stop.signal);
   })().catch(()=>this.warn('Personal notifications pending; check conversation storage')).finally(()=>{this.active=undefined});
  }
  async close(){clearInterval(this.timer);this.stop.abort();await this.active;this.store?.close()}

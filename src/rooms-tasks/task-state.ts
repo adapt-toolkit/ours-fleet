@@ -275,6 +275,16 @@ export function contributionUnread(task: Pick<TaskRecord, 'progress' | 'review' 
     review: !reviewEmpty(task.review) && !task.review?.telegram_only && reviewRevision(task.review) > reads.review_revision };
 }
 
+/** Whether the owner has read what this Progress or To review push is about. Other task events are never read. */
+export function contributionEventRead(eventId: string): boolean {
+  const [, id, kind, value] = /^task:([^:]+):(progress|review):(.+)$/.exec(eventId) ?? [];
+  if (!id || !TASK_ID_PATTERN.test(id)) return false;
+  let task: TaskRecord;
+  try { task = getTask(id); } catch { return false; }
+  const reads = task.contribution_reads;
+  return !!reads && (kind === 'review' ? reads.review_revision >= Number(value) : reads.progress_read.includes(value));
+}
+
 /** Acknowledge Progress entries the user actually viewed; unknown IDs are ignored and the set only grows. */
 export function acknowledgeTaskProgress(id: string, ids: string[]): { progress: number; review: boolean } {
   assertCanonicalTaskId(id);
