@@ -14,7 +14,7 @@ authentication and CSRF. The App prefix is `/fleet`. Body:
 {"path":"/home/agent/My Report.md","sourceBackend":"acp","sourceSessionId":"original-session","expectedSessionGeneration":"current-runner","maxBytes":1048576}
 ```
 
-The original role/backend/session comes from the message event, not the current
+In a session chat, the original role/backend/session comes from the message event, not the current
 root agent or browser filesystem. ACP events retain `acpSessionId`; native Codex
 text events now retain the actual thread as additive `sourceSessionId`. A native
 thread is a distinct identity namespace. Old native rows without source metadata
@@ -33,6 +33,25 @@ or conversation event. Only current capability/generation-authenticated ready
 bridges are eligible; the newest live connection is chosen once without retries.
 A missing bridge or old supervisor returns unavailable, including for files that
 would be readable by the supervisor itself.
+
+## Personal chat
+
+A personal chat has no session to name: its messages outlive session restarts and
+the App never receives session IDs. It proves the open conversation instead:
+
+```json
+{"path":"/home/agent/My Report.md","scopeToken":"ap_…","maxBytes":1048576}
+```
+
+The host accepts this body only while `scopeToken` is the live personal scope of
+that agent, and checks it again before the bytes leave. It then reads through the
+session that runs now, under the same control and bridge checks as above. Every
+other transcript route of a private agent stays closed, and so does this one
+without the token or while the chat is paused. A stopped agent returns
+`capability_unavailable` with a message for the Owner.
+
+`canOpenFiles` in the personal `capabilities` response advertises this. Without it
+the App keeps such links as text.
 
 ## Lifetime and limits
 

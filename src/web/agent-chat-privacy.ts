@@ -41,12 +41,14 @@ export function livePersonalScope(roleId: string) {
 
 const legacy =
   /^\/api\/v1\/roles\/:id\/(?:conversation(?:-stream)?|input|output|logs|files|attachments|artifacts|live-presence|native-commands|native-settings|model-settings)(?:\/|$)/;
+// The open personal conversation may use these routes. Its scope token is the proof.
+const scoped = new Set(['/api/v1/roles/:id/live-presence', '/api/v1/roles/:id/files/read']);
 function hidden(request: FastifyRequest) {
   const route = request.routeOptions.url;
   if (!route || !legacy.test(route)) return false;
   const id = (request.params as { id: string }).id;
   if (!privateTranscriptBlocked(id)) return false;
-  if (route.endsWith('/live-presence')) {
+  if (scoped.has(route)) {
     const expected = (request.body as { scopeToken?: string })?.scopeToken;
     if (expected && livePersonalScope(id)?.scope === expected) return false;
   }
@@ -77,8 +79,10 @@ export function registerAgentPrivacy(app: FastifyInstance, auth: WebAuth, servic
     const route = request.routeOptions.url;
     if (!route || !legacy.test(route)) return;
     if (!hidden(request)) {
-      if (!route.endsWith('/live-presence'))
-        checks.set(request, transcriptAccess((request.params as { id: string }).id));
+      // A private agent got here by its scope: delivery repeats that check instead.
+      const { id } = request.params as { id: string };
+      if (!route.endsWith('/live-presence') && !privateTranscriptBlocked(id))
+        checks.set(request, transcriptAccess(id));
       return;
     }
     auth.authenticate(request, request.method !== 'GET' && request.method !== 'HEAD');
