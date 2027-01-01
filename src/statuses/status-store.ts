@@ -780,7 +780,8 @@ function acknowledgeLocked(cid: string, statusId: string, eventId: string, op: S
   const events = current.notification_events ?? [];
   const index = events.findIndex(event => event.eventId === eventId && event.op === op);
   if (index < 0) return;
-  const rest = events.filter((_, i) => i !== index);
+  // A send still waiting when its own resolve is accepted is withdrawn with it: sent later, nothing would end it.
+  const rest = events.filter((event, i) => i !== index && !(op === 'resolve' && i < index && event.op === 'send' && event.eventId === eventId));
   const { notification_events: _events, ...base } = current;
   writeStatus(rest.length ? { ...base, notification_events: rest } : base);
 }

@@ -7,6 +7,7 @@ import { afterEach, expect, it } from 'vitest';
 import { ConversationEventStore } from '../src/session/conversation-store.js';
 import { StatusNotificationProducer } from '../src/notifications/status-producer.js';
 import { FleetNotificationProducer } from '../src/notifications/fleet-producer.js';
+import { fixtureInstance } from './fixtures/agent-instance.js';
 import { answerCommandId, publishStatus } from '../src/statuses/status-store.js';
 
 const CID = agentId('Dev') + '@' + 'd'.repeat(64);
@@ -28,7 +29,7 @@ it('a turn that asked the Owner and the delivery of the Owner\'s answer raise no
   const root = join(dir, 'agents'); mkdirSync(join(root, 'dev', '.ours-bridge'), { recursive: true });
   writeFileSync(join(root, 'dev', '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: CID }));
   const config = { origin: `http://127.0.0.1:${(server.address() as any).port}`, token: 't'.repeat(40) };
-  const producer = new FleetNotificationProducer([root], join(dir, 'outboxes'), config);
+  const producer = new FleetNotificationProducer([root], join(dir, 'outboxes'), config, undefined, fixtureInstance);
   cleanup.push(() => producer.close());
   const store = new ConversationEventStore(join(root, 'dev', '.conversation'), { roleId: 'dev' }); cleanup.push(async () => store.close());
   const turn = (promptId: string, commandId?: string, during?: () => void) => {

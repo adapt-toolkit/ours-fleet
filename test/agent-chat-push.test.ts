@@ -86,6 +86,7 @@ import { ConversationEventStore } from '../src/session/conversation-store.js';
 import { FleetNotificationProducer } from '../src/notifications/fleet-producer.js';
 import { agentsRoot, agentDir } from '../src/paths.js';
 import { join } from 'node:path';
+import { rmSync } from 'node:fs';
 it('never notifies from the journal of a persistent agent, even before its first personal chat', async () => {
   const { home, ready } = await provision();
   const id = 'Existing';
@@ -260,3 +261,129 @@ it('checks a paused destination once per batch, even for 50 queued events', asyn
     s.close();
   }
 });
+
+import { closeStatus, findStatus } from '../src/statuses/status-store.js';
+/** A notification service double: admitted sends are unread until their resolve. */
+function inbox(down: (path: string) => boolean = () => false) {
+  const unread = new Set<string>(), known = new Set<string>(), requests: Array<{ path: string; body: any }> = [];
+  const request = (async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname, body = JSON.parse(String(init.body));
+    requests.push({ path, body });
+    if (down(path)) return new Response('', { status: 503 });
+    if (path === '/api/v1/send') { known.add(body.eventId); unread.add(body.eventId); return Response.json({}); }
+    for (const id of body.eventIds ?? [body.eventId]) {
+      if (!body.eventIds && !known.has(id)) return new Response('{"error":{"message":"event not found"}}', { status: 404 });
+      unread.delete(id);
+    }
+    return Response.json(body.eventIds ? { processed: body.eventIds.length } : {});
+  }) as typeof fetch;
+  return { request, requests, unread };
+}
+const ask = (runtime: any, key: string) => publishStatus(
+  { role: runtime.role, identityCid: runtime.cid, personal: verifiedAgentBinding(runtime)! },
+  { kind: 'question', title: 'Which?', body: 'Choose', request_key: key, interaction: { mode: 'text' } },
+).status;
+const close = (runtime: any, id: string) => closeStatus(
+  { role: runtime.role, identityCid: runtime.cid, personal: verifiedAgentBinding(runtime)! }, id, 'no longer needed');
+/** Delete an agent and create it again under the same name: same role, another identity and conversation. */
+async function recreate(ready: any) {
+  const next = await ready('Analyst', agentId('Analyst-2') + '@' + 'c'.repeat(64));
+  activateAgentChat(next.runtime, next.member);
+  return next;
+}
+import { activateAgentChat } from '../src/assistant-chat/agent-scope.js';
+import { matchesCard } from '../src/assistant-chat/notification-binding.js';
+
+it.each(['recreated', 'removed', 'paused'])('a closed card clears its notification when its chat is %s, and nothing else is sent for that chat', async how => {
+  const { first, ready } = await provision();
+  const fake = inbox();
+  const producer = new StatusNotificationProducer(config, () => {}, fake.request, false);
+  try {
+    const delivered = ask(first.runtime, 'delivered');
+    await producer.drain(); await producer.drain();
+    expect([...fake.unread]).toEqual([`status:${delivered.status_id}:1`]);
+    // Still to be announced when its chat disappears: this one must never be sent.
+    const unsent = ask(first.runtime, 'unsent');
+    close(first.runtime, delivered.status_id);
+    if (how === 'recreated') await recreate(ready);
+    else if (how === 'removed') rmSync(join(stateRoot(), 'assistant-chat', 'agents', first.member.incarnation + '.json'));
+    else changeChatSettings('Analyst', { ...agentChatSettings('Analyst'), action: 'pause' });
+    expect(matchesCard(findStatus(delivered.status_id)!)).toBe(false);
+    fake.requests.length = 0;
+    await producer.drain(); await producer.drain();
+    expect(fake.requests).toEqual([{ path: '/api/v1/resolve', body: { eventId: `status:${delivered.status_id}:1` } }]);
+    expect(fake.unread.size).toBe(0);
+    expect(findStatus(delivered.status_id)).not.toHaveProperty('notification_events');
+    expect(findStatus(unsent.status_id)!.notification_events?.map(event => event.op)).toEqual(['send']);
+  } finally { await producer.close(); }
+});
+
+it('a card closed before its push was confirmed is only resolved once its chat is gone, and its push never follows', async () => {
+  const { first } = await provision();
+  // The service admitted the push, but Fleet never saw the confirmation.
+  let lose = true;
+  const fake = inbox();
+  const request = (async (url: string, init: RequestInit) => {
+    const response = await fake.request(url, init);
+    if (lose && url.endsWith('/send')) throw Error('confirmation lost');
+    return response;
+  }) as typeof fetch;
+  const producer = new StatusNotificationProducer(config, () => {}, request, false);
+  try {
+    const card = ask(first.runtime, 'lost');
+    await producer.drain(); await producer.drain();
+    expect(fake.unread.size).toBe(1);
+    close(first.runtime, card.status_id);
+    const paused = changeChatSettings('Analyst', { ...agentChatSettings('Analyst'), action: 'pause' });
+    lose = false; fake.requests.length = 0;
+    await producer.drain(); await producer.drain();
+    expect(fake.requests.map(r => r.path)).toEqual(['/api/v1/resolve']);
+    expect(fake.unread.size).toBe(0);
+    // The chat coming back must not announce the closed card again: nothing would ever clear that notification.
+    changeChatSettings('Analyst', { ...paused, action: 'resume' });
+    await producer.drain(); await producer.drain();
+    expect(fake.requests.map(r => r.path)).toEqual(['/api/v1/resolve']);
+    expect(findStatus(card.status_id)).not.toHaveProperty('notification_events');
+  } finally { await producer.close(); }
+});
+
+it('a resolve for a vanished chat is retried until accepted and never goes to another notification service', async () => {
+  const { first, ready } = await provision();
+  let down = false;
+  const fake = inbox(() => down), other = inbox();
+  const producer = new StatusNotificationProducer(config, () => {}, fake.request, false);
+  const replaced = new StatusNotificationProducer({ ...config, token: 'b'.repeat(40) }, () => {}, other.request, false);
+  try {
+    const card = ask(first.runtime, 'bound');
+    await producer.drain(); await producer.drain();
+    close(first.runtime, card.status_id);
+    await recreate(ready);
+    await replaced.drain(); await replaced.drain();
+    expect(other.requests).toEqual([]);
+    down = true; await producer.drain(); await producer.drain();
+    expect(findStatus(card.status_id)!.notification_events).toHaveLength(1);
+    down = false; await producer.drain(); await producer.drain();
+    expect(fake.unread.size).toBe(0);
+    expect(findStatus(card.status_id)).not.toHaveProperty('notification_events');
+  } finally { await producer.close(); await replaced.close(); }
+});
+
+it('a card belongs to its agent by ID: a rename keeps it, another agent of that name never gets it, and earlier cards stay valid', async () => {
+  const { first, second, ready } = await provision();
+  const card = ask(first.runtime, 'owned');
+  expect(card.personal!.agent).toBe(first.member.incarnation);
+  expect(matchesCard(card)).toBe(true);
+  // The name recorded when the card was published is not what finds its agent.
+  expect(matchesCard({ ...card, author: { ...card.author, role: 'FormerName' } })).toBe(true);
+  expect(matchesCard({ ...card, personal: { ...card.personal!, agent: second.member.incarnation } })).toBe(false);
+  // A card of an earlier release has no agent ID; its conversation ID still decides.
+  const { agent: _agent, ...earlier } = card.personal!;
+  expect(matchesCard({ ...card, personal: earlier })).toBe(true);
+  await unregisterMember(first.member.key);
+  const next = await recreate(ready);
+  expect(next.member.incarnation).not.toBe(first.member.incarnation);
+  expect(matchesCard(card)).toBe(false);
+  expect(matchesCard({ ...card, personal: earlier })).toBe(false);
+  expect(matchesCard(ask(next.runtime, 'owned-by-next'))).toBe(true);
+});
+import { unregisterMember } from '../src/supervisor/catalog.js';

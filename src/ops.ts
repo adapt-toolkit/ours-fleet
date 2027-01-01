@@ -1,6 +1,7 @@
 import { PermissionPolicyError, requirePermissionPolicy } from './permissions.js';
 import { requireManualLaunch } from './application/team-authority.js';
 import { retireNotificationTarget } from './notifications/target-cleanup.js';
+import { agentInstance } from './notifications/agent-instance.js';
 import { withTaskFolderUseFence } from './rooms-tasks/workspace-removal.js';
 import {
   existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, unlinkSync,
@@ -363,11 +364,13 @@ export async function rmRole(cfg: FleetConfig, name: string, deps: OpsDeps): Pro
   const generatedSource = provesGeneratedAgentSource(
     agentDir(name), cfg.files[0], role.sourceFile,
   );
+  // Unregistering forgets the agent's unique ID; its notification state is retired by it.
+  const instance = agentInstance(agentDir(name));
   await deps.backend.uninstall(name);
   rmSync(agentDir(name), { recursive: true, force: true });
   if (generatedSource && existsSync(role.sourceFile)) {
     unlinkSync(role.sourceFile);
-    await retireNotificationTarget({kind: 'agent', agentId: name}).catch(()=>{});
+    await retireNotificationTarget({kind: 'agent', agentId: name}, undefined, undefined, instance).catch(()=>{});
     deps.log(`removed ${role.sourceFile}`);
   }
   deps.log(`removed '${name}' (its ours identity is left intact)`);

@@ -3,6 +3,7 @@ import { isDurableSession } from '../temp-lifecycle.js';
 import { isRoleHidden } from '../session-hidden.js';
 import type { SessionRemovalService } from './session-removal.js';
 import { retireNotificationTarget } from '../notifications/target-cleanup.js';
+import { agentInstance } from '../notifications/agent-instance.js';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { loadConfig, ROLE_NAME_RE } from '../config.js';
@@ -165,12 +166,13 @@ export class RoleRemovalService {
     if (role || preview.lifetime === 'temporary')
       await rmRole(cfg, preview.role, this.options.ops);
     else {
+      const instance = agentInstance(agentDir(preview.role));
       await this.options.ops.backend.uninstall(preview.role);
       if (existsSync(sourceState)) {
         renameSync(sourceState, join(recoveryPath, 'orphan-state'));
         removeReminderState(join(recoveryPath, 'orphan-state'));
       }
-      await retireNotificationTarget({kind: 'agent', agentId: preview.role}).catch(()=>{});
+      await retireNotificationTarget({kind: 'agent', agentId: preview.role}, undefined, undefined, instance).catch(()=>{});
       this.options.ops.log(`removed orphaned backend/state '${preview.role}'`);
     }
     return { ...preview, removed: true as const, recoveryPath };
