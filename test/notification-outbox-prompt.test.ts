@@ -1,5 +1,6 @@
 import { NotificationOutbox } from '../src/notifications/outbox.js';
 import { FleetNotificationProducer } from '../src/notifications/fleet-producer.js';
+import { fixtureInstance } from './fixtures/agent-instance.js';
 import { ConversationEventStore } from '../src/session/conversation-store.js';
 import { createServer, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
@@ -73,7 +74,7 @@ it('keeps the 32-attempt pass limit for a burst and starts nothing once closed o
 it('delivers a completed turn without waiting for the outbox interval', async () => {
   const g = await gate(), dir = directory();
   const root = join(dir, 'agents'); mkdirSync(root);
-  const producer = new FleetNotificationProducer([root], join(dir, 'outboxes'), g.config); cleanup.push(() => producer.close());
+  const producer = new FleetNotificationProducer([root], join(dir, 'outboxes'), g.config, undefined, fixtureInstance); cleanup.push(() => producer.close());
   const store = new ConversationEventStore(join(root, 'agent-one', '.conversation'), { roleId: 'agent-one' }); cleanup.push(async () => store.close());
   // Three turns, each delivered well inside the 3 s interval: chance alignment with the
   // interval cannot pass all three.

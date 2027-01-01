@@ -11,6 +11,7 @@ import { mkdtempSync,mkdirSync,rmSync,readFileSync,readdirSync,openSync,readSync
 import { tmpdir } from 'node:os';
 import { join,resolve } from 'node:path';
 import { FleetNotificationProducer } from '../src/notifications/fleet-producer.js';
+import { fixtureInstance } from './fixtures/agent-instance.js';
 import { TaskNotificationProducer } from '../src/notifications/task-producer.js';
 import { ConversationEventStore } from '../src/session/conversation-store.js';
 import { createTask,pendingTaskNotifications,tasksDir } from '../src/rooms-tasks/task-state.js';
@@ -26,7 +27,7 @@ const config={origin:'http://127.0.0.1:1',token:'t'.repeat(40)};
 for(const code of ['EIO','ENOSYS'])for(const timing of ['during','after'])it(`Fleet notification discovery reinstalls ${code} watchers and admits completion ${timing} degradation after idle backlog drains`,async()=>{
  const home=fixture(),root=join(home,'agents'),outboxes=join(home,'outboxes');mkdirSync(root);
  const accepted:any[]=[];vi.stubGlobal('fetch',async(_url:string,init:RequestInit)=>{accepted.push(JSON.parse(String(init.body)));return new Response('{}');});
- const producer=new FleetNotificationProducer([root],outboxes,config);clean.push(()=>producer.close());
+ const producer=new FleetNotificationProducer([root],outboxes,config, undefined, fixtureInstance);clean.push(()=>producer.close());
  const store=new ConversationEventStore(join(root,'agent','.conversation'),{roleId:'agent'});clean.push(()=>store.close());
  const append=(p:string)=>{store.append({kind:'prompt.admitted',promptId:p,source:'browser',sessionGeneration:'g',payload:{}});const done=store.append({kind:'turn.completed',promptId:p,sessionGeneration:'g',payload:{outcome:'completed'}});watches.filter(row=>row.path===resolve(root)).at(-1)!.listener('change','agent');return done;};
  const admitted=async(seq:number)=>{
