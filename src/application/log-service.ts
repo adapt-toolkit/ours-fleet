@@ -13,7 +13,9 @@ const STANDARD_REDACTIONS: RegExp[] = [
   /("(?:authorization|(?:[\w-]*[_-])?(?:api[_-]?key|token|secret|password)|botToken|accessToken|refreshToken|capability)"\s*:\s*")(?:[^"\\]|\\.)*(?="|$)/gi,
   /\b(authorization\s*:\s*(?:bearer|basic)\s+)[^\s]+/gi,
   /\b((?:(?:[\w-]*[_-])?(?:api[_-]?key|token|secret|password)|botToken|accessToken|refreshToken|capability)\s*[=:]\s*)[^\s,;]+/gi,
-  /-----BEGIN [A-Z ]+PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+PRIVATE KEY-----/g,
+  // The type (RSA, EC, …) is optional. A block whose end or beginning was cut off is removed up to the edge of the text.
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
+  /^[\s\S]*-----END [A-Z ]*PRIVATE KEY-----/g,
   /\bours_[A-Za-z0-9_-]{16,}\b/g,
 ];
 
@@ -25,6 +27,28 @@ export function redactLogLine(input: string, patterns: RegExp[] = []): {
   for (const pattern of [...STANDARD_REDACTIONS, ...patterns.slice(0, 20)])
     text = text.replace(pattern, (_match, prefix?: unknown) => `${typeof prefix === 'string' ? prefix : ''}[REDACTED]`);
   return { text, redactionApplied: text !== before };
+}
+
+/** A line inside a key block: base64, also after a prefix such as a time, or a header of an encrypted key. */
+const KEY_LINE = /^\s*[A-Za-z0-9+/=]*\s*$|\s[A-Za-z0-9+/]{16,}={0,2}\s*$|^\s*(?:Proc-Type|DEK-Info):/;
+/** The first line that is read may already be in the middle of a block. */
+const FIRST_KEY_LINE = /^\s*[A-Za-z0-9+/]{40,}={0,2}\s*$/;
+
+/**
+ * `redactLogLine` for consecutive lines of one log. A key block runs over many lines, and its middle cannot be
+ * recognized alone. A block without an end stops at the first line that cannot belong to it.
+ */
+export function logLineRedactor(): typeof redactLogLine {
+  let inKey: boolean | undefined;
+  return (line, patterns) => {
+    const begins = [...line.matchAll(/-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g)].at(-1)?.[1];
+    if (begins) inKey = begins === 'BEGIN';
+    else {
+      inKey = inKey === undefined ? FIRST_KEY_LINE.test(line) : inKey && KEY_LINE.test(line);
+      if (inKey) return { text: '[REDACTED]', redactionApplied: true };
+    }
+    return redactLogLine(line, patterns);
+  };
 }
 
 export interface RoleLogSource { tail(limit: number, cursor?: string): Promise<LogPage> }
@@ -108,6 +132,7 @@ export class StructuredLogService {
     if (result.code !== 0)
       throw new FleetError('backend_failure', `log query failed with exit ${result.code}`);
     const lines = result.stdout.split(/\r?\n/).filter(Boolean).slice(-limit);
+    const redactLine = logLineRedactor();
     const parsed = lines.map((line, index): LogRecord => {
       let text = line;
       let at: string | undefined;
@@ -121,7 +146,7 @@ export class StructuredLogService {
           }
         } catch { /* preserve the bounded raw line */ }
       }
-      const redacted = redactLogLine(text);
+      const redacted = redactLine(text);
       return {
         at, ...redacted,
         cursor: this.cursor(`${roleId}:${index}:${line.length}`),
@@ -153,8 +178,9 @@ export function readKnownRoleLog(roleId: string, limit = 200): LogPage {
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 8 * 1024 * 1024)
       throw new Error('unsafe or oversized log file');
+    const redactLine = logLineRedactor();
     const records = readFileSync(path, 'utf8').split(/\r?\n/).filter(Boolean).slice(-limit)
-      .map(line => ({ ...redactLogLine(line) }));
+      .map(line => ({ ...redactLine(line) }));
     return { records, truncated: stat.size > 512 * 1024 };
   } catch (error) {
     throw new FleetError('backend_failure', `could not read role log: ${(error as Error).message}`);

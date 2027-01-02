@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { agentDir } from '../../src/paths.js';
+import { agentDir, logsRoot } from '../../src/paths.js';
 import { makeFleetBackend } from '../../src/supervisor/fleet.js';
-import { StructuredLogService, redactLogLine } from '../../src/application/log-service.js';
+import { StructuredLogService, logLineRedactor, readKnownRoleLog, redactLogLine } from '../../src/application/log-service.js';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 describe('per-member structured logs under the shared parent', () => {
@@ -24,4 +25,46 @@ it('redacts quoted and prefixed credentials and keeps bare secrets free of repla
   const text = JSON.stringify({ authorization:'Bearer private value', access_token:'private', botToken:'private', capability:'private' });
   expect(redactLogLine(text).text).toBe(JSON.stringify({ authorization:'[REDACTED]', access_token:'[REDACTED]', botToken:'[REDACTED]', capability:'[REDACTED]' }));
   expect(redactLogLine('API_KEY=private ours_1234567890123456').text).toBe('API_KEY=[REDACTED] [REDACTED]');
+});
+
+describe('private keys in logs', () => {
+  const body = ['CANARY'.repeat(10) + 'AAAA', 'CANARY'.repeat(10) + 'BBBB', 'CANARYshort=='];
+  const key = (type: string) => [`-----BEGIN ${type}PRIVATE KEY-----`, ...body, `-----END ${type}PRIVATE KEY-----`];
+  const byLine = (lines: string[]) => { const redact = logLineRedactor(); return lines.map(line => redact(line).text); };
+
+  it.each(['', 'RSA ', 'EC ', 'OPENSSH ', 'ENCRYPTED '])('removes a "%sPRIVATE KEY" block from one text and from single lines', type => {
+    expect(redactLogLine(['before', ...key(type), 'after'].join('\n')).text).toBe('before\n[REDACTED]\nafter');
+    expect(redactLogLine(JSON.stringify({ file: key(type).join('\n'), exit: 0 })).text).toBe('{"file":"[REDACTED]","exit":0}');
+    expect(byLine(['before', ...key(type), 'after'])).toEqual(['before', ...Array(5).fill('[REDACTED]'), 'after']);
+  });
+
+  it('removes a block whose beginning or end is missing', () => {
+    const [begin, end] = [key('').slice(0, -1), key('').slice(1)];
+    for (const part of [begin, end]) {
+      expect(redactLogLine(part.join('\n')).text).toBe('[REDACTED]');
+      expect(byLine(part).join()).not.toContain('CANARY');
+    }
+    expect(byLine([...begin, 'agent started: pid 7', 'ready'])).toEqual([...Array(4).fill('[REDACTED]'), 'agent started: pid 7', 'ready']);
+  });
+
+  it('removes lines with a prefix and the headers of an encrypted key', () => {
+    const lines = key('RSA ').flatMap((line, at) => at ? [line] : [line, 'DEK-Info: AES-256-CBC,CANARY', '']);
+    expect(byLine(lines).join()).not.toContain('CANARY');
+    expect(byLine(key('').filter(line => line !== body[2]).map(line => `12:00:01 agent ${line}`)).join()).not.toContain('CANARY');
+  });
+
+  it('leaves public keys, certificates and ordinary lines alone', () => {
+    const lines = ['ready', 'x'.repeat(64), '-----BEGIN CERTIFICATE-----', 'Q'.repeat(64), '-----END CERTIFICATE-----', '-----BEGIN PUBLIC KEY-----', 'Q'.repeat(64), '-----END PUBLIC KEY-----', 'the PRIVATE KEY is missing', 'done'];
+    expect(byLine(lines)).toEqual(lines);
+    expect(redactLogLine(lines.join('\n'))).toEqual({ text: lines.join('\n'), redactionApplied: false });
+  });
+
+  it('reads whole logs without them', async () => {
+    const query = vi.fn(async () => ({ code: 0, stdout: ['older', ...key(''), 'newer'].join('\n'), stderr: '' }));
+    const page = await new StructuredLogService(makeFleetBackend(query, 'linux'), query).source('PersonalAssistant').tail(20);
+    expect(page.records.map(record => record.text)).toEqual(['older', ...Array(5).fill('[REDACTED]'), 'newer']);
+    mkdirSync(logsRoot(), { recursive: true });
+    writeFileSync(join(logsRoot(), 'KeyReader.log'), ['older', ...key('EC '), 'newer'].join('\n'));
+    expect(readKnownRoleLog('KeyReader').records.map(record => record.text)).toEqual(['older', ...Array(5).fill('[REDACTED]'), 'newer']);
+  });
 });
