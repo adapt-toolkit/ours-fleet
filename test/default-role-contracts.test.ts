@@ -138,7 +138,7 @@ describe('packaged default role contract', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it('ships the current-request To review lifecycle to every task role and one Progress writer per room', () => {
+  it('delivers the result as a Progress entry in every task role, with one Progress writer per room and no To review', () => {
     const root = mkdtempSync(join(tmpdir(), 'fleet-review-contracts-'));
     try {
       const config = join(root, 'fleet.yaml');
@@ -150,26 +150,20 @@ describe('packaged default role contract', () => {
         const persona = (name: string) => (source === 'bootstrap' ? String(cfg.rolePresets?.[name].persona) : String(generated.get(`roles/${name}.yaml`))).replace(/\s+/g, ' ');
         for (const name of ['Developer', 'Engineer', 'Critic', 'LocalCoordinator']) {
           const text = persona(name);
-          expect(text, `${source}:${name}`).toMatch(/To\s+review\s+package/);
-          expect(text, `${source}:${name}`).toMatch(/without (?:reading )?the room or the task description|review from it alone/);
-          expect(text, `${source}:${name}`).toMatch(/PR\s+(?:link|and\s+specification)/);
+          expect(text, `${source}:${name}`).toMatch(/result entry/i);
+          expect(text, `${source}:${name}`).toMatch(/PR links/);
           expect(text, `${source}:${name}`).toMatch(/limits/);
-          expect(text, `${source}:${name}`).toMatch(/`question` status/);
+          expect(text, `${source}:${name}`).toMatch(/`question` status|question status/);
           expect(text, `${source}:${name}`).toMatch(/grants no lifecycle authority|You do not move the task/);
         }
         for (const name of ['Developer', 'Engineer']) {
-          expect(persona(name), `${source}:${name}`).toMatch(/ours-fleet task review-package\s+<task-id> --attach <path>/);
-          expect(persona(name), `${source}:${name}`).toMatch(/need no PR|they need no PR/);
+          expect(persona(name), `${source}:${name}`).toMatch(/`ours-fleet task progress <task-id> --result --text <text> --attach <path>`/);
           expect(persona(name), `${source}:${name}`).toMatch(/Never mark the task done or merge/);
-          // At Review the description keeps only PR links; the package keeps the original requirements.
-          expect(persona(name), `${source}:${name}`).toMatch(/task description is replaced with only the clickable PR links, one per line/);
-          expect(persona(name), `${source}:${name}`).toMatch(/save the current description \(the original requirements\) to a file in the task workspace and attach it to the package, keep fuller evidence in task files/);
-          expect(persona(name), `${source}:${name}`).toMatch(/never add status logs to the description/);
-          expect(persona(name), `${source}:${name}`).toMatch(/a research or document task without PRs links its actual deliverables instead; never invent a PR/);
+          expect(persona(name), `${source}:${name}`).toMatch(/The task description keeps the original requirements; never replace it or add status logs to it/);
         }
-        expect(persona('Critic')).toMatch(/must also attach the original task description, which at Review is replaced with only the clickable PR links, one per line \(or the actual deliverable links when there are no PRs\)/);
-        expect(persona('LocalCoordinator')).toMatch(/the original task description as an attached file \(at Review the description keeps only the PR links, or the actual deliverable links when there are no PRs\)/);
-        expect(persona('Critic')).toMatch(/Withhold sign-off while it is missing, stale or misleading/);
+        for (const name of ['Developer', 'Engineer', 'Critic', 'LocalCoordinator', 'Coordinator'])
+          expect(persona(name), `${source}:${name}`).not.toMatch(/To review|fleet_task_review|review-package/);
+        expect(persona('Critic')).toMatch(/withhold sign-off while it, or the text proposed for it, is missing, stale or misleading/);
         const local = persona('LocalCoordinator');
         expect(local).toMatch(/only writer of this task's Progress log/);
         expect(local).toMatch(/never poll, schedule turns or mirror messages/);
@@ -177,11 +171,10 @@ describe('packaged default role contract', () => {
         expect(local).toMatch(/at most 400 characters \(Unicode code points; longer text is refused, never cut\)/);
         expect(local).toMatch(/never split one sentence to fit/);
         expect(local).toMatch(/`ours-fleet task progress <task-id> --text <text> --request-key <key>`/);
-        // To review is one current request; the Owner's answer, not opening it, resolves it, and a fenced clear removes it.
-        expect(local).toMatch(/holds the CURRENT result for acceptance, or the long material for one specific Owner decision\. Such a decision also needs its own question/);
+        expect(local).toMatch(/add one result entry to Progress with `result` set/);
         // One event, one place, one author: the LocalCoordinator asks, once, and nothing announces a request a second time.
         expect(local).toMatch(/you speak to the Owner for this mission; members report to you in the room/);
-        expect(local).toMatch(/pass `decision`: Fleet publishes the question in the same call, so do not publish it again\. Add no Progress entry to announce it/);
+        expect(local).toMatch(/publish no status about it and no question whether they accept it/);
         expect(local).toMatch(/Never echo the Owner's own words, send timed updates/);
         for (const name of ['Developer', 'Engineer', 'LocalCoordinator', 'Coordinator'])
           expect(persona(name), `${source}:${name}`).not.toMatch(/Owner review required/);
@@ -194,29 +187,24 @@ describe('packaged default role contract', () => {
         }
         expect(persona('Coordinator')).toMatch(/clarifications to the team by direct message/);
         for (const name of ['Developer', 'Engineer'])
-          expect(persona(name), `${source}:${name}`).toMatch(/you do not speak to the Owner for the mission.*asks the Owner: a decision as a question status, a credential as a secret request.*publish no status yourself unless/);
+          expect(persona(name), `${source}:${name}`).toMatch(/you do not speak to the Owner for the mission.*asks the Owner: a decision as a question status, a credential as a secret request.*Publish no status yourself unless/);
         expect(persona('Critic')).toMatch(/You do not speak to the Owner for the mission: publish no status unless/);
-        expect(local).toMatch(/Opening To review does not resolve a request; the Owner's answer does/);
-        for (const name of ['LocalCoordinator', 'Developer', 'Engineer'])
-          expect(persona(name), `${source}:${name}`).toMatch(/`fleet_task_review_clear` with `expected_revision` \(or `ours-fleet task review-package <task-id> --clear --expected-revision <n>`/);
         // Developers write Progress only in a room without a LocalCoordinator; Critic and Coordinator never.
         for (const name of ['Developer', 'Engineer']) {
           expect(persona(name), `${source}:${name}`).toMatch(/when the room has a LocalCoordinator, it alone writes Progress; post facts the Owner should know in the room instead\. Otherwise you write it/);
           expect(persona(name), `${source}:${name}`).toMatch(/at most 400 characters/);
         }
         expect(persona('Critic')).toMatch(/You do not write Progress/);
-        expect(persona('Critic')).toMatch(/not your ongoing review/);
+        expect(persona('Critic')).toMatch(/Keep findings and verdict rounds in the room/);
         for (const name of ['Critic', 'Coordinator'])
           expect(persona(name), `${source}:${name}`).not.toMatch(/fleet_task_progress_append|task progress <task-id> --text/);
         const coordinator = persona('Coordinator');
         expect(coordinator).toMatch(/Every question or decision for the Owner is its own `question` status/);
         expect(coordinator).toMatch(/--waits-for owner/);
-        expect(coordinator).toMatch(/The final To review package is already the Owner's card for the result: do not also ask whether they accept it/);
-        expect(coordinator).toMatch(/ours-fleet task review-package <task-id>/);
+        expect(coordinator).toMatch(/The result entry in Progress is already the Owner's card for the result: do not also ask whether they accept it/);
+        expect(coordinator).toMatch(/Ask about a mission with `fleet_owner` action `task\.ask`/);
         expect(coordinator).toMatch(/do not write or judge it yourself/);
-        expect(coordinator).toMatch(/one current acceptance request, not an archive of earlier requests/);
-        expect(coordinator).toMatch(/attach the original task description/);
-        expect(coordinator).toMatch(/Then replace the task description with only the clickable Markdown PR links, one per line, with no status or evidence \(those stay in To review\); a task without PRs links its actual deliverables instead, never an invented PR. Then move the task to Review with `ours-fleet task review <task-id>`/);
+        expect(coordinator).toMatch(/The task description keeps the original requirements\. Then move the task to Review with `ours-fleet task review <task-id>`/);
         expect(coordinator).toMatch(/Only when the Owner accepts\s+the result or explicitly asks, run `ours-fleet task finish/);
         // The packaged continuity loop stays observation-only and never becomes a Progress pipeline;
         // generated setup ships no loop at all.
@@ -233,7 +221,7 @@ describe('packaged default role contract', () => {
             roomId: `${template.name}-room`, roomIdentityCid: 'A'.repeat(64), ownerSeatCid: 'B'.repeat(64), contract: template.contract,
             member: { ...roster[index], persona: String(cfg.rolePresets?.[member.role].persona) }, roster,
           });
-          expect(task, `${template.name}:${member.role}`).toMatch(/To\s+review\s+package/);
+          expect(task, `${template.name}:${member.role}`).toMatch(/result entry/i);
           if (member.role === 'LocalCoordinator') expect(task).toContain('fleet_task_progress_append');
           else if (['Developer', 'Engineer'].includes(member.role))
             expect(task.replace(/\s+/g, ' ')).toMatch(/when the room has a LocalCoordinator, it alone writes Progress/);

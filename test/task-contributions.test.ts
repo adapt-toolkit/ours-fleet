@@ -2,9 +2,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
-  acknowledgeTaskProgress, acknowledgeTaskReview, beginTaskDeletionIntent, contributionUnread, createTask, getTask, tasksDir,
+  acknowledgeTaskProgress, beginTaskDeletionIntent, contributionUnread, createTask, getTask, tasksDir,
 } from '../src/rooms-tasks/task-state.js';
-import { appendTaskProgress, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
+import { appendTaskProgress } from '../src/rooms-tasks/task-progress.js';
+import { storeLegacyReview } from './fixtures/legacy-review.js';
 import { listTaskContributions, readTaskContributions } from '../src/rooms-tasks/task-contributions.js';
 
 const author = { kind: 'agent', role: 'dev-1', surface: 'mcp' } as const;
@@ -25,8 +26,6 @@ function nextEntry<T>(write: () => T): T {
 }
 const progress = (id: string, text: string) =>
   nextEntry(() => appendTaskProgress(id, { text, author }).entry);
-const review = (id: string, markdown: string) =>
-  nextEntry(() => setTaskReviewMarkdown(id, { markdown, expectedMarkdown: getTask(id).review?.markdown ?? '', author }));
 const file = (id: string) => join(tasksDir(), `${id}.json`);
 const all = (unread = false) => {
   const items = [];
@@ -36,24 +35,20 @@ const all = (unread = false) => {
   return items;
 };
 
-it('lists Progress and the current To review revision of every task newest first, with canonical read state', () => {
+it('lists Progress of every task newest first with canonical read state, and no package of an earlier Fleet', () => {
   const a = create('Alpha'), b = create('Beta');
+  storeLegacyReview(b.task_id, '# Ready\n\nbody', { 'plan.md': 'plan' });
   const first = progress(a.task_id, 'first   milestone\nline');
-  review(b.task_id, '# Ready\n\nbody');
-  const second = progress(a.task_id, 'second');
+  const second = nextEntry(() => appendTaskProgress(a.task_id, { text: 'second', author, result: true }).entry);
   acknowledgeTaskProgress(a.task_id, [first.id]);
   const items = all();
-  expect(items.map(item => item.id)).toEqual([`p:${a.task_id}:${second.id}`, `r:${b.task_id}:1`, `p:${a.task_id}:${first.id}`]);
-  expect(items[0]).toMatchObject({ kind: 'progress', task_id: a.task_id, mission_key: getTask(a.task_id).key, task_title: 'Alpha', excerpt: 'second', unread: true, entry_id: second.id });
-  expect(items[1]).toMatchObject({ kind: 'review', task_title: 'Beta', excerpt: 'Ready', unread: true, revision: 1 });
-  expect(items[2]).toMatchObject({ excerpt: 'first milestone line', unread: false });
-  expect(listTaskContributions().unread_total).toBe(contributionUnread(getTask(a.task_id)).progress + 1);
-  // The unread filter covers every page and task; a read row leaves it.
-  expect(all(true).map(item => item.id)).toEqual([`p:${a.task_id}:${second.id}`, `r:${b.task_id}:1`]);
-  // A new revision is a new item at the top; the older revision is gone.
-  review(b.task_id, 'Second package');
-  expect(all()[0]).toMatchObject({ id: `r:${b.task_id}:2`, excerpt: 'Second package' });
-  expect(all().filter(item => item.kind === 'review')).toHaveLength(1);
+  expect(items.map(item => item.id)).toEqual([`p:${a.task_id}:${second.id}`, `p:${a.task_id}:${first.id}`]);
+  expect(items[0]).toMatchObject({ kind: 'progress', task_id: a.task_id, mission_key: getTask(a.task_id).key, task_title: 'Alpha', excerpt: 'second', unread: true, entry_id: second.id, result: true });
+  expect(items[1]).toMatchObject({ excerpt: 'first milestone line', unread: false });
+  expect(items[1]).not.toHaveProperty('result');
+  const page = listTaskContributions();
+  expect(page).toMatchObject({ unread_total: 1, cutoff: [{ task_id: a.task_id, progress: 2, progress_last: second.id, review: 0 }] });
+  expect(all(true).map(item => item.id)).toEqual([`p:${a.task_id}:${second.id}`]);
 });
 
 it('a cursor is a position: it survives its own item being read or filtered out', () => {
@@ -68,45 +63,30 @@ it('a cursor is a position: it survives its own item being read or filtered out'
   expect(() => listTaskContributions({ limit: 101 })).toThrow();
 });
 
-it('the bulk read acknowledges exactly the captured cutoff: later appends and review revisions stay unread', () => {
-  const a = create('Alpha'), b = create('Beta'), quiet = create('Quiet');
+it('the bulk read acknowledges exactly the captured cutoff: later appends stay unread', () => {
+  const a = create('Alpha'), quiet = create('Quiet');
   progress(a.task_id, 'one'); progress(a.task_id, 'two');
-  review(b.task_id, 'v1');
   const { cutoff } = listTaskContributions({ limit: 1 });
-  expect(cutoff.map(item => item.task_id).sort()).toEqual([a.task_id, b.task_id].sort());
+  expect(cutoff.map(item => item.task_id)).toEqual([a.task_id]);
   expect(cutoff.some(item => item.task_id === quiet.task_id)).toBe(false);
-  // Arrivals after the capture, including a review edit before its row was ever paged to.
   const late = progress(a.task_id, 'late');
-  review(b.task_id, 'v2');
-  const results = readTaskContributions(cutoff);
-  expect(results).toEqual(expect.arrayContaining([
-    { task_id: a.task_id, status: 'read', read: 2 },
-    // The captured revision 1 is acknowledged, but revision 2 is current and stays unread: nothing counted.
-    { task_id: b.task_id, status: 'read', read: 0 },
-  ]));
-  expect(getTask(b.task_id).contribution_reads?.review_revision).toBe(1);
-  expect(all(true).map(item => item.id).sort()).toEqual([`p:${a.task_id}:${late.id}`, `r:${b.task_id}:2`].sort());
+  expect(readTaskContributions(cutoff)).toEqual([{ task_id: a.task_id, status: 'read', read: 2 }]);
+  expect(all(true).map(item => item.id)).toEqual([`p:${a.task_id}:${late.id}`]);
   // Repeating the same cutoff changes nothing more.
-  expect(readTaskContributions(cutoff).every(result => result.status === 'read' && result.read === 0)).toBe(true);
+  expect(readTaskContributions(cutoff)).toEqual([{ task_id: a.task_id, status: 'read', read: 0 }]);
 });
 
-it('a cutoff that no longer matches its task, or names a revision it never had, reads nothing for that task only', () => {
+it('a cutoff that no longer matches its task reads nothing for that task only', () => {
   const a = create('Alpha'), b = create('Beta');
-  const entry = progress(a.task_id, 'one');
-  review(b.task_id, 'v1');
+  const entry = progress(a.task_id, 'one'), other = progress(b.task_id, 'other');
   expect(readTaskContributions([
     { task_id: a.task_id, progress: 1, progress_last: 'someone-else', review: 0 },
-    { task_id: b.task_id, progress: 0, progress_last: null, review: 2 },
-  ])).toEqual([{ task_id: a.task_id, status: 'changed' }, { task_id: b.task_id, status: 'changed' }]);
+    // An App from before the change still names a review revision; it means nothing now.
+    { task_id: b.task_id, progress: 1, progress_last: other.id, review: 2 },
+  ])).toEqual([{ task_id: a.task_id, status: 'changed' }, { task_id: b.task_id, status: 'read', read: 1 }]);
   expect(readTaskContributions([{ task_id: a.task_id, progress: 2, progress_last: null, review: 0 }])).toEqual([{ task_id: a.task_id, status: 'changed' }]);
   expect(contributionUnread(getTask(a.task_id))).toEqual({ progress: 1, review: false });
-  expect(contributionUnread(getTask(b.task_id))).toEqual({ progress: 0, review: true });
   expect(readTaskContributions([{ task_id: a.task_id, progress: 1, progress_last: entry.id, review: 0 }])).toEqual([{ task_id: a.task_id, status: 'read', read: 1 }]);
-  // An older acknowledgement never clears a newer revision, through either route.
-  review(b.task_id, 'v2');
-  expect(readTaskContributions([{ task_id: b.task_id, progress: 0, progress_last: null, review: 1 }])).toEqual([{ task_id: b.task_id, status: 'read', read: 0 }]);
-  expect(contributionUnread(getTask(b.task_id)).review).toBe(true);
-  expect(acknowledgeTaskReview(b.task_id, 2).review).toBe(false);
 });
 
 it('a task pending deletion or deleted lists nothing, counts nothing and is reported, without blocking other tasks', () => {

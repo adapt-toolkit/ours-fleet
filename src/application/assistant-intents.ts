@@ -2,7 +2,7 @@ import { agentActor } from './agent-actor.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
 import { compileTeam, sameTeam, type TeamInput } from './team-plan.js';
 import { layoutDefinitionHash } from '../rooms-tasks/layout-config.js';
-import { appendTaskProgress } from '../rooms-tasks/task-review.js';
+import { appendTaskProgress } from '../rooms-tasks/task-progress.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { replaceFileAtomically, withSynchronousFileLock, withFileLock } from '../atomic-file.js';

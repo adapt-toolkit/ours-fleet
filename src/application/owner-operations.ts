@@ -92,7 +92,7 @@ export const writes = [
   'task.delete',
   'task.files',
   'task.progress',
-  'task.report',
+  'task.ask',
   'member.add',
   'member.remove',
   'session.attach',
@@ -127,7 +127,7 @@ export const workActions = [
   'templates', 'layouts', 'layout.validate', 'member.get', 'member.preview', 'session.linkStatus',
   'task.create', 'task.edit', 'task.move', 'task.start', 'task.block', 'task.unblock',
   'task.review', 'task.finish', 'task.cancel', 'task.delete', 'task.files', 'task.progress',
-  'task.report', 'task.layout', 'room.open', 'room.close', 'room.cleanup', 'member.add', 'member.remove',
+  'task.ask', 'task.layout', 'room.open', 'room.close', 'room.cleanup', 'member.add', 'member.remove',
   'session.attach', 'session.detach',
 ] as const satisfies readonly Operation['action'][];
 export function isWorkAction(action: string) {

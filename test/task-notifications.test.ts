@@ -7,7 +7,7 @@ import {
   pendingTaskNotifications, acknowledgeTaskNotification, tasksDir, beginTaskDeletionIntent, unlinkDeletedTask,
 } from '../src/rooms-tasks/task-state.js';
 import { TaskNotificationProducer } from '../src/notifications/task-producer.js';
-import { setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
+import { appendTaskProgress } from '../src/rooms-tasks/task-progress.js';
 
 let previous: string | undefined;
 beforeEach(() => {
@@ -40,13 +40,13 @@ it('commits creation and every effective state atomically, including block/unblo
 
 it('names the task by its mission key in notification bodies; the opaque ID stays in routing fields only', () => {
   const task = create(); startTask(task.task_id);
-  setTaskReviewMarkdown(task.task_id, { markdown: 'Ready', expectedMarkdown: '',
+  appendTaskProgress(task.task_id, { text: 'Ready',
     author: { kind: 'agent', role: 'dev-1', identity_cid: 'A'.repeat(64), surface: 'mcp' } });
   const pending = events(task.task_id);
   expect(task.key).toMatch(/^MSN-\d+$/);
   expect(pending.map(e => e.body)).toEqual([
     `Task ${task.key}: created in backlog.`, `Task ${task.key}: backlog → provisioning.`,
-    `Task ${task.key}: the review package changed.`,
+    'Ready',
   ]);
   for (const e of pending) {
     expect(e.title).toContain(task.key); expect(`${e.title} ${e.body}`).not.toContain(task.task_id);

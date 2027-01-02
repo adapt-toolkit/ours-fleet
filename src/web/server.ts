@@ -75,14 +75,13 @@ import type { RoomLayoutDefinitions } from '../application/room-layout-definitio
 import type { PresetProvenance } from '../application/preset-provenance.js';
 import { TaskListError } from '../rooms-tasks/task-lists.js';
 import { MemberRequestRejected } from '../application/member-choice.js';
-import { acknowledgeTaskProgress, acknowledgeTaskReview, contributionUnread, resolveTaskRef, TaskStateError } from '../rooms-tasks/task-state.js';
+import { acknowledgeTaskProgress, contributionUnread, getTask, resolveTaskRef, TaskStateError } from '../rooms-tasks/task-state.js';
 import { CONTRIBUTION_CUTOFF_MAX, CONTRIBUTION_PAGE_MAX, listTaskContributions, readTaskContributions, type ContributionCutoff } from '../rooms-tasks/task-contributions.js';
 import { MissionKeyError } from '../rooms-tasks/mission-keys.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
 import {
-  appendTaskProgress, getTaskReview, taskProgressSnapshot, publicProgressEntry, publicReview, readTaskReviewArtifact,
-  setTaskReviewMarkdown, taskContributionSummary, TaskReviewError,
-} from '../rooms-tasks/task-review.js';
+  appendTaskProgress, taskProgressSnapshot, publicProgressEntry, readTaskFile, taskContributionSummary, TaskProgressError,
+} from '../rooms-tasks/task-progress.js';
 import { isProvider, type SubscriptionProvider } from '../subscriptions/store.js';
 import type { OfferedModels } from '../subscriptions/cli.js';
 import type { SubscriptionService } from '../subscriptions/service.js';
@@ -578,10 +577,10 @@ export async function buildWebServer(
       throw error;
     }
   };
-  const reviewApi = async <T>(fn: () => T | Promise<T>): Promise<T> => taskApi(async () => {
+  const progressApi = async <T>(fn: () => T | Promise<T>): Promise<T> => taskApi(async () => {
     try { return await fn(); }
     catch (error) {
-      if (error instanceof TaskReviewError) {
+      if (error instanceof TaskProgressError) {
         const code = error.code === 'not_found' ? 'resource_not_found' : error.code === 'limit_exceeded' ? 'conflict' : error.code;
         throw new FleetError(code, error.message);
       }
@@ -590,7 +589,7 @@ export async function buildWebServer(
       throw error;
     }
   });
-  /** Browser task payloads carry Progress/To review counts; bodies have their own routes. */
+  /** Browser task payloads carry Progress counts; bodies have their own routes. */
   const wireTask = <T extends TaskRecord>(task: T) => {
     const { progress: _progress, review: _review, member_naming: _naming,
       assistant_telegram_route: _route, assistant_intent, assistant_team, ...rest } = task;
@@ -625,7 +624,7 @@ export async function buildWebServer(
     const api = requireTaskRooms();
     // Navigation totals cover every task in scope, not only the filtered or visible cards.
     const unreadTotal = () => api.listTasks({ strict, ...(query.includeDeleting === 'true' ? { includeDeleting: true } : {}) })
-      .reduce((sum, task) => { const unread = contributionUnread(task); return sum + unread.progress + (unread.review ? 1 : 0); }, 0);
+      .reduce((sum, task) => { return sum + contributionUnread(task).progress; }, 0);
     return taskApi(() => query.groupByList === 'true'
       ? { groups: api.groupedTasks(filter).map(group => ({ ...group, tasks: group.tasks.map(task => wireTask(api.withLayoutRooms(task))) })), contribution_unread_total: unreadTotal() }
       : { tasks: api.listTasks(filter).map(task => wireTask(api.withLayoutRooms(task))), contribution_unread_total: unreadTotal() });
@@ -684,13 +683,13 @@ export async function buildWebServer(
       }
       case 'tasks': return projectTasks({state:descriptor.state,list:descriptor.list,groupByList:String(descriptor.groupByList??false),includeDeleting:String(descriptor.includeDeleting??false)});
       case 'task-lists': return {lists:requireTaskRooms().listTaskLists()};
-      // The first feed page of one scope; every committed status, Progress or review change re-projects it.
+      // The first feed page of one scope; every committed status or Progress change re-projects it.
       case 'assistant-chat':return chatSummary();
       case 'agent-chats':return agentChatSummaries();
       case 'channel-access':return channelAccess();
       case 'statuses': try {
         const scope=descriptor.scope??'global';
-        return listFeed(feedScope({scope,...(scope==='agent'?{agent:descriptor.entityId}:scope==='mission'?{task:descriptor.entityId}:{})}));
+        return listFeed(feedScope({scope,...(scope==='agent'?{agent:descriptor.entityId}:scope==='mission'||scope==='room'?{task:descriptor.entityId}:{})}));
       } catch(error){throw statusFleetError(error);}
       case 'configuration':
         if(!services.configuration)throw new FleetError('capability_unavailable','fleet configuration editing is unavailable');
@@ -847,7 +846,7 @@ export async function buildWebServer(
       recovery: `Repeat DELETE /api/v1/tasks/${submitted}.`,
     };
   });
-  // Removes only the Done task's own working folder; the task, Progress, To review files and chat history stay.
+  // Removes only the Done task's own working folder; the task, Progress with its files and chat history stay.
   app.post('/api/v1/tasks/:id/working-files/remove', async request => {
     auth.authenticate(request, true);
     const result = await taskApi(() => requireTaskRooms().removeTaskWorkingFiles({
@@ -885,7 +884,7 @@ export async function buildWebServer(
   });
   app.get<{ Params: { id: string } }>('/api/v1/tasks/:id/progress', async request => {
     auth.authenticate(request);
-    return { progress: await reviewApi(() => taskProgressSnapshot(taskRef(request))) };
+    return { progress: await progressApi(() => taskProgressSnapshot(taskRef(request))) };
   });
   app.post<{ Params: { id: string } }>('/api/v1/tasks/:id/progress', async (request, reply) => {
     auth.authenticate(request, true);
@@ -894,14 +893,14 @@ export async function buildWebServer(
     const requestKey = typeof body?.requestKey === 'string' ? body.requestKey : typeof header === 'string' ? header : undefined;
     if (typeof body?.text !== 'string' || (body.requestKey !== undefined && typeof body.requestKey !== 'string'))
       throw new FleetError('invalid_request', 'text must be a string; requestKey, when given, a string');
-    const result = await reviewApi(() => appendTaskProgress(taskRef(request), {
+    const result = await progressApi(() => appendTaskProgress(taskRef(request), {
       text: body.text as string, requestKey, author: { kind: 'local_control', surface: 'web' },
     }));
     if (!result.replayed) reply.code(201);
     return { entry: publicProgressEntry(result.entry), replayed: result.replayed };
   });
   /**
-   * Progress and To review of every task, newest first, for the notification list. The first page
+   * Progress of every task, newest first, for the notification list. The first page
    * (no `before`) also carries the cutoff a bulk read may acknowledge up to: each task with unread
    * items as it was read, one task at a time (per task, not one atomic instant across tasks).
    */
@@ -912,7 +911,7 @@ export async function buildWebServer(
       throw new FleetError('invalid_request', 'unread must be true or false');
     if (query.limit !== undefined && !/^\d{1,3}$/.test(query.limit))
       throw new FleetError('invalid_request', `limit must be 1-${CONTRIBUTION_PAGE_MAX}`);
-    const page = await reviewApi(() => listTaskContributions({
+    const page = await progressApi(() => listTaskContributions({
       ...(query.before !== undefined ? { before: query.before } : {}),
       ...(query.limit !== undefined ? { limit: Number(query.limit) } : {}),
       unread: query.unread === 'true',
@@ -924,14 +923,14 @@ export async function buildWebServer(
   app.post('/api/v1/contributions/read', async request => {
     auth.authenticate(request, true);
     const cutoff = (request.body as { cutoff?: unknown })?.cutoff;
-    const valid = (item: any) => !!item && typeof item === 'object' && Object.keys(item).length === 4
+    const valid = (item: any) => !!item && typeof item === 'object' && Object.keys(item).every(key => ['task_id', 'progress', 'progress_last', 'review'].includes(key))
       && typeof item.task_id === 'string' && /^[0-9a-z]{9}[0-9a-f]{8}$/.test(item.task_id) && Number.isSafeInteger(item.progress) && item.progress >= 0
       && (item.progress_last === null || (typeof item.progress_last === 'string' && item.progress_last.length <= 64))
-      && Number.isSafeInteger(item.review) && item.review >= 0;
+      && (item.review === undefined || (Number.isSafeInteger(item.review) && item.review >= 0));
     if (!Array.isArray(cutoff) || cutoff.length > CONTRIBUTION_CUTOFF_MAX || !cutoff.every(valid)
       || new Set(cutoff.map(item => item.task_id)).size !== cutoff.length)
       throw new FleetError('invalid_request', `cutoff must list at most ${CONTRIBUTION_CUTOFF_MAX} distinct tasks as captured`);
-    return { results: await reviewApi(() => readTaskContributions(cutoff as ContributionCutoff[])) };
+    return { results: await progressApi(() => readTaskContributions(cutoff as ContributionCutoff[])) };
   });
   /** Acknowledge Progress entries the browser actually showed; returns the task's remaining unread. */
   app.post<{ Params: { id: string } }>('/api/v1/tasks/:id/progress/read', async request => {
@@ -939,39 +938,27 @@ export async function buildWebServer(
     const ids = (request.body as { ids?: unknown })?.ids;
     if (!Array.isArray(ids) || ids.length > 200 || ids.some(id => typeof id !== 'string' || id.length > 64))
       throw new FleetError('invalid_request', 'ids must be at most 200 progress entry IDs');
-    return { unread: await reviewApi(() => acknowledgeTaskProgress(taskRef(request), ids as string[])) };
+    return { unread: await progressApi(() => acknowledgeTaskProgress(taskRef(request), ids as string[])) };
   });
-  /** Acknowledge the To review revision the browser fetched and rendered. */
-  app.post<{ Params: { id: string } }>('/api/v1/tasks/:id/review/read', async request => {
-    auth.authenticate(request, true);
-    const revision = (request.body as { revision?: unknown })?.revision;
-    if (!Number.isSafeInteger(revision) || (revision as number) < 0) throw new FleetError('invalid_request', 'revision must be a non-negative integer');
-    return { unread: await reviewApi(() => acknowledgeTaskReview(taskRef(request), revision as number)) };
-  });
-  app.get<{ Params: { id: string } }>('/api/v1/tasks/:id/review', async request => {
+  /** A file of a Progress entry. */
+  app.get<{ Params: { id: string; fileId: string } }>('/api/v1/tasks/:id/progress/files/:fileId', async (request, reply) => {
     auth.authenticate(request);
-    const review = await reviewApi(() => getTaskReview(taskRef(request)));
-    return { review: review ? publicReview(review) : null };
-  });
-  app.put<{ Params: { id: string } }>('/api/v1/tasks/:id/review', async request => {
-    auth.authenticate(request, true);
-    const body = request.body as { markdown?: unknown; expectedMarkdown?: unknown };
-    if (typeof body?.markdown !== 'string' || typeof body.expectedMarkdown !== 'string')
-      throw new FleetError('invalid_request', 'markdown and expectedMarkdown must be strings');
-    const review = await reviewApi(() => setTaskReviewMarkdown(taskRef(request), {
-      markdown: body.markdown as string, expectedMarkdown: body.expectedMarkdown as string,
-      author: { kind: 'local_control', surface: 'web' },
-    }));
-    return { review: publicReview(review) };
-  });
-  app.get<{ Params: { id: string; artifactId: string } }>('/api/v1/tasks/:id/review/artifacts/:artifactId', async (request, reply) => {
-    auth.authenticate(request);
-    const { artifact, bytes } = await reviewApi(() => readTaskReviewArtifact(taskRef(request), request.params.artifactId));
+    const { file, bytes } = await progressApi(() => readTaskFile(taskRef(request), request.params.fileId));
     reply.header('Cache-Control', 'private, no-store');
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('Content-Security-Policy', "default-src 'none'; sandbox");
-    reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(artifact.name).replace(/'/g, '%27')}`);
+    reply.header('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/'/g, '%27')}`);
     return reply.type('application/octet-stream').send(bytes);
+  });
+  /** To review no longer exists. An App from before that still reads it: there is no package, and nothing to read. */
+  app.get<{ Params: { id: string } }>('/api/v1/tasks/:id/review', async request => {
+    auth.authenticate(request);
+    await progressApi(() => getTask(taskRef(request)));
+    return { review: null };
+  });
+  app.post<{ Params: { id: string } }>('/api/v1/tasks/:id/review/read', async request => {
+    auth.authenticate(request, true);
+    return { unread: await progressApi(() => contributionUnread(getTask(taskRef(request)))) };
   });
   const memberRefused = (reply: import('fastify').FastifyReply, error: MemberRequestRejected) =>
     reply.code(409).send({ error: { code: 'member_not_accepted', message: error.message,

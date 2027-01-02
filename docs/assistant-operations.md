@@ -42,8 +42,8 @@ For direct room creation the chosen composition takes effect in one command. Fle
 | Start mission with chosen room layout | `task.start` | startTask, launchTaskProvisioning | A | Missing layout, pending worker, single launch |
 | Block, unblock, put in review | `task.block`, `task.unblock`, `task.review` | blockTask, unblockTask, reviewTask | A | Required reason, invalid transitions |
 | Finish or cancel | `task.finish`, `task.cancel` | finishTask, cancelTask, launchTaskSettlement | A within mission authority | Settlement pending, archived evidence |
-| Delete mission, remove working files only | `task.delete`, `task.files` | requestTaskDeletion, launchTaskDeletionWorker, removeTaskWorkingFiles | A with authority to delete | Exact target, Done only for files, preserve review |
-| Progress and To review | existing task tools and `task.progress`, `task.report` | task progress store, setTaskReviewMarkdown | A | Attribution and expected markdown, no forged Owner |
+| Delete mission, remove working files only | `task.delete`, `task.files` | requestTaskDeletion, launchTaskDeletionWorker, removeTaskWorkingFiles | A with authority to delete | Exact target, Done only for files, preserve Progress files |
+| Progress and result, question about a mission | existing task tools and `task.progress`, `task.ask` | task progress store, askAboutMission | A | Attribution, mission checked by Fleet, no forged Owner |
 | Add or replace mission member, inspect receipt | `member.preview`, `member.add`, `member.get` | previewMember, addMember, memberRequest | A | Conflict, same request starts once |
 | Remove mission member | `member.remove` | removeMember, memberRequest | A | Own agent retired, attached session keeps running |
 | Attach, detach existing session, read receipt | `session.attach`, `session.detach`, `session.linkStatus` | sessionMissions.attach/detach/receipt | A | No relaunch or ownership change |

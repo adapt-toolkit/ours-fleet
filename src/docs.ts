@@ -769,7 +769,7 @@ deletion-pending tasks to operators).
 \`ours-fleet task remove-files <id>\` frees disk space by removing only a Done
 task's own working folder (\`workspaces/tasks/<task ID>\`), including checkouts
 and uncommitted or unpushed work in it. The task record, description, status,
-Progress, To review files, agent archives and room history stay; the task stays
+Progress with its files, agent archives and room history stay; the task stays
 Done and is never recreated from the folder. Fleet refuses, with the reason and
 without stopping anything, unless the task is Done with its completion settled,
 no room record of the task remains, a layout run has finished closing and
@@ -784,7 +784,7 @@ Tasks without a recorded Fleet-owned folder cannot use it. Removal is recorded
 on the task (\`workspace_removal\`, shown as \`working_files\` in API task
 payloads: \`present\`, \`removing\` (started, not confirmed), \`failed\` or
 \`removed\`); a retry resumes an unfinished removal and repeating a finished one
-is a no-op. Files can no longer be attached to To review from the folder; Delete
+is a no-op. Files can no longer be attached to Progress from the folder; Delete
 still works. The management API equivalent is
 \`POST /api/v1/tasks/<id>/working-files/remove\`.
 
@@ -853,41 +853,45 @@ the room did not answer is reported as still checking (\`details.status:
 minute while anything is unsettled, then settles it as done or as not confirmed
 (\`details.status: "failed"\`).
 
-### Task Progress and To review
+### Task Progress and the result
 
-A task can carry an append-only **Progress** milestone log and a self-contained
-**To review** package (Markdown plus retained files). Agents launched for a task
-use \`fleet_task_progress_list\`, \`fleet_task_progress_append\`,
-\`fleet_task_review_show\`, \`fleet_task_review_set\`, \`fleet_task_review_clear\` and
-\`fleet_task_review_detach\`; files are attached from the task workspace with the CLI:
+A task can carry an append-only **Progress** log: significant milestones and, at the
+end, the **result**. An entry can carry files. Agents launched for a task use
+\`fleet_task_progress_list\` and \`fleet_task_progress_append\`; an entry with files from
+the task workspace is added with the CLI:
 
 \`\`\`sh
-ours-fleet task progress TASK [--text TEXT | --text-file FILE] [--request-key KEY] [--json]
-ours-fleet task review-package TASK [--markdown-file FILE] [--attach PATH] [--detach ID] [--json]
-ours-fleet task review-package TASK --clear --expected-revision N [--markdown-file FILE]
+ours-fleet task progress TASK [--text TEXT | --text-file FILE] [--attach PATH]... [--result] [--request-key KEY] [--json]
 \`\`\`
 
 A Progress entry is one significant verified fact in at most 400 Unicode code
-points; longer text is refused, never cut. Each entry is
-shown to the Owner as a status in the Feed, with a notification, so no status or
-message may repeat it. Progress is only for milestones from the agents' side, never
-the Owner's commands, corrections or clarifications.
-The LocalCoordinator is the only Progress writer when the room has one; otherwise
-the Developer writes it. To review holds the current result or the long material for
-one decision, never an archive. The final package is itself the Owner's card for the
-result: publish no status about it. A package with another decision is
-written with \`fleet_task_review_set\` and \`decision\`, which publishes that question in
-the same call. An agent that blocks a task says who it waits for: with
-\`--waits-for owner\` the reason is published as a question, with \`--waits-for other\`
-nobody is asked. Unblocking, blocking for another reason, ending or deleting the
-mission, and clearing the package close what they settle. After the Owner answers,
-its writer clears the package with \`fleet_task_review_clear\` and the revision it
-last read; a changed package is a conflict. Every task role prepares the final
-package before a Review handoff without gaining lifecycle authority.
-At Review the task description keeps only the clickable PR links, one per line (a task
-without PRs links its actual deliverables, never an invented PR); the package holds the
-rest, including the original description as an attached file.
-Full contract: \`docs/task-progress-review.md\` in the package.
+points; longer text is refused, never cut, and longer material goes into a file of the
+entry. Each entry is shown to the Owner as a status, in the Feed and in the mission's
+room, with a notification, so no status or message may repeat it. Progress is only for
+milestones from the agents' side, never the Owner's commands, corrections or
+clarifications. The LocalCoordinator is the only Progress writer when the room has one;
+otherwise the Developer writes it.
+
+The outcome of the mission is an entry with \`result\` set: what was delivered, its
+clickable links and what is still open. The Owner can open its files also after the
+mission is closed. The task description keeps the original requirements.
+
+A decision for the Owner is always a question status. An agent that blocks a task says
+who it waits for: with \`--waits-for owner\` the reason is published as a question, with
+\`--waits-for other\` nobody is asked. The Assistant asks about a mission with
+\`fleet_owner\` action \`task.ask\`. Unblocking, blocking for another reason, and ending or
+deleting the mission close the questions they settle.
+
+To review packages no longer exist. What an earlier Fleet stored stays with the task and
+can be read and saved:
+
+\`\`\`sh
+ours-fleet task review-package --open
+ours-fleet task review-package TASK [--save DIRECTORY] [--json]
+\`\`\`
+
+\`--open\` lists unfinished missions that still hold a package. What one of them asks must
+be asked again as a question. Full contract: \`docs/task-progress.md\` in the package.
 
 ### When agents write to the Owner
 
@@ -896,11 +900,11 @@ charters and the tool descriptions follow the same rules:
 
 ${OWNER_ATTENTION_RULES.join('\n')}
 
-Fleet shows each new Progress entry in the Feed and notifies once. It also enforces
+Fleet shows each new Progress entry in the Feed and in the mission's room, and notifies once. It also enforces
 what it can: blocking a mission on the Owner publishes the question, a question that
 was answered or closed cannot be superseded, questions a Codex app-server session asks
-its user become statuses, a To review request notifies once while it waits, and an identical
-update or alert still waiting unseen is not published again.
+its user become statuses, and an identical update or
+alert still waiting unseen is not published again.
 
 ### ours app help
 
@@ -958,39 +962,27 @@ step to the user and waits for their clicks.
 3. Then tell the user where everything is:
    - Navigate menu → "Tasks" → the task → "Open room": the team's conversation. The
      LocalCoordinator will guide them there, and they can write to the team in it.
-   - "Progress" shows real milestones; "To review" will hold the results.
+   - "Progress" shows real milestones and, at the end, the result with its files.
    - The task folder is \`~/.ours-fleet/workspaces/tasks/TASK\`.
 
    Room posts do not wake you, and the room does not message you. Ask the user to come
    back to this chat and say "check the demo" when the room shows "READY FOR REVIEW",
-   or whenever they want a status. Then read \`ours-fleet task progress TASK\` and the
-   To review package. Optionally set one \`fleet_reminder_create\` self-reminder
+   or whenever they want a status. Then read \`ours-fleet task progress TASK\`. Optionally set one \`fleet_reminder_create\` self-reminder
    about 15 minutes ahead, renewed only while the demo is waiting. Never busy-poll.
 4. When the user says "check the demo" and Progress shows S5, follow the normal
-   Review handoff. Check that \`ours-fleet task review-package TASK\` lists all four
-   files (\`getting-started.md\`, \`quick-reference.md\`, \`tour-evidence.md\`,
-   \`original-description.md\`) and that its Markdown lets the user review without
-   the room; otherwise ask the user to tell the room what is missing.
-   - The task has no PRs, so the description becomes one clickable link to its actual
-     deliverables. Never invent a PR.
-   - Ask the user to open the task's "To review" page and copy the browser address
-     (an absolute https URL). Never guess a host or workspace.
-   - The description renders only absolute links, so use exactly
-     \`[To review: getting-started.md, quick-reference.md, tour-evidence.md](<copied URL>)\`.
-   - Fleet has no CLI command for descriptions, so the user applies it: task page →
-     "Edit description" → paste → "Save".
-   - Wait until the save succeeds, then run \`ours-fleet task review TASK\` and tell
-     the user: Navigate menu → "Tasks" → Review column → the task → "To review" →
-     "View" or "Download".
+   Review handoff. Check that the result entry in \`ours-fleet task progress TASK\` lists
+   all three files (\`getting-started.md\`, \`quick-reference.md\`, \`tour-evidence.md\`);
+   otherwise ask the user to tell the room what is missing. Then run
+   \`ours-fleet task review TASK\` and tell the user: open the mission, tap its name,
+   then "Progress", and open the files of the result.
    If the room instead shows "DEMO STOPPED (INCOMPLETE)", say plainly which steps
    were not done and that the completion criteria were not met. Offer to start a new
    demo later. Move this task to Review only if the user asks to inspect the partial
-   files. Use the same copy-and-save steps, but the link text names only the files
-   that really exist (for example \`[Incomplete demo, To review: getting-started.md](<copied URL>)\`).
+   files.
 5. Explain closing: "Task actions" → "Finish task" completes the task, closes its
    agents (including the added helper) and the task room, and keeps the task folder
-   and To review files. "Delete task" (retype the task ID) permanently deletes the
-   task folder, including uncommitted work, plus Progress and To review files. The
+   and Progress with its files. "Delete task" (retype the task ID) permanently deletes the
+   task folder, including uncommitted work, plus Progress and its files. The
    temporary agent the user created for the invitation exercise is not part of the
    task; they can close it with "Finish chat" on its profile. Let the user click
    "Finish task" themselves.
@@ -1011,10 +1003,9 @@ Roles
   happens, give exact clicks, wait for the user to report back, and never perform
   their clicks or handle invitation codes. Sequence the team, write the Progress log
   (request keys demo-s1..demo-s5, one entry per stage, only after its artifact or the
-  user's action exists) and write the To review Markdown.
+  user's action exists).
 - developer (the member whose name ends in -developer-1, present from the start):
-  owns the task workspace and writes getting-started.md, tour-evidence.md and
-  original-description.md. Attaches files to To review.
+  owns the task workspace and writes getting-started.md and tour-evidence.md.
 - critic: checks every file against llms.txt; posts "CHECK: OK" or numbered
   corrections; one check and at most one re-check per file; edits no files.
 - helper (added during the demo by the USER with "Add agent to task" and Member name
@@ -1029,8 +1020,7 @@ Roles
 Put every file in this task's workspace.
 S1 Draft (developer): write getting-started.md with
    (a) "Where things are": 6-10 checklist items, each with its exact path from
-       llms.txt (Tasks board, this task's page, Open room, Progress, To review,
-       Settings, Add or connect, Generate invite, Accept invite, Room participants);
+       llms.txt (Tasks board, this task's page, Open room, Progress, Settings, Add or connect, Generate invite, Accept invite, Room participants);
    (b) "This task, explained": task ID, where it appears, its folder path, and what
        Finish task and Delete task do to that folder;
    (c) "For you": personalization.
@@ -1068,32 +1058,27 @@ S3 Invite a collaborator (user clicks): local_coordinator explains real collabor
    display name. Progress: "S3: newcomer joined via room invitation; question
    answered".
 S4 Evidence (developer): write tour-evidence.md: each stage, its time, what the user
-   did, the critic's results and any skipped step. Save this task's current
-   description (the brief above, the original requirements) unchanged as
-   original-description.md. The critic checks tour-evidence.md. Progress: "S4: tour
+   did, the critic's results and any skipped step. The critic checks tour-evidence.md. Progress: "S4: tour
    evidence written and checked".
-S5 Ready: the developer attaches getting-started.md, quick-reference.md,
-   tour-evidence.md and original-description.md with
-   \`ours-fleet task review-package <task-id> --attach <path>\`. The local_coordinator
-   writes the To review Markdown with fleet_task_review_set: what was produced, how to
-   open it, what each stage showed, and Finish versus Delete. It links each file by
-   its retained path /api/v1/tasks/<task-id>/review/artifacts/<artifact-id>, using the
-   artifact IDs from \`ours-fleet task review-package <task-id> --json\`, and checks
-   that the package lists all four files. Progress: "S5: ready for review, 4 files in
-   To review". Post "READY FOR REVIEW" in the room and tell the user: go back to your
-   Assistant chat and say "check the demo". Then stop.
+S5 Ready: the local_coordinator adds the result to Progress with its files, in the
+   task workspace:
+   \`ours-fleet task progress <task-id> --result --request-key demo-s5 --text
+   "S5: guided demo finished, 3 files" --attach getting-started.md --attach
+   quick-reference.md --attach tour-evidence.md\`. It checks that the entry lists
+   all three files, posts in the room what was produced, what each stage
+   showed, and Finish versus Delete, then "READY FOR REVIEW", and tells the user: go
+   back to your Assistant chat and say "check the demo". Then stop.
 If the user declines S2 or S3, pause: the local_coordinator says the demo is
 incomplete without that step and asks whether to resume it now or stop the demo.
 Nobody substitutes for the helper or the newcomer. To resume, continue from that
 step. To stop, the local_coordinator records "Demo stopped by the user at S<n>; S<n>
 and later not exercised" in Progress; the developer writes tour-evidence.md saying
-the same and attaches only the files that really exist, together with
-original-description.md; the local_coordinator writes To review Markdown headed
-"Incomplete demo", posts "DEMO STOPPED (INCOMPLETE)" and tells the user to tell their
+the same; the local_coordinator adds a result entry that starts with "Incomplete demo"
+and has only the files that really exist, posts "DEMO STOPPED (INCOMPLETE)" and tells the user to tell their
 Assistant. Never present work as done by a participant who did not do it. Never run task review, finish, cancel or delete: the
 The Assistant moves the task to Review and the user finishes it.
-Done when getting-started.md, quick-reference.md, tour-evidence.md and
-original-description.md exist in the workspace and are attached to To review, every
+Done when getting-started.md, quick-reference.md and tour-evidence.md exist in the
+workspace and are attached to the result entry in Progress, every
 Progress entry matches a real artifact or user action, and no invitation code or
 secret appears anywhere.
 \`\`\`

@@ -2039,7 +2039,7 @@ or message delivery. File tools resolve paths in the invoking CLI process or
 Fleet web server's filesystem context, with that process's access permissions.
 
 Task workspace ownership, retention, safe deletion and legacy migration are documented in [Task workspaces](docs/task-workspaces.md).
-Task Progress milestones and the self-contained To review package (agent tools, CLI, API, limits and file retention) are documented in [Task Progress and To review](docs/task-progress-review.md).
+Task Progress milestones and the mission's result with its files (agent tools, CLI, API, limits and file retention) are documented in [Task Progress](docs/task-progress.md).
 
 ### Active task readiness after interruption
 
@@ -2194,7 +2194,7 @@ With a manually configured `OURS_NOTIFICATIONS_ORIGIN` and `OURS_NOTIFICATIONS_P
 
 A push for a personal chat message shows the beginning of its text (up to 200 characters) when the notification service belongs to the Ours workspace installed on the same computer as Fleet and its address is `http://127.0.0.1` or `http://[::1]`. Fleet connects to it directly, never through a configured proxy. That service keeps the preview in its private state file and encrypts it for the browser, so the browser's push provider cannot read it; the device may show it on its lock screen. With a service on another computer, at any other address or configured manually, Fleet sends only "New message". Pushes for questions and updates in the personal chat keep their fixed labels.
 
-While the owner uses the App on one device, the notification service can hold pushes for their other devices. When a personal chat message, a Progress entry or a To review request is read meanwhile, Fleet cancels its push. Fleet remembers which pushes to cancel only until the manager restarts: after a restart a held push can still arrive although its message was read.
+While the owner uses the App on one device, the notification service can hold pushes for their other devices. When a personal chat message or a Progress entry is read meanwhile, Fleet cancels its push. Fleet remembers which pushes to cancel only until the manager restarts: after a restart a held push can still arrive although its message was read.
 
 ### Switch the managed Assistant conversation
 

@@ -1283,7 +1283,7 @@ it('covers every Owner action without message linkage and checks role, binding a
   const mission = `help receipt privacy.get privacy.change choices agent.preview agent.create tasks task.get task.rooms lists list.suggest
     templates layouts layout.validate member.get member.preview session.linkStatus
     task.create task.edit task.move task.start task.block task.unblock task.review
-    task.finish task.cancel task.delete task.files task.progress task.report task.layout
+    task.finish task.cancel task.delete task.files task.progress task.ask task.layout
     room.open room.close room.cleanup member.add member.remove session.attach session.detach`.split(/\s+/);
   const workspace = `agents agent.removal agent.settings live.settings
     agent.start agent.stop agent.restart agent.fresh agent.cancelFresh

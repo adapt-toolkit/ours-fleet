@@ -1,21 +1,20 @@
 import { createHash } from 'node:crypto';
-import { getTask, reviewEmpty, reviewRequest, updateTaskContribution } from '../rooms-tasks/task-state.js';
-import type { TaskRecord } from '../rooms-tasks/types.js';
-import { canonicalJson } from '../canonical-json.js';
+import { getTask, updateTaskContribution } from '../rooms-tasks/task-state.js';
+import { TASK_TERMINAL_STATES, type TaskRecord } from '../rooms-tasks/types.js';
 import type { HarnessInputRequest } from '../session/types.js';
 import {
-  closeMissionQuestions, listAllStatuses, openMissionQuestions, publishStatus, statusAwaitsOwner, StatusError, STATUS_OPTIONS_MAX, STATUS_OPTIONS_MIN,
-  STATUS_TITLE_MAX, validatePublish, type QuestionAbout, type StatusAuthorBinding, type StatusRecord,
+  listAllStatuses, publishStatus, requestedStatus, statusAwaitsOwner, StatusError, STATUS_OPTIONS_MAX, STATUS_OPTIONS_MIN,
+  STATUS_TITLE_MAX, type QuestionAbout, type StatusAuthorBinding, type StatusRecord,
 } from './status-store.js';
 
 /**
  * Where an agent's step leaves the Owner with something to decide, Fleet publishes the question itself, in that agent's
- * name: the Owner answers on the card and the answer goes to the agent. So a decision is never only in a To review
- * package or in the reason of a block.
+ * name: the Owner answers on the card and the answer goes to the agent. So a decision is never only in the
+ * reason of a block.
  */
 
-/** `asked`: published now. `open`: it still waits. `answered`: the Owner already answered exactly this. */
-export interface Asked { status: StatusRecord; outcome: 'asked' | 'open' | 'answered' }
+/** `asked`: published now. `open`: it still waits. `answered`: the Owner already answered exactly this. `closed`: it was closed without an answer. */
+export interface Asked { status: StatusRecord; outcome: 'asked' | 'open' | 'answered' | 'closed' }
 
 const clip = (text: string, max: number) => { const points = [...text]; return points.length <= max ? text : `${points.slice(0, max - 1).join('')}…`; };
 /** A status body is limited in bytes, and one character can take four of them. */
@@ -33,6 +32,9 @@ export function askingAgent(author: { role: string; identity_cid?: string | unde
 const locked = <T>(taskId: string, ask: (task: TaskRecord) => T): T => updateTaskContribution(taskId, task => ({ value: ask(task), changed: false }));
 const latest = (about: QuestionAbout) => listAllStatuses().filter(status => status.kind === 'question' && status.about?.task_id === about.task_id
   && status.about.what === about.what && status.about.of === about.of).at(-1);
+
+/** An ended mission has closed its questions, and a new one would wait for nothing. */
+const ended = (task: TaskRecord) => TASK_TERMINAL_STATES.includes(task.state);
 
 const label = (task: { key?: string; title: string }) => `${task.key ? `${task.key} ` : ''}"${oneLine(task.title)}"`;
 
@@ -54,29 +56,20 @@ export function askBlock(agent: StatusAuthorBinding, taskId: string, reason: str
   });
 }
 
-export const NO_MATERIAL = 'a decision needs the material it is about in the package. Without any it is an ordinary question: pass it to the agent that speaks to the Owner, or publish it with fleet_status_publish if that is you. Nothing was asked';
-export interface DecisionQuestion { title: string; body: string; interaction: unknown }
-const asPublished = (question: DecisionQuestion) => { const { title, body, interaction } = validatePublish({ kind: 'question', ...question }); return canonicalJson([title, body, interaction]); };
-/** Refuses an unusable question before the package is written. */
-export const checkDecision = (question: DecisionQuestion): void => { asPublished(question); };
 /**
- * The one decision of the current To review package. The same question about the same request is asked once; another
- * question replaces the open one. `request` is the one its writer wrote: if somebody replaced it meanwhile, asking now
- * would put the question to the wrong material, so it is refused.
+ * One question to the Owner about a mission, asked by an agent that may act on it without being its member (the
+ * Assistant). Fleet sets the mission after checking that access; a publish request can never name one. The answer goes
+ * to the agent that asked. Repeating `requestKey` with the same question returns the first one, also after the mission
+ * ended; a new question about an ended mission is refused.
  */
-export function askDecision(agent: StatusAuthorBinding, taskId: string, question: DecisionQuestion, request: number): Asked {
-  const content = asPublished(question);
+export function askAboutMission(agent: StatusAuthorBinding, taskId: string, question: { title: string; body: string; interaction: unknown }, requestKey: string): Asked {
   return locked(taskId, task => {
-    if (reviewRequest(task.review) !== request) throw new StatusError('conflict', 'the package was changed elsewhere before the question was published. Read it again and write it with the decision');
-    if (reviewEmpty(task.review)) throw new StatusError('invalid_request', NO_MATERIAL);
-    const about: QuestionAbout = { task_id: taskId, what: 'decision', of: String(request) };
-    const same = listAllStatuses().filter(status => status.about?.task_id === taskId && status.about.what === 'decision' && status.about.of === about.of
-      && canonicalJson([status.title, status.body, status.interaction]) === content).at(-1);
-    if (same && statusAwaitsOwner(same)) return { status: same, outcome: 'open' };
-    if (same?.answer) return { status: same, outcome: 'answered' };
-    const { status } = publishStatus({ ...agent, about }, { kind: 'question', ...question });
-    closeMissionQuestions(taskId, item => item.about?.what === 'decision' && item.status_id !== status.status_id, `replaced by ${status.status_id}`);
-    return { status, outcome: 'asked' };
+    const key = `ask:${createHash('sha256').update(`${taskId}\0${requestKey}`).digest('hex').slice(0, 40)}`;
+    if (ended(task) && !requestedStatus(agent.identityCid, key))
+      throw new StatusError('conflict', `mission ${label(task)} has ended (${task.state}), so a question about it would wait for nothing; the Owner was not asked. Ask it as a question status of your own if it still matters.`);
+    const { status, replayed } = publishStatus({ ...agent, about: { task_id: taskId, what: 'question', of: '' } },
+      { kind: 'question', title: question.title, body: question.body, interaction: question.interaction, request_key: key });
+    return { status, outcome: !replayed ? 'asked' : status.answer ? 'answered' : statusAwaitsOwner(status) ? 'open' : 'closed' };
   });
 }
 
@@ -109,11 +102,5 @@ export function blockAsksOwner(waitsFor: string | undefined, agent: boolean, fla
 
 export const askedSummary = ({ status, outcome }: Asked) => ({ status_id: status.status_id, outcome, title: status.title });
 export const askedText = ({ status, outcome }: Asked): string => outcome === 'asked' ? `published as ${status.status_id}; the answer arrives in your session`
+  : outcome === 'closed' ? `${status.status_id} was closed without an answer; nothing was published again`
   : outcome === 'open' ? `${status.status_id} is already open; nothing was published again` : `already answered (${status.status_id}); nothing was published again`;
-
-/** What a writer of a To review package is told: a decision in it needs its own question. */
-export function openQuestionNote(taskId: string): string {
-  const open = openMissionQuestions(taskId);
-  return open.length ? `Open question${open.length === 1 ? '' : 's'} to the Owner about this mission: ${open.map(status => `${status.status_id} "${status.title}"`).join('; ')}.`
-    : 'No question to the Owner about this mission is open. If this package contains a decision, write it with fleet_task_review_set and decision.';
-}

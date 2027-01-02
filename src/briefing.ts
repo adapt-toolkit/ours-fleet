@@ -121,35 +121,21 @@ function adminConsoleAuthority(session: ResolvedRole['session']): string[] {
   return [];
 }
 
-/** Task-room members: where review material and milestones live; the role charter says who writes them. */
-function taskReviewGuidance(taskId: string | undefined): string[] {
+/** Task-room members: where milestones and the result live; the role charter says who writes them. */
+function taskProgressGuidance(taskId: string | undefined): string[] {
   if (!taskId) return [];
   return [
-    '', '## To review and Progress',
-    `This room works on Fleet task \`${taskId}\`. Its **To review** package is what the Owner reviews, without`,
-    'reading this room or the task description: concise outcome, clickable PR and specification links,',
-    'attached files, validation and required-CI results for the exact heads, the independent verdict where',
-    'one applies, material limits and any Owner decision. Before a Review handoff, make sure it is complete',
-    'and current: read it with `fleet_task_review_show`, write its Markdown with `fleet_task_review_set`, and',
-    `attach shared files from the task workspace with \`ours-fleet task review-package ${taskId} --attach <path>\`.`,
-    'At Review the task description is replaced with only the clickable PR links, one per line (a task without',
-    'PRs links its actual deliverables instead; never invent a PR): first save the current description (the',
-    'original requirements) to a task-workspace file and attach it to the package, keep fuller evidence in task',
-    'files, and never add status logs to the description.',
-    'Preparing it grants no lifecycle authority: move the task to Review only when your instructions grant',
-    'that; otherwise hand the complete package to your authorized coordinator.',
-    'The final package is already the Owner\'s card for the result: publish no status about it. Any other decision',
-    'is a `question` status of the agent that speaks to the Owner, never only text in the package. Only when it',
-    'needs files or long material, write that into To review with `fleet_task_review_set` and pass `decision`: Fleet then',
-    'publishes the question in your name, and the answer comes to you. Say in the room that it is asked, so that nobody',
-    'asks it again, and post the answer there. A new text closes the question: pass the decision again with it. To review is not agent review or an evidence archive. After the Owner answers,',
-    'its writer clears it: read `revision` with `fleet_task_review_show`, then call',
-    '`fleet_task_review_clear` with `expected_revision` (or',
-    `\`ours-fleet task review-package ${taskId} --clear --expected-revision <n>\`); a conflict means newer content.`,
-    'The task **Progress** log (`fleet_task_progress_list`) holds significant verified milestones from the agents\' side,',
-    'at most 400 characters each, never the Owner\'s commands, corrections or clarifications. Each entry is shown to the',
-    'Owner as a status, so nothing else may repeat it; it is not a way to ask them. Append to it only when your role',
-    'instructions make you its writer; otherwise post such facts in the room.',
+    '', '## Progress and the result',
+    `This room works on Fleet task \`${taskId}\`. Its **Progress** log (\`fleet_task_progress_list\`) holds significant`,
+    'verified milestones from the agents\' side, at most 400 characters each, never the Owner\'s commands, corrections or',
+    'clarifications. Each entry is shown to the Owner as a status, so nothing else may repeat it; it is not a way to ask',
+    'them. Append to it only when your role instructions make you its writer; otherwise post such facts in the room.',
+    'The outcome of the mission is a Progress entry with `result` set: what was delivered, its clickable links and what is',
+    'still open. A document, or anything longer, goes into files of that entry, which the Owner can open also after the',
+    `mission is closed: \`ours-fleet task progress ${taskId} --result --text <text> --attach <path>\`.`,
+    'The task description keeps the original requirements. Reporting the result grants no lifecycle authority: move the',
+    'task to Review only when your instructions grant that; otherwise tell your authorized coordinator that it is ready.',
+    'To review packages no longer exist. A decision for the Owner is a `question` status of the agent that speaks to them.',
   ];
 }
 
@@ -267,7 +253,7 @@ function generateRoomMemberBriefing(
     L.push('No Assistant contact is configured. Put a secret-free blocker report in your final');
     L.push('assistant response for the Fleet supervisor, then stop BLOCKED.');
   }
-  L.push(...taskReviewGuidance(startup.task_id));
+  L.push(...taskProgressGuidance(startup.task_id));
   L.push(...ownerAttentionGuidance(role));
   L.push(...selfReminderGuidance(role));
   L.push(...appHelpGuidance(false));

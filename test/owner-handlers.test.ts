@@ -31,10 +31,11 @@ vi.mock('../src/application/harness-capabilities.js', async (original) => ({
   ...(await original<typeof import('../src/application/harness-capabilities.js')>()),
   harnessCapabilities: catalog,
 }));
-const review = vi.hoisted(() => vi.fn());
-vi.mock('../src/rooms-tasks/task-review.js', async (original) => ({
-  ...(await original<typeof import('../src/rooms-tasks/task-review.js')>()),
-  setTaskReviewMarkdown: review,
+const questions = vi.hoisted(() => vi.fn());
+vi.mock('../src/statuses/mission-questions.js', async (original) => ({
+  ...(await original<typeof import('../src/statuses/mission-questions.js')>()),
+  askingAgent: (author: { role: string; identity_cid: string }) => ({ role: author.role, identityCid: author.identity_cid }),
+  askAboutMission: questions,
 }));
 
 type TestCase = [
@@ -191,17 +192,16 @@ const missions: TestCase[] = [
     true,
   ],
   [
-    'task.report',
-    'review.set',
+    'task.ask',
+    'questions.ask',
     [
+      { role: 'Assistant', identityCid: 'cid' },
       taskId,
-      {
-        markdown: 'new',
-        expectedMarkdown: 'old',
-        author: { kind: 'agent', role: 'Assistant', identity_cid: 'cid', surface: 'mcp' },
-      },
+      { title: 'Which region?', body: 'EU or US', interaction: { mode: 'text' } },
+      key,
     ],
-    { markdown: 'new', expectedMarkdown: 'old' },
+    { title: 'Which region?', body: 'EU or US', interaction: { mode: 'text' } },
+    { status: { status_id: 'st_1', title: 'Which region?' }, outcome: 'asked' },
   ],
   ['session.attach', 'links.attach', [{ taskId, ...role, requestId: key }], role, receipt],
   ['session.detach', 'links.detach', [{ taskId, ...role, requestId: key }], role, receipt],
@@ -300,7 +300,7 @@ for (const [cases, handler] of [
           sessionRemoval: {},
           nativeSessions: {},
           catalog: { get: catalog },
-          review: { set: review },
+          questions: { ask: questions },
           links,
           roomLayouts: {},
           taskRooms: {
@@ -314,7 +314,7 @@ for (const [cases, handler] of [
           member = parts.pop()!;
         const group = parts.reduce((o, k) => o[k], services);
         const service = (group[member] = (
-          ['settings', 'catalog', 'review'].includes(parts[0]!) ? group[member] : vi.fn()
+          ['settings', 'catalog', 'questions'].includes(parts[0]!) ? group[member] : vi.fn()
         ).mockReturnValue(value));
         const execute = (words: string, given = params) =>
           handler(

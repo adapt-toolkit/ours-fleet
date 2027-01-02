@@ -87,9 +87,9 @@ describe('fleet command audit', () => {
     expect(classifyFleetArgv(argv)).toMatchObject({ decision, command });
   });
 
-  it('redacts task Progress and To review free text and file paths', () => {
-    const argv = ['task', 'review-package', '0mvggdtxfab05d11b', '--markdown', 'PRIVATE_REVIEW', '--markdown=PRIVATE_INLINE',
-      '--markdown-file', '/private/review.md', '--attach', '/private/spec.md', '--attach=/private/other.md'];
+  it('redacts task Progress free text and file paths', () => {
+    const argv = ['task', 'progress', '0mvggdtxfab05d11b', '--result', '--text', 'PRIVATE_REVIEW', '--text=PRIVATE_INLINE',
+      '--text-file', '/private/review.md', '--attach', '/private/spec.md', '--attach=/private/other.md'];
     const redacted = JSON.stringify(redactFleetArgv(argv));
     for (const secret of ['PRIVATE_REVIEW', 'PRIVATE_INLINE', '/private/review.md', '/private/spec.md', '/private/other.md'])
       expect(redacted).not.toContain(secret);

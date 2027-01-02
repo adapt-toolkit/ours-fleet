@@ -42,7 +42,7 @@ function cliAnonymousOverride(argv: readonly string[]): boolean | undefined {
 import {
   createTask, getTask, getDeletingTask, listTasks, startTask, activateTask, resolveTaskRef,
   blockTask, unblockTask, reviewTask,
-  updateTaskRoom, updateTaskTemplate, updateTaskMembers, failTask, TaskStateError, reviewRevision,
+  updateTaskRoom, updateTaskTemplate, updateTaskMembers, failTask, TaskStateError,
 } from './task-state.js';
 import {
   getRoomRecord, listRoomRecords, updateMemberSeats, RoomStateError,
@@ -60,13 +60,13 @@ import {
 } from '../application/task-room-service.js';
 import { TaskListError } from './task-lists.js';
 import {
-  appendTaskProgress, attachTaskReviewArtifact, clearTaskReview, detachTaskReviewArtifact, getTaskReview, listTaskProgress,
-  openTaskWorkspaceFile, publicProgressEntry, publicReview, setTaskReviewMarkdown, TaskReviewError,
-} from './task-review.js';
+  appendTaskProgressWithFiles, listTaskProgress, openTaskWorkspaceFile, publicProgressEntry, TaskProgressError, type ProgressFile,
+} from './task-progress.js';
+import { archivedReview, openArchivedReviews, saveArchivedReview } from './task-review-archive.js';
 import type { TaskContributionAuthor } from './types.js';
 import { AgentLaunchDenied } from '../application/team-authority.js';
 import { verifiedFleetCaller } from '../fleet-command-audit.js';
-import { askBlock, askedSummary, askedText, askingAgent, blockAsksOwner, openQuestionNote } from '../statuses/mission-questions.js';
+import { askBlock, askedSummary, askedText, askingAgent, blockAsksOwner } from '../statuses/mission-questions.js';
 import {
   beginFleetAuditCollection, consumeFleetAuditCollection, recordFleetAuditFailure,
   recordFleetAuditPresentation, recordFleetAuditResource,
@@ -177,6 +177,9 @@ function taskRoomPublicFailure(error: TaskRoomPublicError): {
   }
 }
 
+const REVIEW_REMOVED = 'To review packages no longer exist; nothing was changed. Report the outcome of the mission as a Progress entry '
+  + '(`ours-fleet task progress <id> --result --text <text>`, with --attach <path> for files) and ask the Owner for a decision with a question status.';
+
 /** A supervisor-verified managed agent is attributed as itself; otherwise the local operator. */
 function cliContributionAuthor(taskId: string): TaskContributionAuthor {
   return verifiedFleetCaller() ? { kind: 'agent', ...cliCallingAgent(taskId), surface: 'cli' } : { kind: 'local_control', surface: 'cli' };
@@ -282,13 +285,12 @@ function dieTaskRoom(e: unknown): never {
     recordFleetAuditFailure({ class: 'validation', effect: 'not_started' });
     process.exit(1);
   }
-  if (e instanceof TaskReviewError) {
+  if (e instanceof TaskProgressError) {
     const output = renderMarkdownFailure({
       kind: e.code === 'not_found' ? 'not_found' : e.code === 'conflict' || e.code === 'idempotency_conflict' ? 'state' : 'usage',
       subject: 'ours-fleet task progress/review-package',
       detail: e.message,
-      action: e.code === 'conflict' ? 'Show the current review package and retry against it.'
-        : e.code === 'idempotency_conflict' ? 'Use a new --request-key for different content.'
+      action: e.code === 'idempotency_conflict' ? 'Use a new --request-key for different content.'
           : 'Correct the request and retry.',
     });
     process.stderr.write(`${output}\n`);
@@ -1028,68 +1030,62 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     .description('read the task Progress log, or append one significant milestone from the agents\' side with --text (never the Owner\'s input). The Owner is shown each entry as a status, so do not repeat it')
     .option('--text <text>', 'milestone text to append, kept exactly as written')
     .option('--text-file <path>', 'milestone text to append, from a file')
-    .option('--request-key <key>', 'retry key: repeating the same key and text returns the original entry')
+    .option('--attach <path>', 'file from the task workspace the Owner can open from this entry (repeatable)', (value: string, all: string[]) => [...all, value], [] as string[])
+    .option('--result', 'the entry reports the outcome of the mission; it still fits when the log is full')
+    .option('--request-key <key>', 'retry key: repeating the same key, text and files returns the original entry')
     .option('--json', 'JSON output')
-    .action((id: string, opts: { text?: string; textFile?: string; requestKey?: string; json?: boolean }) => {
+    .action(async (id: string, opts: { text?: string; textFile?: string; attach: string[]; result?: boolean; requestKey?: string; json?: boolean }) => {
       id = cliTaskRef(id, opts.json);
       try {
         if (opts.text !== undefined && opts.textFile !== undefined) throw new Error('use --text or --text-file, not both');
         const text = opts.textFile !== undefined ? readFileSync(opts.textFile, 'utf8') : opts.text;
         if (text === undefined) {
-          if (opts.requestKey !== undefined) throw new Error('--request-key applies only when appending');
+          if (opts.requestKey !== undefined || opts.attach.length || opts.result) throw new TaskProgressError('invalid_request', '--request-key, --attach and --result apply only when appending; give --text');
           const progress = listTaskProgress(id).map(publicProgressEntry);
           if (opts.json) { console.log(JSON.stringify({ schema_version: 1, task_id: id, progress }, null, 2)); return; }
-          console.log(progress.length ? progress.map(entry => `- ${entry.at} — ${contributionAuthorLabel(entry.author)}\n\n${entry.text}\n`).join('\n')
+          console.log(progress.length ? progress.map(entry => `- ${entry.at} — ${contributionAuthorLabel(entry.author)}${entry.result ? ' — result' : ''}\n\n${entry.text}\n${(entry.files ?? []).map(file => `\nFile: ${file.name} (${file.size} bytes)\n`).join('')}`).join('\n')
             : `Task ${id} has no progress entries.`);
           return;
         }
-        const result = appendTaskProgress(id, { text, requestKey: opts.requestKey, author: cliContributionAuthor(id) });
+        const author = cliContributionAuthor(id), files: ProgressFile[] = [];
+        try {
+          for (const path of opts.attach) {
+            const source = await openTaskWorkspaceFile(getTask(id), path);
+            files.push({ name: source.name, source });
+          }
+        } catch (error) { for (const file of files) await file.source.close(); throw error; }
+        const result = await appendTaskProgressWithFiles(id, { text, requestKey: opts.requestKey, result: opts.result, author, files });
         if (opts.json) { console.log(JSON.stringify({ schema_version: 1, task_id: id, entry: publicProgressEntry(result.entry), replayed: result.replayed }, null, 2)); return; }
         console.log(result.replayed ? `Progress entry ${result.entry.id} was already recorded.` : `Progress entry ${result.entry.id} added to task ${id}.`);
       } catch (e) { if (opts.json) die(e); dieTaskRoom(e); }
     });
 
-  taskCmd.command('review-package <id>')
-    .description('show or prepare the task To review package (Markdown and retained files)')
-    .option('--markdown <text>', 'replace the review Markdown')
-    .option('--markdown-file <path>', 'replace the review Markdown from a file')
-    .option('--attach <path>', 'retain a file from the task workspace in the package (repeatable)', (value: string, all: string[]) => [...all, value], [] as string[])
-    .option('--detach <artifact-id>', 'remove a file from the package (repeatable)', (value: string, all: string[]) => [...all, value], [] as string[])
-    .option('--request-key <key>', 'retry key for a single --attach: repeating it with the same file returns the original artifact')
-    .option('--clear', 'remove the resolved request: all Markdown and files, replaced by --markdown[-file] if given (needs --expected-revision)')
-    .option('--expected-revision <n>', 'package revision you last read; --clear is refused if it changed since')
+  taskCmd.command('review-package [id]')
+    .description('read a To review package an earlier Fleet stored; packages can no longer be written')
+    .option('--save <directory>', 'save its text and files into an existing directory')
+    .option('--open', 'list unfinished missions that still hold a package, whose open requests must be asked again as questions')
     .option('--json', 'JSON output')
-    .action(async (id: string, opts: { markdown?: string; markdownFile?: string; attach: string[]; detach: string[]; requestKey?: string; clear?: boolean; expectedRevision?: string; json?: boolean }) => {
-      id = cliTaskRef(id, opts.json);
+    // Agents that were told the old commands get the replacement, not only an unknown option.
+    .allowUnknownOption().allowExcessArguments()
+    .action(async (ref: string | undefined, opts: { save?: string; open?: boolean; json?: boolean }, command: Command) => {
       try {
-        if (opts.markdown !== undefined && opts.markdownFile !== undefined) throw new Error('use --markdown or --markdown-file, not both');
-        if (opts.requestKey !== undefined && opts.attach.length !== 1) throw new Error('--request-key needs exactly one --attach');
-        if (!!opts.clear !== (opts.expectedRevision !== undefined)) throw new TaskReviewError('invalid_request', '--clear and --expected-revision go together');
-        if (opts.clear && opts.detach.length) throw new TaskReviewError('invalid_request', '--clear already removes every file; drop --detach');
-        if (opts.clear && opts.attach.length)
-          throw new TaskReviewError('invalid_request', '--clear cannot attach in the same call; attach the next request\'s files after reading the package again');
-        const expectedRevision = opts.expectedRevision !== undefined ? Number(opts.expectedRevision) : undefined;
-        if (expectedRevision !== undefined && (!/^\d+$/.test(opts.expectedRevision!) || !Number.isSafeInteger(expectedRevision)))
-          throw new TaskReviewError('invalid_request', '--expected-revision must be a non-negative integer');
-        const markdown = opts.markdownFile !== undefined ? readFileSync(opts.markdownFile, 'utf8') : opts.markdown;
-        const author = markdown !== undefined || opts.attach.length || opts.detach.length || opts.clear ? cliContributionAuthor(id) : undefined;
-        const attached = [];
-        // A clear with Markdown replaces the request in one fenced change; nothing can land in between.
-        if (opts.clear) clearTaskReview(id, { expectedRevision: expectedRevision!, author: author!, markdown });
-        else if (markdown !== undefined)
-          setTaskReviewMarkdown(id, { markdown, expectedMarkdown: getTaskReview(id)?.markdown ?? '', author: author! });
-        for (const artifactId of opts.detach) detachTaskReviewArtifact(id, artifactId, { author: author! });
-        for (const path of opts.attach) {
-          const source = await openTaskWorkspaceFile(getTask(id), path);
-          attached.push(await attachTaskReviewArtifact(id, { name: source.name, source, author: author!, requestKey: opts.requestKey }));
+        if (command.args.length > (ref === undefined ? 0 : 1)) throw new TaskProgressError('invalid_request', REVIEW_REMOVED);
+        if (!!opts.open === (ref !== undefined)) throw new TaskProgressError('invalid_request', 'give a task ID, or --open to list unfinished missions');
+        if (opts.open) {
+          const tasks = openArchivedReviews().map(task => ({ task_id: task.task_id, ...(task.key ? { mission_key: task.key } : {}), title: task.title, state: task.state,
+            updated_at: task.review!.updated_at, markdown: task.review!.markdown, files: task.review!.artifacts.map(file => file.name) }));
+          if (opts.json) { console.log(JSON.stringify({ schema_version: 1, tasks }, null, 2)); return; }
+          console.log(tasks.length ? tasks.map(task => `## ${task.mission_key ? `${task.mission_key} · ` : ''}${task.title} (${task.task_id}, ${task.state})\n\n${task.markdown || '_No text._'}\n\n${task.files.map(name => `- ${name}`).join('\n') || '_No files._'}\n`).join('\n')
+            : 'No unfinished mission holds a To review package.');
+          return;
         }
-        const review = getTaskReview(id);
-        if (opts.json) { console.log(JSON.stringify({ schema_version: 1, task_id: id, review: review ? publicReview(review) : null }, null, 2)); return; }
-        if (!review) { console.log(`Task ${id} has no To review package yet.`); return; }
-        const files = review.artifacts.map(artifact => `- \`${artifact.id}\` ${artifact.name} (${artifact.mime}, ${artifact.size} bytes)`).join('\n');
-        console.log(`## To review — task ${id} (revision ${reviewRevision(review)})\n\n${review.markdown || '_No review Markdown yet._'}\n\n### Files\n\n${files || '_No files._'}`
-          + (attached.some(item => item.replayed) ? '\n\n(The attached file was already recorded.)' : '')
-          + (markdown?.trim() && author?.kind === 'agent' ? `\n\n${openQuestionNote(id)}` : ''));
+        const id = cliTaskRef(ref!, opts.json), review = archivedReview(id);
+        const saved = opts.save !== undefined ? await saveArchivedReview(id, opts.save) : undefined;
+        if (opts.json) { console.log(JSON.stringify({ schema_version: 1, task_id: id, review: review ?? null, ...(saved ? { saved } : {}) }, null, 2)); return; }
+        if (!review) { console.log(`Task ${id} has no To review package.`); return; }
+        if (saved) { console.log(`Saved ${saved.length} ${saved.length === 1 ? 'file' : 'files'}:\n\n${saved.map(path => `- ${path}`).join('\n')}`); return; }
+        const files = review.artifacts.map(file => `- ${file.name} (${file.mime}, ${file.size} bytes)`).join('\n');
+        console.log(`## To review — task ${id} (read only)\n\n${review.markdown || '_No text._'}\n\n### Files\n\n${files || '_No files._'}${files ? '\n\nSave them with --save <directory>.' : ''}`);
       } catch (e) { if (opts.json) die(e); dieTaskRoom(e); }
     });
 
@@ -1209,7 +1205,7 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     });
 
   cOpt(taskCmd.command('remove-files <id>'))
-    .description("remove a Done task's working folder; the task, Progress, To review files and chat history stay")
+    .description("remove a Done task's working folder; the task, Progress with its files and chat history stay")
     .option('--json', 'JSON output')
     .action(async (id: string, opts: { configuration?: string; json?: boolean }) => {
       id = cliTaskRef(id, opts.json);

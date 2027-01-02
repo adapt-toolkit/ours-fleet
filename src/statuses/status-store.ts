@@ -78,10 +78,10 @@ export interface PermissionResolutionInput {
 }
 
 /**
- * What a question settles about a mission, and for which state of it (`of`): its block (the reason), or a decision in its
- * To review package (which request the package holds).
+ * What a question is about in a mission: its block (`of` is the reason), or an ordinary question an agent asked about
+ * it. `decision` was a decision in a To review package, which an earlier Fleet still had.
  */
-export interface QuestionAbout { task_id: string; what: 'block' | 'decision'; of: string }
+export interface QuestionAbout { task_id: string; what: 'block' | 'question' | 'decision'; of: string }
 
 export interface StatusRecord {
   personal?: PersonalCard;
@@ -393,6 +393,10 @@ function newStatusId(cid: string, requestKey?: string): string {
 const content = (record: Pick<StatusRecord, 'kind' | 'secret_path' | 'title' | 'body' | 'attachments' | 'interaction' | 'about' | 'supersedes' | 'task_id'>) =>
   canonicalJson([record.kind, record.secret_path ?? null, record.title, record.body, record.attachments, record.interaction ?? null, record.supersedes ?? null, record.task_id ?? null,
     ...(record.about ? [record.about] : [])]);
+
+/** What this author already published with this request key. */
+export const requestedStatus = (cid: string, requestKey: string): StatusRecord | undefined =>
+  findStatus(newStatusId(canonicalAddress(cid), requestKey));
 
 export interface PublishResult { status: StatusRecord; replayed: boolean; superseded?: StatusRecord;
   /** Nothing was published: the Owner already has this same news waiting, unseen, as `status`. */

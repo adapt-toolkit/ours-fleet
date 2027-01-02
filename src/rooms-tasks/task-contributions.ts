@@ -1,6 +1,6 @@
 import { canonicalAddress } from '../ours-address.js';
 /**
- * Progress entries and To review revisions of every task as one newest-first notification list,
+ * Progress entries of every task as one newest-first notification list,
  * with the canonical read state of each task record. Nothing is copied: the task records stay the
  * only read truth, and the per-task routes and the bulk read below change the same markers.
  *
@@ -10,8 +10,8 @@ import { canonicalAddress } from '../ours-address.js';
  */
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { acknowledgeTaskContributionsThrough, contributionUnread, getTask, reviewRevision, tasksDir, TaskStateError } from './task-state.js';
-import { TaskReviewError } from './task-review.js';
+import { acknowledgeTaskContributionsThrough, contributionUnread, getTask, tasksDir, TaskStateError } from './task-state.js';
+import { TaskProgressError } from './task-progress.js';
 import type { TaskContributionAuthor, TaskRecord } from './types.js';
 
 const TASK_FILE = /^([0-9a-z]{9}[0-9a-f]{8})\.json$/;
@@ -20,9 +20,9 @@ export const CONTRIBUTION_PAGE_MAX = 100;
 export const CONTRIBUTION_CUTOFF_MAX = 200;
 
 export interface ContributionItem {
-  /** `p:<task>:<entry>` or `r:<task>:<revision>`: a new review revision is a new item. */
+  /** `p:<task>:<entry>`. */
   id: string;
-  kind: 'progress' | 'review';
+  kind: 'progress';
   task_id: string;
   mission_key?: string;
   task_title: string;
@@ -30,14 +30,14 @@ export interface ContributionItem {
   at: string;
   excerpt: string;
   unread: boolean;
-  entry_id?: string;
-  revision?: number;
-  /** The agent that wrote the entry or last changed the package; absent for the local operator. */
+  entry_id: string;
+  /** The entry is the mission's outcome. */
+  result?: true;
+  file_count?: number;
+  /** The agent that wrote the entry; absent for the local operator. */
   author?: { role: string; identity_cid?: string };
-  /** The current review package is empty: the request was cleared. */
-  review_cleared?: boolean;
 }
-/** What one task had when it was listed; the bulk read acknowledges nothing beyond it. */
+/** What one task had when it was listed; the bulk read acknowledges nothing beyond it. `review` is always 0, for an App that still sends it back. */
 export interface ContributionCutoff { task_id: string; progress: number; progress_last: string | null; review: number }
 
 interface Projected { stamp: string; items: Array<ContributionItem & { order: number }>; unread: number; cutoff?: ContributionCutoff }
@@ -46,12 +46,6 @@ let cache: { dir: string; tasks: Map<string, Projected>; index?: Array<Contribut
 function excerpt(text: string): string {
   const points = [...text.replace(/\s+/g, ' ').trim()];
   return points.length > EXCERPT_MAX ? points.slice(0, EXCERPT_MAX - 1).join('') + '…' : points.join('');
-}
-function reviewExcerpt(task: TaskRecord): string {
-  const line = task.review?.markdown.split('\n').map(text => text.replace(/^\s*(?:#{1,6}\s|>\s?|[-*+]\s|\d+\.\s)*/, '').trim()).find(Boolean);
-  if (line) return excerpt(line);
-  const files = task.review?.artifacts.length ?? 0;
-  return files ? `${files} attached ${files === 1 ? 'file' : 'files'}` : 'The review request was cleared.';
 }
 const time = (at: string) => { const value = Date.parse(at); return Number.isFinite(value) ? value : 0; };
 const agentAuthor = (author: TaskContributionAuthor) => author.kind === 'agent'
@@ -64,19 +58,13 @@ function project(task: TaskRecord, stamp: string): Projected {
   const reads = task.contribution_reads, seen = new Set(reads?.progress_read);
   const items: Projected['items'] = (task.progress ?? []).map(entry => ({
     ...base, id: `p:${task.task_id}:${entry.id}`, kind: 'progress', at: entry.at, order: time(entry.at),
-    excerpt: excerpt(entry.text), unread: !entry.telegram_only && !!reads && !seen.has(entry.id), entry_id: entry.id, ...agentAuthor(entry.author),
+    excerpt: excerpt(entry.text), unread: !entry.telegram_only && !!reads && !seen.has(entry.id), entry_id: entry.id,
+    ...(entry.result ? { result: true as const } : {}), ...(entry.files?.length ? { file_count: entry.files.length } : {}), ...agentAuthor(entry.author),
   }));
-  const unread = contributionUnread(task);
-  if (task.review) {
-    const revision = reviewRevision(task.review);
-    items.push({ ...base, id: `r:${task.task_id}:${revision}`, kind: 'review', at: task.review.updated_at,
-      order: time(task.review.updated_at), excerpt: reviewExcerpt(task), unread: unread.review, revision, ...agentAuthor(task.review.updated_by),
-      ...(!task.review.markdown.trim() && !task.review.artifacts.length ? { review_cleared: true } : {}) });
-  }
+  const unread = contributionUnread(task).progress;
   const progress = task.progress ?? [];
-  return { stamp, items, unread: unread.progress + (unread.review ? 1 : 0),
-    ...(unread.progress || unread.review ? { cutoff: { task_id: task.task_id, progress: progress.length,
-      progress_last: progress.at(-1)?.id ?? null, review: reviewRevision(task.review) } } : {}) };
+  return { stamp, items, unread,
+    ...(unread ? { cutoff: { task_id: task.task_id, progress: progress.length, progress_last: progress.at(-1)?.id ?? null, review: 0 } } : {}) };
 }
 
 /** Bring the retained projection up to date with the task directory; returns the tasks not readable now. */
@@ -130,7 +118,7 @@ function decodeCursor(cursor: string): { order: number; id: string } {
     const [order, id] = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as unknown[];
     if (typeof order === 'number' && Number.isFinite(order) && typeof id === 'string' && id.length <= 200) return { order, id };
   } catch { /* invalid below */ }
-  throw new TaskReviewError('invalid_request', 'invalid cursor');
+  throw new TaskProgressError('invalid_request', 'invalid cursor');
 }
 
 /**
@@ -143,7 +131,7 @@ export function listTaskContributions(options: { before?: string; limit?: number
 } {
   const limit = options.limit ?? 50;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > CONTRIBUTION_PAGE_MAX)
-    throw new TaskReviewError('invalid_request', `limit must be 1-${CONTRIBUTION_PAGE_MAX}`);
+    throw new TaskProgressError('invalid_request', `limit must be 1-${CONTRIBUTION_PAGE_MAX}`);
   const after = options.before === undefined ? undefined : decodeCursor(options.before);
   const unavailable = refresh();
   const page: Array<ContributionItem & { order: number }> = [];
@@ -165,7 +153,7 @@ export function listTaskContributions(options: { before?: string; limit?: number
 }
 
 /** Resolve one exact projected row directly from its mission. */
-export function taskContribution(taskId: string, kind: ContributionItem['kind'], entryId?: string): ContributionItem | undefined {
+export function taskContribution(taskId: string, entryId: string): ContributionItem | undefined {
   let task: TaskRecord;
   try { task = getTask(taskId); }
   catch (error) {
@@ -173,14 +161,14 @@ export function taskContribution(taskId: string, kind: ContributionItem['kind'],
     throw error;
   }
   if (task.deletion?.status === 'pending') return undefined;
-  const item = project(task, '').items.find(row => row.kind === kind && (kind === 'review' || row.entry_id === entryId));
+  const item = project(task, '').items.find(row => row.entry_id === entryId);
   if (!item) return undefined;
   const { order: _order, ...view } = item;
   return view;
 }
 
 /**
- * Every projected Progress entry and current To review package, oldest first, with canonical read state.
+ * Every projected Progress entry, oldest first, with canonical read state.
  * `unavailable` counts task records that could not be read: their items are missing from `items`.
  */
 export function allTaskContributions(): { items: ContributionItem[]; unavailable: number } {
@@ -193,9 +181,9 @@ export type ContributionReadResult = { task_id: string } & (
 
 /** Read every task of a captured cutoff up to that cutoff, each under its own lock; one task's outcome never blocks another. */
 export function readTaskContributions(cutoff: ContributionCutoff[]): ContributionReadResult[] {
-  return cutoff.map(({ task_id, progress, progress_last, review }) => {
+  return cutoff.map(({ task_id, progress, progress_last }) => {
     try {
-      const read = acknowledgeTaskContributionsThrough(task_id, { progress, progressLast: progress_last, review });
+      const read = acknowledgeTaskContributionsThrough(task_id, { progress, progressLast: progress_last });
       return read === 'changed' ? { task_id, status: 'changed' } : { task_id, status: 'read', read };
     } catch (error) {
       if (error instanceof TaskStateError && /pending deletion/.test(error.message)) return { task_id, status: 'deleting' };

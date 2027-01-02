@@ -49,7 +49,7 @@ it('cancels the push of a chat message once the owner has read it, and only that
   } finally { await producer.close(); chat.close(); }
 }, 15_000);
 
-it('cancels Progress and To review pushes after they are read', async () => {
+it('cancels a Progress push after it is read, and a To review push of an earlier Fleet', async () => {
   const task = createTask({ title: 'Work', brief: 'b' }), { calls, post } = service();
   const entry = { id: 'entry-1', at: new Date().toISOString(), author: { kind: 'agent', role: 'A' }, text: 'Done' };
   updateTaskContribution(task.task_id, record => { record.progress = [...(record.progress ?? []), entry as any]; return { value: null, changed: true }; });
@@ -62,6 +62,7 @@ it('cancels Progress and To review pushes after they are read', async () => {
     expect(contributionEventRead(event)).toBe(true);
     await vi.waitFor(() => expect(calls).toContainEqual(['resolve', [event]]), { timeout: 4000 });
   } finally { await producer.close(); }
+  expect(contributionEventRead(`task:${task.task_id}:review:4`)).toBe(true);
   expect(contributionEventRead(`task:${task.task_id}:some-uuid`)).toBe(false);
   expect(contributionEventRead('task:0mmissing:progress:x')).toBe(false);
 }, 15_000);

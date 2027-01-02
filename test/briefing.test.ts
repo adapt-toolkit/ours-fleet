@@ -61,27 +61,26 @@ describe('generateBriefing', () => {
     expect(generateBriefing(base, vocab, opts)).not.toContain('fleet_status_publish');
   });
 
-  it('tells task room members where the To review package and Progress log live, without making them Progress writers', () => {
+  it('tells task room members where Progress and the result live, without making them Progress writers', () => {
     const startup = {
       room_id: '01ROOM', room_identity_cid: 'A'.repeat(64), identity_name: 'r', invite_id: 'i',
       invite: 'x', role: 'Developer', task: 'Build.', owner_seat_cid: null,
     };
     const task = generateBriefing({ ...base, session: 'acp', roomMemberStartup: { ...startup, task_id: '0mvggdtxfab05d11b' } } as ResolvedRole, vocab, opts);
-    expect(task.match(/## To review and Progress/g)).toHaveLength(1);
-    expect(task).toContain('`ours-fleet task review-package 0mvggdtxfab05d11b --attach <path>`');
-    expect(task).toContain('`fleet_task_review_set`');
+    expect(task.match(/## Progress and the result/g)).toHaveLength(1);
+    expect(task).toContain('`ours-fleet task progress 0mvggdtxfab05d11b --result --text <text> --attach <path>`');
+    expect(task).not.toMatch(/fleet_task_review|review-package/);
     expect(task).toMatch(/grants no lifecycle authority/);
-    expect(task.replace(/\s+/g, ' ')).toMatch(/task description is replaced with only the clickable PR links, one per line \(a task without PRs links its actual deliverables instead; never invent a PR\): first save the current description \(the original requirements\) to a task-workspace file and attach it to the package, keep fuller evidence in task files, and never add status logs/);
-    expect(task).toMatch(/hand the complete package to your authorized coordinator/);
+    expect(task).toMatch(/The task description keeps the original requirements/);
+    expect(task.replace(/\s+/g, ' ')).toMatch(/tell your authorized coordinator that it is ready/);
     expect(task.replace(/\s+/g, ' ')).toMatch(/only when your role instructions make you its writer/);
     // The Owner sees each entry as a status, and never finds their own input in it.
     expect(task.replace(/\s+/g, ' ')).toMatch(/never the Owner's commands, corrections or clarifications\. Each entry is shown to the Owner as a status, so nothing else may repeat it/);
     expect(task).not.toMatch(/notifies nobody/);
-    expect(task).toContain('`ours-fleet task review-package 0mvggdtxfab05d11b --clear --expected-revision <n>`');
-    expect(task.replace(/\s+/g, ' ')).toMatch(/The final package is already the Owner's card for the result: publish no status about it\. Any other decision is a `question` status.*pass `decision`: Fleet then publishes the question in your name.*not agent review or an evidence archive/);
+    expect(task.replace(/\s+/g, ' ')).toMatch(/A decision for the Owner is a `question` status of the agent that speaks to them/);
     expect(task).not.toContain('fleet_task_progress_append');
     const standalone = generateBriefing({ ...base, session: 'acp', roomMemberStartup: startup } as ResolvedRole, vocab, opts);
-    expect(standalone).not.toContain('## To review');
+    expect(standalone).not.toContain('## Progress and the result');
     expect(standalone).not.toContain('fleet_task_review');
   });
 

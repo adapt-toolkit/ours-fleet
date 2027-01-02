@@ -158,10 +158,10 @@ export interface TaskNotificationEvent {
   delivery?: 'push-only';
 }
 
-/** Persisted reads of Progress entries and To review revisions; absent until the first post-upgrade change. */
+/** Persisted reads of Progress entries; absent until the first post-upgrade change. `review_revision` is kept for an earlier Fleet. */
 export interface TaskContributionReads { progress_read: string[]; review_revision: number; }
 
-/** Who wrote a progress entry or review change, as established by the Fleet surface. */
+/** Who wrote a progress entry, as established by the Fleet surface. */
 export type TaskContributionAuthor =
   | { kind: 'agent'; role: string; identity_cid?: string; surface: 'mcp' | 'cli' }
   | { kind: 'local_control'; surface: 'cli' | 'web' };
@@ -173,12 +173,16 @@ export interface TaskProgressEntry {
   at: string;
   author: TaskContributionAuthor;
   text: string;
+  /** The mission's outcome, as its author marked it. */
+  result?: true;
+  /** Files the Owner can open from this entry; absent when there are none. */
+  files?: TaskFile[];
   /** Caller retry key, scoped to the author. */
   request_key?: string;
 }
 
-/** Metadata of a retained review file; bytes live in Fleet's private task review store. */
-export interface TaskReviewArtifact {
+/** Metadata of a stored file; its bytes live in Fleet's private per-task store. */
+export interface TaskFile {
   id: string;
   name: string;
   mime: string;
@@ -189,7 +193,7 @@ export interface TaskReviewArtifact {
   request_key?: string;
 }
 
-/** Self-contained material the Owner reviews: Markdown plus retained files. */
+/** A To review package stored by an earlier Fleet. Only read, never written. */
 export interface TaskReview {
   telegram_only?: true;
   /** Increases with every change to the Markdown or the files; absent on packages written before it. */
@@ -199,13 +203,13 @@ export interface TaskReview {
   markdown: string;
   updated_at: string;
   updated_by: TaskContributionAuthor;
-  artifacts: TaskReviewArtifact[];
+  artifacts: TaskFile[];
 }
 
 export interface TaskRecord {
   /** Optional milestone log; absent on tasks that never recorded one. */
   progress?: TaskProgressEntry[];
-  /** Optional To review package; absent until an agent prepares it. */
+  /** To review package of an earlier Fleet, kept as it was. */
   review?: TaskReview;
   /** Pending lifecycle events, committed atomically with their task change. */
   notification_events?: TaskNotificationEvent[];

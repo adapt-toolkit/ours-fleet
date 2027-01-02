@@ -6,7 +6,9 @@ import { canonicalAddress } from '../ours-address.js';
  * - global: every status;
  * - agent: the statuses of one author identity CID;
  * - mission: every status whose mission (taken from the author's task binding) is the task, of every kind,
- *   including questions; mission Progress and To Review are added by the task projection.
+ *   including questions; mission Progress is added by the task projection;
+ * - room: what the Owner sees between the messages of a mission's room: exactly the statuses and questions of that
+ *   mission and its Progress, newest first. What its members publish outside the mission is not in it.
  *
  * Items are summaries; the full status is read by ID. The listing reports where the feed opens: the oldest unseen
  * status, else the newest (caught up).
@@ -14,7 +16,7 @@ import { canonicalAddress } from '../ours-address.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
-import { acknowledgeTaskProgress, acknowledgeTaskReview, getTask, TaskStateError } from '../rooms-tasks/task-state.js';
+import { acknowledgeTaskProgress, getTask, TaskStateError } from '../rooms-tasks/task-state.js';
 import { listAssociations } from '../application/session-missions.js';
 import type { RoomLayoutState } from '../rooms-tasks/layout.js';
 import { layoutRunPath } from '../rooms-tasks/layout-service.js';
@@ -22,7 +24,7 @@ import { TASK_TERMINAL_STATES } from '../rooms-tasks/types.js';
 import { allTaskContributions, taskContribution, type ContributionItem } from '../rooms-tasks/task-contributions.js';
 import { canonicalCid, listAllStatuses, listAuthorStatuses, markStatusSeen, statusAwaitsOwner, statusSeen, StatusError, type StatusRecord } from './status-store.js';
 
-export type FeedScope = { kind: 'global' } | { kind: 'agent'; identityCid: string } | { kind: 'mission'; taskId: string };
+export type FeedScope = { kind: 'global' } | { kind: 'agent'; identityCid: string } | { kind: 'mission'; taskId: string } | { kind: 'room'; taskId: string };
 export interface FeedItem {
   source: 'fleet';
   status_id: string;
@@ -32,12 +34,11 @@ export interface FeedItem {
   author?: { identity_cid?: string; role: string; display_name?: string };
   task_id?: string;
   revision: number;
-  state: StatusRecord['state'] | 'cleared';
+  state: StatusRecord['state'];
   /**
-   * A Progress entry or the current To Review package, referred to, never copied: its full content and documents
-   * are read from the existing task routes, and its seen state is the task's read marker.
+   * A Progress entry, referred to, never copied: its full content and files are read from the existing task routes, and its seen state is the task's read marker.
    */
-  projected?: { task_title: string; mission_key?: string; entry_id?: string };
+  projected?: { task_title: string; mission_key?: string; entry_id: string; result?: true; file_count?: number };
   answered: boolean;
   /** A harness permission request: native identity, the harness's options and, once ended, its resolution. */
   permission?: StatusRecord['permission'];
@@ -63,11 +64,11 @@ export function feedScope(query: { scope?: unknown; agent?: unknown; task?: unkn
     try { return { kind: 'agent', identityCid: canonicalCid(query.agent) }; }
     catch { throw new StatusError('invalid_request', 'agent must be an identity CID'); }
   }
-  if (query.scope === 'mission') {
-    if (typeof query.task !== 'string' || !TASK_ID.test(query.task) || query.agent !== undefined) throw new StatusError('invalid_request', 'the mission scope needs task=<task ID>');
-    return { kind: 'mission', taskId: query.task };
+  if (query.scope === 'mission' || query.scope === 'room') {
+    if (typeof query.task !== 'string' || !TASK_ID.test(query.task) || query.agent !== undefined) throw new StatusError('invalid_request', `the ${query.scope} scope needs task=<task ID>`);
+    return { kind: query.scope, taskId: query.task };
   }
-  throw new StatusError('invalid_request', 'scope must be global, agent or mission');
+  throw new StatusError('invalid_request', 'scope must be global, agent, mission or room');
 }
 
 /**
@@ -77,6 +78,7 @@ export function feedScope(query: { scope?: unknown; agent?: unknown; task?: unkn
 function inScope(scope: FeedScope): (item: FeedItem) => boolean {
   if (scope.kind === 'global') return () => true;
   if (scope.kind === 'agent') return item => item.author?.identity_cid === scope.identityCid;
+  if (scope.kind === 'room') return item => item.task_id === scope.taskId;
   const members = missionMembers(scope.taskId);
   return item => item.task_id === scope.taskId
     || (item.task_id === undefined && !item.projected && !!item.author?.identity_cid && members.has(item.author.identity_cid));
@@ -105,42 +107,35 @@ function layoutMembers(runId: string | undefined): string[] {
   } catch { return []; }
 }
 
-/** A mission Progress entry or To Review package as a projected status; its ID and revision follow the task record. */
+/** A mission Progress entry as a projected status; its ID follows the task record. */
 export function projectedItem(item: ContributionItem): FeedItem {
-  const review = item.kind === 'review';
   return {
-    source: 'fleet', status_id: review ? `review:${item.task_id}` : `progress:${item.task_id}:${item.entry_id}`, kind: item.kind,
-    title: item.excerpt, ...(item.author ? { author: item.author } : {}), task_id: item.task_id,
-    revision: review ? item.revision! : 1, state: item.review_cleared ? 'cleared' : 'active',
+    source: 'fleet', status_id: `progress:${item.task_id}:${item.entry_id}`, kind: item.kind,
+    title: item.excerpt, ...(item.author ? { author: item.author } : {}), task_id: item.task_id, revision: 1, state: 'active',
     answered: false, awaits_owner: false, seen: !item.unread, created_at: item.at, updated_at: item.at,
-    projected: { task_title: item.task_title, ...(item.mission_key ? { mission_key: item.mission_key } : {}), ...(review ? {} : { entry_id: item.entry_id }) },
+    projected: { task_title: item.task_title, ...(item.mission_key ? { mission_key: item.mission_key } : {}), entry_id: item.entry_id,
+      ...(item.result ? { result: true } : {}), ...(item.file_count ? { file_count: item.file_count } : {}) },
   };
 }
 
-const PROJECTED = /^(progress|review):([0-9a-z]{9}[0-9a-f]{8})(?::(.+))?$/;
+const PROJECTED = /^progress:([0-9a-z]{9}[0-9a-f]{8}):(.+)$/;
 /**
- * Mark a feed item seen at `revision`. Native statuses keep their own seen revision; Progress and To Review use the
- * existing task read markers, so the task page and the Notifications screen see the same state.
+ * Mark a feed item seen at `revision`. Native statuses keep their own seen revision; Progress uses the
+ * task's read markers, so the task page and the Notifications screen see the same state.
  */
 export function exactProjectedItem(statusId: string): ContributionItem | undefined {
   const match = PROJECTED.exec(statusId);
-  if (!match) return undefined;
-  const [, kind, taskId, entryId] = match;
-  if ((kind === 'progress') !== (entryId !== undefined)) return undefined;
-  return taskContribution(taskId!, kind as ContributionItem['kind'], entryId);
+  return match ? taskContribution(match[1]!, match[2]!) : undefined;
 }
 
 export function markFeedItemSeen(statusId: string, revision: number): { seen: boolean } {
-  const projected = PROJECTED.exec(statusId);
-  if (!projected) return { seen: markStatusSeen(statusId, revision).seen };
-  const [, kind, taskId, entryId] = projected;
-  if ((kind === 'progress') !== (entryId !== undefined)) throw new StatusError('not_found', `status ${statusId} not found`);
-  try {
-    if (kind === 'progress') {
-      if (revision !== 1) throw new StatusError('invalid_request', 'a Progress entry has revision 1');
-      acknowledgeTaskProgress(taskId!, [entryId!]);
-    } else acknowledgeTaskReview(taskId!, revision);
-  } catch (error) {
+  // An App from before To review was removed may still show a package it had loaded.
+  if (/^review:/.test(statusId)) return { seen: true };
+  const match = PROJECTED.exec(statusId);
+  if (!match) return { seen: markStatusSeen(statusId, revision).seen };
+  if (revision !== 1) throw new StatusError('invalid_request', 'a Progress entry has revision 1');
+  try { acknowledgeTaskProgress(match[1]!, [match[2]!]); }
+  catch (error) {
     if (error instanceof TaskStateError) throw new StatusError(/not found/.test(error.message) ? 'not_found' : 'conflict', error.message);
     throw error;
   }
@@ -176,7 +171,7 @@ function unseenFrom(unseen: FeedItem[]) {
 }
 
 /**
- * One chronological page; `after` continues after a returned status ID. Totals cover the whole scope.
+ * One page, oldest first (a room: newest first); `after` continues after a returned status ID. Totals cover the whole scope.
  *
  * `eligible` lists only what still needs the Owner: unseen informational statuses and open questions or pending
  * requests (both stay unseen until resolved). Totals, `opens_at` and pages then cover that set, so a feed opens at its
@@ -190,7 +185,7 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
    * count news per agent. Projected mission items (the missions' own counts) and the product's cards are not in it.
    */
   unseen_from: { identity_cid: string; kind: string; count: number }[];
-  /** Task records that could not be read: their Progress / To Review items are missing, so the feed is incomplete. */
+  /** Task records that could not be read: their Progress items are missing, so the feed is incomplete. */
   unavailable_tasks: number;
   /**
    * Changes whenever any item in the scope changes, on this page or not. A live view of the first page therefore still
@@ -209,6 +204,7 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
   const statuses = scope.kind === 'agent' ? listAuthorStatuses(scope.identityCid) : listAllStatuses();
   const scoped = [...statuses.map(feedItem), ...projected.items.map(projectedItem), ...(scope.kind === 'global' ? welcomeFeed() : [])].filter(inScope(scope))
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
+  if (scope.kind === 'room') scoped.reverse();
   let from = 0;
   if (options.after !== undefined) {
     from = scoped.findIndex(item => item.status_id === options.after) + 1;
@@ -220,12 +216,14 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
   const start = listed.findIndex(({ position }) => position >= from);
   const page = start < 0 ? [] : all.slice(start, start + limit);
   const unseen = all.filter(item => !item.seen);
-  const pending = all.find(item => !item.seen || item.awaits_owner);
+  // Always the oldest one waiting, and the newest status when nothing waits.
+  const waits = (item: FeedItem) => !item.seen || item.awaits_owner, newestFirst = scope.kind === 'room';
+  const pending = (newestFirst ? [...all].reverse() : all).find(waits);
   return {
     items: page, next_after: start >= 0 && start + page.length < all.length ? page.at(-1)!.status_id : null,
     total: all.length, unseen: unseen.length, unseen_from: unseenFrom(unseen),
     open_questions: all.filter(item => item.awaits_owner).map(item => item.status_id),
-    opens_at: pending?.status_id ?? all.at(-1)?.status_id ?? null,
+    opens_at: pending?.status_id ?? all.at(newestFirst ? 0 : -1)?.status_id ?? null,
     // Never "caught up" while mission content could not be loaded.
     caught_up: !pending && projected.unavailable === 0,
     unavailable_tasks: projected.unavailable,
