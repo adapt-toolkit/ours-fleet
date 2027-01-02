@@ -54,6 +54,7 @@ import {
 import { PermissionStartupError, sessionBackendCapabilities, type AgentSession, type ExitRecord, type TurnResult } from './session/types.js';
 import { bindRoleReminders } from './reminders/runtime.js';
 import type { ReminderManager } from './reminders/manager.js';
+import { AntsManager } from './ants/manager.js';
 import type {
   AgentSessionAdapter, AgentSessionStartOptions,
 } from './harness/agent-session.js';
@@ -736,6 +737,8 @@ export async function runOnce(
   // Self-reminders live and die with this attempt's runtime binding: every exit
   // path below stops the dispatcher before that binding is released.
   let reminderManager: ReminderManager | undefined;
+  // Experimental and off unless the host file enables it (src/ants); same lifetime as the reminders.
+  let ants: AntsManager | undefined;
   let selectedHealth: SelectedDaemonHealthLease | undefined;
   try {
   const managedHarness = prepareManagedHarness(role, dir, runCwd, managedService.descriptor,
@@ -819,7 +822,7 @@ export async function runOnce(
     }
     // Reminder wakes follow the same gate as mail wakes: never into a role
     // whose protected startup turn has not succeeded.
-    if (monitorMayStart && sessionStartupComplete && !deps.shouldStop?.()) reminderManager?.start();
+    if (monitorMayStart && sessionStartupComplete && !deps.shouldStop?.()) { reminderManager?.start(); ants?.start(); }
   };
   let sessionClosed = false;
   let ownerChannel: OwnerChannelHandle | undefined;
@@ -868,6 +871,11 @@ export async function runOnce(
         setTimer: (callback, ms) => setTimeout(callback, ms),
         clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
       },
+    });
+    if (!temp && sessionBackendCapabilities(sessionBackend, role.harness).promptInput) ants = new AntsManager(name, arbiter, {
+      now: deps.now, log: deps.log,
+      setTimer: (callback, ms) => setTimeout(callback, ms).unref(),
+      clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
     });
     const unsubscribeFailure = agentSession.subscribe(event => {
       if (event.kind !== 'error' || !event.text || event.origin?.kind === 'stall-watchdog') return;
@@ -1252,6 +1260,7 @@ export async function runOnce(
     }
     if (deps.shouldStop?.()) {
       reminderManager?.stop();
+      ants?.stop();
       if (temp) {
         retirementReason = requestedTempStopReason(dir) ?? 'supervisor-signal';
         deps.log(`[${name}] temporary supervisor retirement requested (${retirementReason})`);
@@ -1303,6 +1312,7 @@ export async function runOnce(
   }
   monitorMayStart = false;
   reminderManager?.stop();
+  ants?.stop();
   if(reminderManager)control?.setLoopManager(undefined);
   // Let already-settled path operations publish their aggregate result before
   // the shutdown fence invalidates the epoch. This never waits on I/O.
@@ -1367,6 +1377,8 @@ export async function runOnce(
   } finally {
     selectedHealth?.release();
     reminderManager?.stop();
+    ants?.stop();
+    await ants?.settled();
     managedService.setReminders?.(undefined);
     await managedService.close(layoutRetiring);
   }

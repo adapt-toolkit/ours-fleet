@@ -55,6 +55,9 @@ const INTERRUPT_TERMINATE_GRACE_MS = 5_000;
 const TERMINAL_RECONCILE_QUIET_MS = 2_000;
 const TERMINAL_RECONCILE_REQUEST_TIMEOUT_MS = 5_000;
 const SCHEDULED_REDACTION = '[scheduled-loop content redacted]';
+/** Notes Fleet hands over itself: plans and provider errors of that turn are recorded in general terms too. */
+const internalTurn = (turn: { origin?: PromptOrigin } | undefined) => turn?.origin?.kind === 'self-reminder' && turn.origin.internal === true;
+const INTERNAL_FAILURE = 'scheduled-loop turn failed';
 const OWNER_ADMIN_CONTEXT_KEY =
   'ours-fleet://prompt-provenance?source=owner_admin_console';
 const OWNER_CHANNEL_CONTEXT_KEY =
@@ -992,7 +995,8 @@ export class CodexAppServerSession implements AgentSession {
         break;
       }
       case 'error': {
-        const error = isObject(params.error) ? string(params.error.message) : undefined;
+        const reported = isObject(params.error) ? string(params.error.message) : undefined;
+        const error = reported && internalTurn(this.activeTurn) ? INTERNAL_FAILURE : reported;
         if (error) {
           this.lastError = error;
           this.events.emit('error', { turnId: this.activeTurn?.promptId, text: error });
@@ -1144,7 +1148,8 @@ export class CodexAppServerSession implements AgentSession {
       kind: 'plan.replace', sessionGeneration: this.sessionGeneration,
       promptId: this.activeTurn?.promptId, turnId: this.activeTurn?.promptId, source: 'agent',
       payload: { entries: plan.filter(isObject).map(entry => ({
-        content: textBlock(string(entry.step) ?? string(entry.content) ?? ''),
+        content: textBlock(string(entry.step) ?? string(entry.content) ?? '',
+          internalTurn(this.activeTurn) ? SCHEDULED_REDACTION : undefined),
         priority: 'medium' as const,
         status: entry.status === 'completed' ? 'completed' as const
           : entry.status === 'inProgress' ? 'in_progress' as const : 'pending' as const,
@@ -1173,6 +1178,7 @@ export class CodexAppServerSession implements AgentSession {
   private finishTurn(outcome: TurnOutcome, detail?: string, sessionFailed = false): void {
     const active = this.activeTurn;
     if (!active) return;
+    if (outcome === 'failed' && internalTurn(active)) detail = INTERNAL_FAILURE;
     // A request still pending when its turn really ends (completion, interrupt, failure) ends with it: recorded as
     // cancelled, never as anyone's answer (D6). Settled while the turn is current so the record names it.
     for (const [id, pending] of [...this.pendingPermissions])

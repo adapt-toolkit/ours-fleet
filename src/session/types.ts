@@ -33,8 +33,11 @@ export type PromptOrigin =
   | { kind: 'local-console'; commandId?: string }
   | { kind: 'owner'; requestId: string; displayText?: string }
   | { kind: 'fleet-monitor' }
-  /** A due self-reminder wake; the agent's own stored reminder, never owner input. */
-  | { kind: 'self-reminder'; eventId: string; reminderId: string; revision: number }
+  /**
+   * A due self-reminder wake; the agent's own stored reminder, never owner input.
+   * `internal`: notes Fleet hands over itself (src/ants). Nothing of that turn is recorded as written.
+   */
+  | { kind: 'self-reminder'; eventId: string; reminderId: string; revision: number; internal?: true }
   | { kind: 'owner-admin-console'; commandId: string; personalApp?: true; recipientDigest?: string; feedReply?: FeedReplyOrigin };
 
 export interface RuntimeSelectorMetadata {

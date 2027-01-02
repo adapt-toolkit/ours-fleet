@@ -287,6 +287,33 @@ describe('CodexAppServerSession', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('records nothing of an internal turn as written: plan, provider error, stop reason, text or prompt', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ours-codex-native-'));
+    let notify!: (method: string, params: Record<string, unknown>) => void;
+    try {
+      const session = await start(dir, 'fresh', 'allow', async options => {
+        notify = options.onNotification!;
+        const server = new FakeAppServer(options);
+        server.holdMatching = text => text.includes('prompt-canary');
+        return server;
+      });
+      const internal = { kind: 'self-reminder', revision: 1, reminderId: 'i', eventId: 'i', internal: true } as const;
+      const queued = await session.queuePrompt('prompt-canary', { origin: internal });
+      await waitFor(() => session.snapshot().readiness === 'running');
+      notify('turn/plan/updated', { turnId: 'turn-1', plan: [{ step: 'plan-canary', status: 'inProgress' }] });
+      notify('item/started', { turnId: 'turn-1', item: { type: 'agentMessage', id: 'm1', phase: 'final_answer' } });
+      notify('item/agentMessage/delta', { turnId: 'turn-1', itemId: 'm1', delta: 'text-canary' });
+      notify('error', { error: { message: 'error-canary' } });
+      notify('turn/completed', { turn: { id: 'turn-1', status: 'failed', error: { message: 'reason-canary' } } });
+      // The caller still gets the text: it is where the agent's answer is read from.
+      expect(await queued.completion).toMatchObject({ outcome: 'failed', output: 'text-canary' });
+      const recorded = JSON.stringify([session.eventsSince(0), session.conversationPage({ limit: 1000 }).events, session.snapshot()]);
+      for (const canary of ['prompt', 'plan', 'text', 'error', 'reason']) expect(recorded).not.toContain(`${canary}-canary`);
+      expect(recorded).toContain('plan.replace');
+      await session.close();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('runs a native turn, preserves final phase, and persists its thread id', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ours-codex-native-'));
     try {

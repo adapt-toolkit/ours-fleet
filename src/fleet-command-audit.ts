@@ -191,7 +191,7 @@ const DENIED = new Set([
 export const fleetProxyTopLevelInventory = Object.freeze({
   safeRead: [...SAFE_READ], agent: Object.keys(AGENT_SURFACES), public: [
     'up', 'down', 'restart', 'force-restart', 'attach', 'send', 'loops', 'owner-channel',
-    'watchdog-run', 'watchdog-report', 'rm', 'init', 'web',
+    'watchdog-run', 'watchdog-report', 'ants', 'rm', 'init', 'web',
   ], denied: [...DENIED],
   hidden: ['_run', '_run-temp', '_run-temp-worker', '_run-watchdog', '_run-watchdogs'], aliases: ['man'],
 });
