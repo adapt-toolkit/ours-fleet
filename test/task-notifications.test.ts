@@ -46,7 +46,6 @@ it('names the task by its mission key in notification bodies; the opaque ID stay
   expect(task.key).toMatch(/^MSN-\d+$/);
   expect(pending.map(e => e.body)).toEqual([
     `Task ${task.key}: created in backlog.`, `Task ${task.key}: backlog → provisioning.`,
-    `Task ${task.key}: the review package changed.`,
   ]);
   for (const e of pending) {
     expect(e.title).toContain(task.key); expect(`${e.title} ${e.body}`).not.toContain(task.task_id);

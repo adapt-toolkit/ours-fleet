@@ -43,7 +43,7 @@ it('routes new items exactly once, keeps prior history and preserves pending act
   recordPermissionRequest(author, request);
   expect(statusAwaitsOwner(findStatus(permission.status_id)!)).toBe(true);
   expect(findStatus(permission.status_id)?.permission?.options[0].option_id).toBe('deny');
-  expect(listTaskContributions({}).items.map(i=>i.unread)).toEqual([false,false]);
+  expect(listTaskContributions({}).items.map(i=>i.unread)).toEqual([false]);
   expect(publicStatus(permission)).not.toHaveProperty('telegram_only');
   const stored = getTask(task.task_id);
   expect(stored.progress).toHaveLength(1);
@@ -52,8 +52,9 @@ it('routes new items exactly once, keeps prior history and preserves pending act
   expect(stored.notification_events?.some(e => /:progress:|:review:/.test(e.eventId))).toBe(false);
   const eligible = () => listFeed({kind:'global'},{eligible:true}).items.map(i=>i.status_id).sort();
   expect(eligible()).toEqual([prior.status_id,q.status_id,permission.status_id].sort());
-  expect(listFeed({kind:'global'}).total).toBe(5);
-  await vi.waitFor(() => expect(sent).toHaveLength(4));
+  expect(listFeed({kind:'global'}).total).toBe(4);
+  // The package stays in its mission: nothing is sent about it.
+  await vi.waitFor(() => expect(sent).toHaveLength(3));
   expect(sent.join(' ')).toContain('Open Ours App to answer\n' + channel.workspace + '/feed/agents/' + encodeURIComponent(q.author.identity_cid) + '/' + q.status_id);
   expect(sent.join(' ')).toContain('Choose\ndetails\n• Deploy (recommended)\n• Wait');
   expect(sent.join(' ')).not.toContain('private shell command');
@@ -62,7 +63,7 @@ it('routes new items exactly once, keeps prior history and preserves pending act
   recordPermissionResolution(author.identityCid, { ...request, decision: 'denied', decisionSource: 'manual', at: new Date().toISOString() });
   expect(pendingStatusNotifications().map(i => i.status_id)).toEqual([prior.status_id]);
   publishStatus(author, { kind: 'alert', title: 'After', body: '' });
-  expect(listFeed({kind:'global'}).total).toBe(6);
+  expect(listFeed({kind:'global'}).total).toBe(5);
   expect(eligible()).toHaveLength(2);
 });
 it('fails without fallback', async () => {

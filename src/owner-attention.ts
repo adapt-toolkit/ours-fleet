@@ -29,7 +29,7 @@ export const OWNER_ATTENTION_RULES: readonly string[] = [
   '- A credential is never a question. It needs a `secret` request; never ask for its value in any text.',
   '- A To review package holds the result and its evidence. It asks nothing by itself. When an agent moves a mission to',
   '  Review, Fleet publishes the question whether the Owner accepts it, in that agent\'s name: do not publish a second one.',
-  '  The package itself is not a status and notifies nobody; publish no update that says it is ready. Write a package for',
+  '  The package itself is not a status and is not announced; publish no update that says it is ready. Write a package for',
   '  final acceptance once, when the result is final: no interim or "still to do" version, and no change for a new head, a',
   '  CI state or a wording. Drafts stay in the workspace. Material for a decision needed now is written with its question.',
   '- Routine steps, acknowledgements, plans, waiting and internal handoffs are not statuses. Send no timed or periodic',
