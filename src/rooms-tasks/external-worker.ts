@@ -3,8 +3,6 @@ import { randomUUID } from 'node:crypto';
 import { FLEET_PROXY_CALLER_ENV, FLEET_PROXY_STATE_DIR_ENV } from '../fleet-proxy.js';
 import type { FleetAuditPresentation } from '../fleet-command-audit.js';
 import { controlRequest } from '../session/control.js';
-import type { Exec } from '../exec.js';
-import { home } from '../paths.js';
 import { FLEET_EXTERNAL_WORKER_ENV } from '../external-worker-fence.js';
 import { SessionControlError } from '../session/types.js';
 
@@ -86,32 +84,4 @@ export function launchFleetWorker(
     child.once('error', reject);
     child.once('spawn', () => { child.unref(); resolve(); });
   });
-}
-
-const SUBMITTED_WORKER = /^network\.ours\.fleet\.((?:task-layout|task-settle|task-delete|task-provision|room-delete)-.+)\.[0-9a-f]{8}$/;
-
-/**
- * Remove the finished worker jobs that releases up to 3.3.0 submitted to launchd,
- * which launchd otherwise keeps running with the CLI path of that release.
- * A job is removed only while it is not running and only when its own arguments
- * name this Fleet home; anything that cannot be confirmed is left in place.
- */
-export async function removeFinishedLaunchdWorkers(exec: Exec): Promise<string[]> {
-  const listed = await exec('launchctl', ['list'], { timeout: 15_000 });
-  if (listed.code !== 0) return [];
-  const removed: string[] = [];
-  for (const line of listed.stdout.split('\n')) {
-    const [pid, , label = ''] = line.split('\t');
-    const operation = SUBMITTED_WORKER.exec(label)?.[1];
-    if (pid !== '-' || !operation) continue;
-    const printed = await exec('launchctl', ['print', `gui/${process.getuid?.() ?? 501}/${label}`], { timeout: 15_000 });
-    if (printed.code !== 0) continue;
-    const lines = printed.stdout.split('\n').map(value => value.trim());
-    const value = (key: string) => lines.find(entry => entry.startsWith(`${key}=`))?.slice(key.length + 1);
-    if (lines.includes('state = running')
-        || value(FLEET_EXTERNAL_WORKER_ENV) !== operation
-        || (value('OURS_FLEET_HOME') ?? value('HOME')) !== home()) continue;
-    if ((await exec('launchctl', ['remove', label], { timeout: 15_000 })).code === 0) removed.push(label);
-  }
-  return removed;
 }

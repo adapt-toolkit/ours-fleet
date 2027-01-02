@@ -412,6 +412,22 @@ A running supervisor still uses its old code until you restart it
 `ours-install` runs `refresh` after updating Fleet, and `doctor` shows the same
 rows as `check`.
 
+### Repeating mission jobs left by 3.3.0 or older on macOS
+
+Releases up to 3.3.0 started mission operations as launchd jobs that launchd
+runs again after they finish. An update does not remove jobs that already exist.
+List them:
+
+```sh
+launchctl list | grep -E 'network\.ours\.fleet\.(task|room)-'
+```
+
+The label contains the operation and the task or room ID. Remove a job only after
+that operation has finished, for example when `ours-fleet task show <task-id>`
+shows the mission as started: `launchctl remove <label>`. Do not remove
+`network.ours.fleet`, `network.ours.fleet.web` or `network.ours.fleet.watchdogs`;
+those are the Fleet services.
+
 ### Which build am I running?
 
 `--version` prints a semver, and a semver does not identify an artifact: version

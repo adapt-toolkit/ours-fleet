@@ -169,10 +169,6 @@ export async function runFleetManager(entrypoint: string, deps: ManagerDeps = {}
       // their receipts. Operator init/up reports the same actionable failure.
       log(`[fleet] transfer pending: ${error instanceof Error ? error.message : 'proof unavailable'}`);
     }
-    if (process.platform === 'darwin') void (async () => {
-      const { removeFinishedLaunchdWorkers } = await import('../rooms-tasks/external-worker.js');
-      for (const label of await removeFinishedLaunchdWorkers(exec)) log(`[fleet] removed finished launchd job ${label}`);
-    })().catch(() => log('[fleet] finished launchd jobs could not be checked'));
     while (!stopping && !deps.shouldStop?.()) {
       for (const key of listMemberKeys()) {
         try { await reconcile(key); }
