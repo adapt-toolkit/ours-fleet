@@ -422,11 +422,23 @@ List them:
 launchctl list | grep -E 'network\.ours\.fleet\.(task|room)-'
 ```
 
-The label contains the operation and the task or room ID. Remove a job only after
-that operation has finished, for example when `ours-fleet task show <task-id>`
-shows the mission as started: `launchctl remove <label>`. Do not remove
-`network.ours.fleet`, `network.ours.fleet.web` or `network.ours.fleet.watchdogs`;
-those are the Fleet services.
+The label contains the kind of operation and the task or room ID. `task-layout` stands
+for starting, opening and closing a mission, so a mission that has started does not
+prove that its job is finished. Before you remove a job, print it with
+`launchctl print gui/$(id -u)/<label>` and check all of these:
+
+- it is not running, and `runs` is at least 1;
+- its `arguments` name this Fleet home (`OURS_FLEET_HOME`, or `HOME` if that is absent)
+  and the same task or room ID;
+- the operation is over. For `task-layout`, the value after `--operation-id` must be the
+  `id` in a file `~/.ours-fleet/layouts/*.op.json` whose `status` is `succeeded` or
+  `failed`. For the others, `ours-fleet task show <task-id>` or
+  `ours-fleet room show <room-id>` must show the operation in the arguments as completed;
+  a deleted task or room is no longer listed.
+
+Then run `launchctl remove <label>`. If any check is unclear, leave the job alone:
+removing it too early cancels the operation. Never remove `network.ours.fleet`,
+`network.ours.fleet.web` or `network.ours.fleet.watchdogs`; those are the Fleet services.
 
 ### Which build am I running?
 
