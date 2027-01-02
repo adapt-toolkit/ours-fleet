@@ -78,10 +78,10 @@ export interface PermissionResolutionInput {
 }
 
 /**
- * What a question settles about a mission, and for which state of it (`of`): accepting its result (the package revision),
- * removing its block (the reason), or a decision in its To review package (which request the package holds).
+ * What a question settles about a mission, and for which state of it (`of`): its block (the reason), or a decision in its
+ * To review package (which request the package holds).
  */
-export interface QuestionAbout { task_id: string; what: 'review' | 'block' | 'decision'; of: string }
+export interface QuestionAbout { task_id: string; what: 'block' | 'decision'; of: string }
 
 export interface StatusRecord {
   personal?: PersonalCard;

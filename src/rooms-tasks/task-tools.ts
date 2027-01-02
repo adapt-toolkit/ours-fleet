@@ -138,9 +138,8 @@ export function registerTaskTools(
   server.registerTool('fleet_task_review_set', {
     description: 'Replace the Markdown of your task\'s To review package: the one current request the Owner reviews without reading the room or task description '
       + '(final acceptance: outcome, clickable PR/spec links, validation and CI, independent verdict, limits; or the long material for one Owner decision). '
-      + 'Write it once, when the result is final (CI finished, verdict given), never as an interim version or for a new head, CI state or wording: keep drafts in a workspace file. '
-      + 'The package asks the Owner nothing by itself. If it needs a decision, pass decision: Fleet publishes it as a question status in your name and the answer arrives in your session. '
-      + 'Moving the mission to Review asks whether the result is accepted, so never add a decision for that. '
+      + 'If it contains a decision, pass decision: Fleet publishes it as a question status in your name and the answer arrives in your session. '
+      + 'The final package is already the Owner\'s card for the result, so never add a decision about accepting it. '
       + 'Not an archive: clear a resolved request with fleet_task_review_clear. Attached files are kept. '
       + 'Pass the Markdown you last read as expected_markdown ("" when empty); a concurrent change is refused instead of overwritten.',
     inputSchema: {

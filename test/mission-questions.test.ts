@@ -8,19 +8,18 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { agentId } from './fixtures/agent-id.mjs';
-import { listTaskContributions, readTaskContributions } from '../src/rooms-tasks/task-contributions.js';
-import { appendTaskProgress, attachTaskReviewArtifact, clearTaskReview, detachTaskReviewArtifact, getTaskReview, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
-import { acknowledgeTaskReview, activateTask, blockTask, cancelTask, completeTask, contributionUnread, createTask, getTask, reviewRequest, reviewTask, unblockTask } from '../src/rooms-tasks/task-state.js';
+import { attachTaskReviewArtifact, clearTaskReview, detachTaskReviewArtifact, getTaskReview, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
+import { activateTask, blockTask, cancelTask, completeTask, createTask, getTask, reviewRequest, reviewTask, unblockTask } from '../src/rooms-tasks/task-state.js';
 import { registerTaskTools } from '../src/rooms-tasks/task-tools.js';
-import { askBlock, askDecision, askingAgent, askReview, blockAsksOwner, openQuestionNote, publishInputRequest } from '../src/statuses/mission-questions.js';
-import { listFeed, markFeedItemSeen } from '../src/statuses/status-feed.js';
+import { askBlock, askDecision, askingAgent, blockAsksOwner, openQuestionNote, publishInputRequest } from '../src/statuses/mission-questions.js';
+import { listFeed } from '../src/statuses/status-feed.js';
 import { closeStatus, deleteTaskStatuses, findStatus, listAllStatuses, pendingStatusNotifications, publishStatus, recordAnswer, type StatusRecord } from '../src/statuses/status-store.js';
 
 const A = `${agentId('Assistant')}@${'a1'.repeat(32)}`, D = `${agentId('Dev')}@${'a1'.repeat(32)}`;
 const assistant = { role: 'Assistant', identityCid: A };
 const operator = { kind: 'local_control', surface: 'cli' } as const;
 const open = () => listAllStatuses().filter(status => status.kind === 'question' && status.state === 'active' && !status.answer);
-const answer = (status: StatusRecord, at: Date, input = { selection: ['changes'] } as { selection?: string[]; text?: string }) =>
+const answer = (status: StatusRecord, at: Date, input = { selection: ['yes'] } as { selection?: string[]; text?: string }) =>
   recordAnswer(status.status_id, { expectedRevision: status.revision, submissionId: `submission-${status.status_id.slice(-8)}`, ...input }, at);
 const write = (id: string, markdown: string) => setTaskReviewMarkdown(id, { markdown, expectedMarkdown: getTaskReview(id)?.markdown ?? '', author: operator });
 const mission = () => { const { task_id } = createTask({ title: 'Ship the importer', origin: { type: 'cli' } }); activateTask(task_id); return task_id; };
@@ -33,26 +32,13 @@ beforeEach(() => {
 });
 afterEach(() => { if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous; });
 
-it('asks the Owner to accept exactly the package that is there, and never counts an answer about another one', () => {
+it('asks nothing by itself when a mission moves to Review: the To review card is unchanged', () => {
   const id = mission();
   write(id, '# Importer\n\nReads CSV. PR #7 is green.');
   reviewTask(id);
-  const first = askReview(assistant, id);
-  expect(first).toMatchObject({ outcome: 'asked', status: { kind: 'question', author: { identity_cid: A }, about: { task_id: id, what: 'review', of: '1' } } });
-  expect(first.status.body).toContain('Reads CSV. PR #7 is green.');
-  expect(listFeed({ kind: 'mission', taskId: id }).open_questions).toEqual([first.status.status_id]);
-  expect(askReview(assistant, id)).toMatchObject({ outcome: 'open', status: { status_id: first.status.status_id } });
-  // A new version: the old card can no longer be answered, and the new one has to be asked about.
-  write(id, '# Importer\n\nReads CSV and XLSX.');
-  expect(() => answer(first.status, new Date())).toThrow('closed');
-  expect(openQuestionNote(id)).toContain('not asked to accept this version');
-  const second = askReview(assistant, id, 'Принять импорт?');
-  expect(second).toMatchObject({ outcome: 'asked', status: { title: 'Принять импорт?', about: { of: '2' } } });
-  answer(second.status, new Date());
-  expect(askReview(assistant, id)).toMatchObject({ outcome: 'answered', status: { status_id: second.status.status_id } });
-  expect(open()).toEqual([]);
-  write(id, '# Importer\n\nFixed.');
-  expect(askReview(assistant, id).outcome).toBe('asked');
+  const items = () => listFeed({ kind: 'mission', taskId: id }).items.map(({ kind, revision, seen }) => ({ kind, revision, seen }));
+  expect(items()).toEqual([{ kind: 'review', revision: 1, seen: false }]);
+  expect(listAllStatuses()).toEqual([]);
 });
 
 it('leaves only the newest question in what waits for the Owner, and nothing of a deleted mission', () => {
@@ -74,8 +60,8 @@ it('leaves only the newest question in what waits for the Owner, and nothing of 
 
 it('asks once when two processes do the same step at the same time', async () => {
   const id = mission();
-  reviewTask(id);
-  const code = `import { askReview } from ${JSON.stringify(pathToFileURL(resolve('dist/statuses/mission-questions.js')).href)}; askReview(${JSON.stringify(assistant)}, ${JSON.stringify(id)});`;
+  blockTask(id, 'Which licence?');
+  const code = `import { askBlock } from ${JSON.stringify(pathToFileURL(resolve('dist/statuses/mission-questions.js')).href)}; askBlock(${JSON.stringify(assistant)}, ${JSON.stringify(id)}, 'Which licence?');`;
   await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', code], { env: process.env })));
   expect(listAllStatuses()).toHaveLength(1);
 });
@@ -86,10 +72,10 @@ it('is not silenced by another question about the same mission', () => {
   publishStatus({ role: 'Dev', identityCid: D, taskId: id }, { kind: 'question', title: 'Which region?', body: '', interaction: { mode: 'text' } });
   blockTask(id, 'Which licence?');
   expect(askBlock(assistant, id, 'Which licence?').outcome).toBe('asked');
+  expect(open().map(status => status.about?.what ?? 'own').sort()).toEqual(['block', 'decision', 'own']);
+  // Review ends the block, so its question goes with it; the others still wait.
   reviewTask(id);
-  expect(askReview(assistant, id).outcome).toBe('asked');
-  // Review ended the block, so its question went with it; the others still wait.
-  expect(open().map(status => status.about?.what ?? 'own').sort()).toEqual(['decision', 'own', 'review']);
+  expect(open().map(status => status.about?.what ?? 'own').sort()).toEqual(['decision', 'own']);
 });
 
 it('closes the question of a block when it is over or has another reason, and withdraws its notification', () => {
@@ -116,7 +102,6 @@ it.each([['accepted in the App', completeTask], ['cancelled', cancelTask]] as co
   const id = mission(), other = mission();
   if (end === completeTask) reviewTask(id);
   blockTask(other, 'Which licence?'); askBlock(assistant, other, 'Which licence?');
-  if (end === completeTask) askReview(assistant, id);
   publishStatus({ role: 'Dev', identityCid: D, taskId: id }, { kind: 'question', title: 'Which region?', body: '', interaction: { mode: 'text' } });
   end(id);
   expect(open().map(status => status.about?.task_id)).toEqual([other]);
@@ -124,12 +109,12 @@ it.each([['accepted in the App', completeTask], ['cancelled', cancelTask]] as co
 
 it('keeps what a question is about when it is asked again, and never brings back a settled one', () => {
   const id = mission();
-  reviewTask(id);
-  const { status } = askReview(assistant, id);
-  const text = { kind: 'question', title: 'Accept it now?', body: '', interaction: { mode: 'text' } };
+  blockTask(id, 'Which licence?');
+  const { status } = askBlock(assistant, id, 'Which licence?');
+  const text = { kind: 'question', title: 'Which licence, please?', body: '', interaction: { mode: 'text' } };
   const again = publishStatus(assistant, { ...text, supersedes: status.status_id, request_key: 'again-1' }).status;
   expect(again.about).toEqual(status.about);
-  expect(askReview(assistant, id)).toMatchObject({ outcome: 'open', status: { status_id: again.status_id } });
+  expect(askBlock(assistant, id, 'Which licence?')).toMatchObject({ outcome: 'open', status: { status_id: again.status_id } });
   // The same call repeated is still the same call; a new one about a replaced question is refused.
   expect(publishStatus(assistant, { ...text, supersedes: status.status_id, request_key: 'again-1' })).toMatchObject({ replayed: true, status: { status_id: again.status_id } });
   expect(() => publishStatus(assistant, { ...text, supersedes: status.status_id })).toThrow(`replaced by ${again.status_id}`);
@@ -140,7 +125,7 @@ it('keeps what a question is about when it is asked again, and never brings back
   expect(() => publishStatus(assistant, { ...text, supersedes: closed.status_id })).toThrow('not needed');
   expect(open()).toEqual([]);
   // What a question is about is Fleet's to say, not the publisher's.
-  expect(() => publishStatus(assistant, { ...text, about: { task_id: id, what: 'review' } })).toThrow('unsupported field about');
+  expect(() => publishStatus(assistant, { ...text, about: { task_id: id, what: 'block' } })).toThrow('unsupported field about');
 });
 
 it('refuses an agent without a verified identity and a block that does not say who it waits for', () => {
@@ -178,7 +163,7 @@ it('publishes the decision of a To review package in the same call, once, and cl
   clearTaskReview(id, { expectedRevision: getTaskReview(id)!.revision!, author: operator });
   expect(open()).toEqual([]);
   // Ordinary preparation of a package asks nobody and says so.
-  expect((await set({ markdown: 'Result' })).value).toMatchObject({ note: expect.stringContaining('asks the Owner nothing') });
+  expect((await set({ markdown: 'Result' })).value).toMatchObject({ note: expect.stringContaining('No question to the Owner') });
   expect([open().length, getTask(id).state]).toEqual([0, 'active']);
   await client.close();
 });
@@ -216,51 +201,6 @@ it('ties a decision to the request its writer wrote, whatever its words or files
   detachTaskReviewArtifact(id, last.id, { author: operator });
   expect(open()).toEqual([]);
   expect(() => ask('Approve nothing?', current())).toThrow('needs the material');
-});
-
-it('shows a To review package to the Owner once, whatever happens to it later', async () => {
-  const id = mission(), card = () => listFeed({ kind: 'mission', taskId: id }).items.find(item => item.kind === 'review')!;
-  const pushes = () => (getTask(id).notification_events ?? []).filter(event => event.eventId.includes(':review:')).length;
-  const clear = () => clearTaskReview(id, { expectedRevision: getTaskReview(id)!.revision!, author: operator });
-  appendTaskProgress(id, { text: 'PR opened', author: operator });
-  const early = listTaskContributions({ limit: 1 }).cutoff;
-  // Nothing in it yet: not news, and reading that (or a list captured before) reads nothing of what comes.
-  write(id, '');
-  expect(pushes()).toBe(0);
-  write(id, 'Result');
-  markFeedItemSeen(`review:${id}`, 1);
-  readTaskContributions(early);
-  const shown = card();
-  expect([shown.seen, pushes()]).toEqual([false, 1]);
-  reviewTask(id);
-  const question = askReview(assistant, id).status;
-  // An edit arrives while the Owner reads the old text: it was read, keeps its place and is quiet.
-  write(id, 'Result, with the verdict');
-  const again = askReview(assistant, id).status;
-  expect(again.status_id).not.toBe(question.status_id);
-  expect(markFeedItemSeen(`review:${id}`, shown.revision).seen).toBe(true);
-  expect(card()).toMatchObject({ seen: true, created_at: shown.created_at, revision: shown.revision + 1 });
-  // Reading the package is not answering its question.
-  expect(open().map(status => status.status_id)).toEqual([again.status_id]);
-  clear();
-  write(id, 'Renewed result');
-  await attachTaskReviewArtifact(id, { name: 'a.txt', author: operator, source: { size: 1, body: new Blob(['x']).stream(), close: async () => {} } });
-  expect(card()).toMatchObject({ seen: true, created_at: shown.created_at });
-  expect([pushes(), contributionUnread(getTask(id)).review]).toEqual([1, false]);
-});
-
-it('keeps an unread package unread through edits, and counts a bulk read of an earlier revision', async () => {
-  const id = mission(), other = mission();
-  // Files only: the first file is the news.
-  await attachTaskReviewArtifact(id, { name: 'a.txt', author: operator, source: { size: 1, body: new Blob(['x']).stream(), close: async () => {} } });
-  const { cutoff } = listTaskContributions({ limit: 1 });
-  write(id, 'With a text now');
-  expect(contributionUnread(getTask(id)).review).toBe(true);
-  expect(readTaskContributions(cutoff)).toEqual([{ task_id: id, status: 'read', read: 1 }]);
-  expect(contributionUnread(getTask(id)).review).toBe(false);
-  // The direct read route uses the same rule.
-  write(other, 'v1'); write(other, 'v2');
-  expect(acknowledgeTaskReview(other, 1).review).toBe(false);
 });
 
 it('turns what a harness asks inside a session into one status each, and a secret never into a text question', () => {

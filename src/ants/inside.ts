@@ -4,7 +4,6 @@ import { join } from 'node:path';
 import { resolveAgentChat } from '../assistant-chat/agent-scope.js';
 import { agentDir, agentsRoot } from '../paths.js';
 import { findStatus, listAllStatuses, statusAwaitsOwner, type StatusRecord } from '../statuses/status-store.js';
-import { reviewAsked } from '../statuses/mission-questions.js';
 import { readPin } from '../subscriptions/store.js';
 import { getTask } from '../rooms-tasks/task-state.js';
 import { age, chatRows, chatScope, clean, ends, hash, lines, ownerWroteSince, ownStatus, reminders, section, slug, workLog, type CollectDeps, type Collected, type ChatRow } from './collect.js';
@@ -331,9 +330,6 @@ function mission(ant: AntDefinition, deps: CollectDeps): Collected {
   };
 }
 
-/** Asked about exactly the package that is there now. */
-const wasAsked = (item: Mission): boolean => { try { return reviewAsked(item.id, item.review?.revision ?? 0); } catch { return true; } };
-
 /** Everything that stands still because a person has to do something, other than the agents' own questions. */
 function waiting(deps: CollectDeps): Collected {
   const { afterMs } = waitingFor(deps), permanent = new Set(agents()), covered = deps.enabled.has('questions');
@@ -351,11 +347,10 @@ function waiting(deps: CollectDeps): Collected {
           detail: `Reason on record: ${clean(item.blocked.reason, 400)}`, evidence: `mission record, blocked at ${item.blocked.at}`, why: 'Nobody continues it until the blocker is gone.',
           suggestion: `Find out whether the blocker still holds. If only the Owner can remove it and no question status asks them, block it again with --waits-for owner and the question as the reason: Fleet then publishes it.`,
         }] : []),
-        // The open question is the reminder. After an answer the team has the next step, until there is a new package.
-        ...(item.state === 'review' && late(item.review?.at ?? item.lastChange, afterMs) && !wasAsked(item) ? [{
-          key: `review:${item.id}`, check: `review:${item.id}`, waits: true, severity: 'medium', title: `Mission ${about(item)} has been in Review for ${age(deps.now, item.review?.at ?? item.lastChange)} and the Owner was not asked to accept it`,
-          detail: 'No question status asks for this decision. A To review package alone asks nothing, and the Owner may never open it.', evidence: `mission record, review package of ${item.review?.at ?? item.lastChange}`, why: 'Finished work is not used until it is accepted.',
-          suggestion: `Run \`ours-fleet task review ${item.id}\` again, or task.review with fleet_owner: Fleet then publishes the question in your name.`,
+        ...(item.state === 'review' && late(item.review?.at ?? item.lastChange, Math.max(DAY, afterMs)) ? [{
+          key: `review:${item.id}`, check: `review:${item.id}`, waits: true, severity: 'medium', title: `Mission ${about(item)} has waited ${age(deps.now, item.review?.at ?? item.lastChange)} for the Owner's review`,
+          detail: 'It is in Review and the Owner has neither accepted it nor sent it back.', evidence: `mission record, review package of ${item.review?.at ?? item.lastChange}`, why: 'Finished work is not used until it is accepted.',
+          suggestion: 'If nothing else covers it, remind the Owner in one short message with the decision that is needed.',
         }] : []),
       ]),
     ],
@@ -420,7 +415,7 @@ export function stillOpen(check: string, recipient?: string): boolean {
   if (kind === 'chat') return chatScope(rest[0]!) === rest[1] && ownerWroteSince(rest[0]!, Number(rest[2])) === false;
   const item = missions().find(entry => entry.id === rest[0]);
   if (kind === 'blocked') return !!item?.blocked && isOpen(item) && item.blocked.at === rest.slice(1).join(':');
-  return kind === 'review' ? item?.state === 'review' && !wasAsked(item) : true;
+  return kind === 'review' ? item?.state === 'review' : true;
 }
 
 export const INSIDE: Record<string, (ant: AntDefinition, deps: CollectDeps) => Collected | Promise<Collected>> = {

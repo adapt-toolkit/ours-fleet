@@ -35,7 +35,7 @@ export function personalChatGuidance(stateDir: string, enrolled=false, rulesFoll
     + 'Then write again only when a rule below calls for it or the Owner asks. '
     + 'Before ending a turn with work pending, use fleet_reminder_create for your next check unless already scheduled. '
     + 'When due, verify the current state and act on it. A check with no such news needs no message. '
-    + `Deliver the outcome once: via ${reply} when the Owner asked here, unless a status or Progress entry already carries it. `
+    + `Deliver the outcome once: via ${reply} when the Owner asked here, unless a status, Progress entry or To review package already carries it. `
     + 'Keep internal activity private. Do not repeat an acknowledgement on resume. '
     + (rulesFollow ? 'The rules are under "Owner attention" below. ' : '\nWhen to write to the Owner:\n' + OWNER_ATTENTION_RULES.join('\n') + '\n')
     + 'Use a distinct stable request_key per publication and reuse it only for retries. ';

@@ -760,7 +760,6 @@ it('gives untouched revision-19 charters the question rules and preserves an edi
   const current = new Map(names.map(name => [name, read(name)]));
   for (const [name, text] of current) {
     expect(text.replace(/\s+/g, ' '), name).toMatch(/question` status|question status/);
-    expect(text.replace(/\s+/g, ' '), name).not.toMatch(/is (already )?the Owner's card/);
   }
   for (const name of names) writeFileSync(join(root, `roles/${name}.yaml`), readFileSync(new URL(`./fixtures/presets/${name}.revision-19.yaml`, import.meta.url)));
   const custom = read('Engineer').replace('stable `request_key`', 'stable `request_key` of mine');

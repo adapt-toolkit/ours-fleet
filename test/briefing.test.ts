@@ -78,7 +78,7 @@ describe('generateBriefing', () => {
     expect(task.replace(/\s+/g, ' ')).toMatch(/never the Owner's commands, corrections or clarifications\. Each entry is shown to the Owner as a status, so nothing else may repeat it/);
     expect(task).not.toMatch(/notifies nobody/);
     expect(task).toContain('`ours-fleet task review-package 0mvggdtxfab05d11b --clear --expected-revision <n>`');
-    expect(task.replace(/\s+/g, ' ')).toMatch(/The package asks the Owner nothing by itself\. Moving the mission to Review publishes the question.*pass `decision`: Fleet then publishes the question in your name.*not agent review or an evidence archive/);
+    expect(task.replace(/\s+/g, ' ')).toMatch(/The final package is already the Owner's card for the result: publish no status about it\. Any other decision is a `question` status.*pass `decision`: Fleet then publishes the question in your name.*not agent review or an evidence archive/);
     expect(task).not.toContain('fleet_task_progress_append');
     const standalone = generateBriefing({ ...base, session: 'acp', roomMemberStartup: startup } as ResolvedRole, vocab, opts);
     expect(standalone).not.toContain('## To review');

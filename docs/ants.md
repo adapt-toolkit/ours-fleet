@@ -39,7 +39,7 @@ has 27 of them, counting `scout`.
 | `corrections` | agent | what you had to repeat, correct or complain about | that agent |
 | `questions` | agent | its questions to you that have no answer, as cards or in the chat | that agent |
 | `mission` | open mission | blockers, standstill, loops, failed checks reported as passed, dropped requirements; each member's session, errors, context and work log | `recipient` |
-| `waiting` | host | members of missions and permission requests that wait for you, blocked missions and missions in Review that have no open question to you. Script only | `recipient` |
+| `waiting` | host | members of missions and permission requests that wait for you, blocked missions that have no open question to you, reviews older than a day. Script only | `recipient` |
 | `fleet` | host | Fleet's own errors: agents that cannot start, lost deliveries, failing services, bugs | `recipient` |
 | `ours` | host | errors and bugs of the ours services and of the ours tools in agents | `recipient` |
 | `memory` | host | forgotten promises and dropped topics in the recipient's chat with you | `recipient` |
@@ -56,7 +56,7 @@ for a model to tell, so that part pauses.
 question is still open and may ask you again, and then every
 `owner_questions.every` until you answer. It asks again with a new question
 status that replaces the old one, so only one stays open. `waiting` also reports a
-mission in Review, or blocked, that has no open question to you. This has nothing to do with
+blocked mission that has no open question to you. This has nothing to do with
 `repeat_after`. Right before the hand-over Fleet checks once more that the
 question is still open. If the agent says it is no longer needed, it stays quiet
 for the longer of `every` and `repeat_after`. A question in the chat is no longer

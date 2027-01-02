@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { getTask, reviewEmpty, reviewRequest, reviewRevision, updateTaskContribution } from '../rooms-tasks/task-state.js';
+import { getTask, reviewEmpty, reviewRequest, updateTaskContribution } from '../rooms-tasks/task-state.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
 import { canonicalJson } from '../canonical-json.js';
 import type { HarnessInputRequest } from '../session/types.js';
@@ -21,7 +21,6 @@ const clip = (text: string, max: number) => { const points = [...text]; return p
 /** A status body is limited in bytes, and one character can take four of them. */
 const BODY_TEXT_MAX = 12_000;
 const oneLine = (text: string) => text.replace(/[\x00-\x1f\x7f\s]+/g, ' ').trim();
-const PACKAGE_MAX = 6_000;
 
 /** An agent without a verified identity cannot ask, and must not get past this as if it were the Owner. */
 export function askingAgent(author: { role: string; identity_cid?: string | undefined }, taskId: string): StatusAuthorBinding {
@@ -36,35 +35,6 @@ const latest = (about: QuestionAbout) => listAllStatuses().filter(status => stat
   && status.about.what === about.what && status.about.of === about.of).at(-1);
 
 const label = (task: { key?: string; title: string }) => `${task.key ? `${task.key} ` : ''}"${oneLine(task.title)}"`;
-const reviewAbout = (taskId: string, revision: number): QuestionAbout => ({ task_id: taskId, what: 'review', of: String(revision) });
-
-/** Whether the Owner was asked to accept exactly this revision of the package and the question is not lost. */
-export const reviewAsked = (taskId: string, revision: number): boolean => {
-  const asked = latest(reviewAbout(taskId, revision));
-  return !!asked && (statusAwaitsOwner(asked) || !!asked.answer);
-};
-
-/** For a mission in Review: does the Owner accept this package? `question` replaces the standard title. */
-export function askReview(agent: StatusAuthorBinding, taskId: string, question?: string): Asked {
-  return locked(taskId, task => {
-    if (task.state !== 'review') throw new StatusError('conflict', `the mission is ${task.state}, not in Review; the Owner was not asked`);
-    const about = reviewAbout(taskId, reviewRevision(task.review)), earlier = latest(about);
-    if (earlier && statusAwaitsOwner(earlier)) return { status: earlier, outcome: 'open' };
-    if (earlier?.answer) return { status: earlier, outcome: 'answered' };
-    const markdown = task.review?.markdown.trim() ?? '', files = task.review?.artifacts.length ?? 0;
-    const rest = [[...markdown].length > PACKAGE_MAX ? 'The text above is shortened.' : '', files ? `${files} file${files === 1 ? '' : 's'} attached there.` : ''].filter(Boolean).join(' ');
-    const { status } = publishStatus({ ...agent, about }, {
-      kind: 'question', title: clip(oneLine(question ?? '') || `Accept the result of ${label(task)}?`, STATUS_TITLE_MAX),
-      body: [`Mission ${label(task)} is finished and waits for your decision.`, markdown ? clip(markdown, PACKAGE_MAX) : 'The team left no written summary.',
-        ...(markdown || files ? [`Full package: open the mission, then **To review**.${rest ? ` ${rest}` : ''}`] : [])].join('\n\n'),
-      interaction: { mode: 'single', allowOther: true, placeholder: 'What should change?', options: [
-        { id: 'accept', label: 'Accept', description: 'The mission can be completed.' },
-        { id: 'changes', label: 'Needs changes', description: 'It stays open. Use the text field instead to say what is missing.' },
-      ] },
-    });
-    return { status, outcome: 'asked' };
-  });
-}
 
 /**
  * For a mission that is blocked until the Owner says something: the reason is the question. `repeated`: it was blocked
@@ -141,11 +111,9 @@ export const askedSummary = ({ status, outcome }: Asked) => ({ status_id: status
 export const askedText = ({ status, outcome }: Asked): string => outcome === 'asked' ? `published as ${status.status_id}; the answer arrives in your session`
   : outcome === 'open' ? `${status.status_id} is already open; nothing was published again` : `already answered (${status.status_id}); nothing was published again`;
 
-/** What a writer of a To review package is told: the package itself asks nobody. */
+/** What a writer of a To review package is told: a decision in it needs its own question. */
 export function openQuestionNote(taskId: string): string {
-  const open = openMissionQuestions(taskId), task = getTask(taskId);
-  if (task.state === 'review' && !reviewAsked(taskId, reviewRevision(task.review)))
-    return 'The Owner is not asked to accept this version of the package; a question about an earlier one was closed. When it is complete, the agent that moves the mission runs task review again, and Fleet asks.';
+  const open = openMissionQuestions(taskId);
   return open.length ? `Open question${open.length === 1 ? '' : 's'} to the Owner about this mission: ${open.map(status => `${status.status_id} "${status.title}"`).join('; ')}.`
-    : 'This package asks the Owner nothing: no question about this mission is open. If it contains a decision, write it with fleet_task_review_set and decision. Accepting the result is asked when the mission moves to Review.';
+    : 'No question to the Owner about this mission is open. If this package contains a decision, write it with fleet_task_review_set and decision.';
 }

@@ -20,8 +20,9 @@ before this feature, or that never use it, have neither and behave as before.
   [Limits](#limits-retries-and-concurrency)), leads with the result, names the actor and uses the task's language. Entries cannot
   be edited or removed.
 - **To review** holds the *current* result for acceptance, or the long material
-  for one specific Owner decision. It asks the Owner nothing by itself: every
-  question or decision is its own `question` status (see
+  for one specific Owner decision. The final package is itself the Owner's card for
+  the result, so no status is published about it. Every other question or decision
+  is its own `question` status (see
   [Questions to the Owner](#questions-to-the-owner)). It is not ongoing agent review, an evidence archive or a growing list
   of materials. Markdown plus retained files gather everything needed for that
   decision in one place. The final package lets the Owner review without reading
@@ -45,12 +46,11 @@ before this feature, or that never use it, have neither and behave as before.
 
 ### Questions to the Owner
 
-The Owner may read only statuses. So where a mission needs their decision, there
-is always an open question status, and Fleet publishes it where it can tell:
+Where a mission needs a decision of the Owner, there is always an open question
+status, and Fleet publishes it where it can tell:
 
 | Step of an agent | What Fleet does |
 | --- | --- |
-| Moves the mission to Review (`task review`, `task.review`) | Publishes the question whether the Owner accepts the result, with the package text on the card (up to 6,000 characters). `--question` / `question` sets its title. The question is about exactly this revision of the package: any change closes it, and running the command again asks about the new one. Without a change it returns the question that is open or answered. |
 | Blocks the mission (`task block`, `task.block`) | The agent must say who it waits for: `--waits-for owner` / `waitsFor: owner` publishes the reason as a question, `other` asks nobody. Without it the call is refused and nothing changes. |
 | Writes a decision into To review (`fleet_task_review_set` with `decision`) | Checks the question first, then writes the package and publishes the question. A package has one open decision: another one replaces it, a new text or a clear closes it, and attaching files leaves it. Equal words after a clear are a new question. If somebody else changed the package in between, nothing is asked and the call says so. A decision without any material is refused. Without `decision` the result says whether any question about the mission is open. |
 
@@ -61,7 +61,7 @@ steps taken by the Owner in the App, or by the local operator, ask nothing.
 
 An open question stays in the Feed until it is answered or closed. Fleet closes it
 when the mission settles it another way: it is unblocked or blocked for another
-reason, it ends or is deleted, or the package changes. Such a question, and one that
+reason, it ends or is deleted, or the package with the decision is rewritten or cleared. Such a question, and one that
 was replaced, leaves the list of what waits for the Owner at once. Deleting the
 mission deletes the questions about it. An
 answered question is never touched. A question that was answered or closed can no
@@ -79,7 +79,7 @@ request for a secret becomes an alert, never a text question.
    with the CLI). Fleet shows it in the Feed and notifies the Owner once. Final acceptance also uses the Review
    lifecycle; an interim decision never marks unfinished work done.
 2. **Answer.** Opening To review marks it read but does not resolve it. The
-   Owner's answer does, on the question or in the room.
+   Owner's answer does, on the question of a decision or in the room.
 3. **Clear.** The agent that owns the request reads the package `revision` with `fleet_task_review_show`, and
    calls `fleet_task_review_clear` with that `expected_revision` (CLI:
    `ours-fleet task review-package TASK --clear --expected-revision N`). The next
@@ -94,18 +94,13 @@ kept. Clearing an empty package at its current revision changes nothing. Like
 every package change, a clear gets the next revision, so read markers stay valid.
 A cleared package asks nothing: it does not count as unread and does not notify.
 
-A package appears to the Owner once per mission: when it first holds text or a file,
-as one Feed card, one unread item and one notification (or one Telegram message).
-Everything later is quiet: edits, files, a clear, and a package written after a
-clear. It keeps its place in the Feed. A package the Owner has read stays read, and
-reading it while an edit arrives counts for the edited one too. One they have not
-opened yet stays unread and shows the current text. Changing the channel for
-statuses does not show it again. What needs the Owner after that is a question, and
-each question is its own status; reading the package never answers or hides it.
-
-So write the package once, when the result is final: nothing left to change,
-required CI finished and the verdict given. Keep drafts in a task-workspace file,
-and CI states and verdict rounds in the room.
+A request notifies when its text changes, or when files arrive in an empty
+package. While the Owner has not opened it, further edits only change what they
+will see. Attaching or removing files around the same text never notifies again, and
+a package they already read stays read; only new text makes it new. When added
+files change what the Owner has to review, say so in the text.
+With statuses delivered to Telegram there is no read state, so each text change
+sends one message.
 
 The web App shows both as compact **Progress** and **To review** buttons with
 counts on the task screen, each opening its own view. Review links use the same
@@ -118,8 +113,8 @@ The packaged default roles divide the work so milestones are not duplicated:
 | Role | Progress | To review |
 | --- | --- | --- |
 | LocalCoordinator | The only writer when present: extracts Owner-relevant facts from room discussion during turns it already takes. Its 15-minute continuity pass never writes Progress. | Makes sure members prepare the package before a Review handoff; hands it to the Assistant. Asks an interim decision as a question status and clears its material after the answer. |
-| Developer, Engineer | Writer only in a room without a LocalCoordinator; otherwise posts such facts in the room. | Write the package once, when the result is final, before reporting completion or asking for Review; clear a request they wrote once the Owner answered. |
-| Critic | Never; posts findings in the room. | Check the draft in the task workspace against what was verified, and give the verdict in the room; withhold sign-off while it is missing, stale or misleading. Review rounds stay in the room. |
+| Developer, Engineer | Writer only in a room without a LocalCoordinator; otherwise posts such facts in the room. | Prepare and keep the package current before reporting completion or asking for Review; clear a request they wrote once the Owner answered. |
+| Critic | Never; posts findings in the room. | Check that the package matches what was verified; withhold sign-off while it is missing, stale or misleading. Review rounds stay in the room. |
 | Coordinator (Assistant) | Not by default. Passes the Owner's commands, corrections and clarifications to the team by direct message and never records them here. `fleet_assistant_task` `clarify` adds an entry like any other. | Before `task review`, check that the package is one current acceptance request and attaches the original description; if not, ask the room to complete it instead of writing it. Then replace the description with only the PR links (or deliverable links when there are no PRs). Finish only when the Owner accepts or asks. |
 
 This is default instruction policy, not an access rule: any agent bound to the

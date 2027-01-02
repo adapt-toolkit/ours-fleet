@@ -171,6 +171,7 @@ const missions: TestCase[] = [
   ['task.start', 'taskRooms.startTask', [{ ...input, deferLayoutStart: true }], {}, task],
   ['task.block', 'taskRooms.blockTask', [{ ...input, reason: 'why' }], { reason: 'why', waitsFor: 'other' }],
   ['task.unblock', 'taskRooms.unblockTask', [input], {}],
+  ['task.review', 'taskRooms.reviewTask', [input], {}],
   ['task.finish', 'taskRooms.finishTask', [input], {}, { task }],
   ['task.cancel', 'taskRooms.cancelTask', [input], {}, { task }],
   [

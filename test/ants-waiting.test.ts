@@ -4,12 +4,11 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { provision } from './agent-chat-fixture.js';
 import { DAY, HOUR, MIN, ONLY, author, configure, manager, missionWith, question, say, session } from './ants-fixture.js';
-import { cancelTask, reviewTask } from '../src/rooms-tasks/task-state.js';
+import { cancelTask } from '../src/rooms-tasks/task-state.js';
 import { antsRoot } from '../src/ants/config.js';
 import { stillOpen } from '../src/ants/inside.js';
 import { readJournal, readState, updateState } from '../src/ants/state.js';
 import { agentDir } from '../src/paths.js';
-import { askReview } from '../src/statuses/mission-questions.js';
 import { closeStatus, publishStatus, recordAnswer, recordPermissionRequest } from '../src/statuses/status-store.js';
 import { memberKey, readMember, writeMember } from '../src/supervisor/catalog.js';
 
@@ -198,23 +197,6 @@ it('hands over several notes in one turn and then waits, except for a critical o
   expect(reader.texts[1]).toMatch(/n-00000002[^]*n-00000003/);
   add('n-00000004'); add('n-00000005', 'critical'); await reader.tick();
   expect(reader.texts[2]).toMatch(/n-00000005[^]*n-00000004/);
-});
-
-it('reports a mission in Review only while nobody asked the Owner to accept it', async () => {
-  await provision();
-  const clock = { now: Date.now() }, { task_id: id } = await missionWith('M-Dev');
-  configure(ONLY('waiting'));
-  reviewTask(id);
-  clock.now += 4 * HOUR;
-  const assistant = manager('Assistant', clock);
-  await assistant.tick(); await assistant.tick();
-  expect(assistant.texts[0]).toContain('the Owner was not asked to accept it');
-  expect(assistant.texts[0]).toContain(`ours-fleet task review ${id}`);
-  const { status } = askReview(author('Assistant'), id);
-  expect(stillOpen(`review:${id}`)).toBe(false);
-  recordAnswer(status.status_id, { expectedRevision: 1, submissionId: 'submission-1', selection: ['changes'] });
-  // Answered: the team has the next step, and the check does not ask for it again.
-  expect(stillOpen(`review:${id}`)).toBe(false);
 });
 
 it('has a question asked again as a status that replaces the old one, then waits the longer time', async () => {

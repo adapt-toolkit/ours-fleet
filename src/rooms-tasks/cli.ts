@@ -66,7 +66,7 @@ import {
 import type { TaskContributionAuthor } from './types.js';
 import { AgentLaunchDenied } from '../application/team-authority.js';
 import { verifiedFleetCaller } from '../fleet-command-audit.js';
-import { askBlock, askedSummary, askedText, askingAgent, askReview, blockAsksOwner, openQuestionNote } from '../statuses/mission-questions.js';
+import { askBlock, askedSummary, askedText, askingAgent, blockAsksOwner, openQuestionNote } from '../statuses/mission-questions.js';
 import {
   beginFleetAuditCollection, consumeFleetAuditCollection, recordFleetAuditFailure,
   recordFleetAuditPresentation, recordFleetAuditResource,
@@ -1009,21 +1009,18 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     });
 
   taskCmd.command('review <id>')
-    .description('move a task to review. When an agent does it, Fleet asks the Owner to accept the result with a question status; run it again after a new package to ask again')
-    .option('--question <text>', 'title of that question, in the Owner\'s language')
+    .description('move a task to review')
     .option('--json', 'JSON output')
-    .action((id: string, opts: { question?: string; json?: boolean }) => {
+    .action((id: string, opts: { json?: boolean }) => {
       id = cliTaskRef(id, opts.json);
       try {
         const previous = getTask(id).state;
-        const agent = verifiedFleetCaller() ? askingAgent(cliCallingAgent(id), id) : undefined;
-        const t = agent && previous === 'review' ? getTask(id) : taskRoomService().reviewTask({
+        const t = taskRoomService().reviewTask({
           actor: { kind: 'local_control', surface: 'cli' }, taskId: id,
         });
         auditTask('review', t, previous);
-        const asked = agent && askReview(agent, id, opts.question);
-        if (opts.json) { console.log(JSON.stringify({ schema_version: 1, task: t, ...(asked ? { owner_question: askedSummary(asked) } : {}) }, null, 2)); return; }
-        console.log(taskActionMarkdown('Task ready for review', t, asked ? [{ label: 'Owner question', value: askedText(asked) }] : []));
+        if (opts.json) { console.log(JSON.stringify({ schema_version: 1, task: t }, null, 2)); return; }
+        console.log(taskActionMarkdown('Task ready for review', t));
       } catch (e) { if (opts.json) die(e); dieTaskRoom(e); }
     });
 
