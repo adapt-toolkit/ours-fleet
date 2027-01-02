@@ -64,12 +64,12 @@ it('seen in the feed and read on the task page are the same marker, both ways', 
   expect(contributionUnread(getTask(task.task_id)).review).toBe(false);
 });
 
-it('a new review revision raises the status revision and makes it unseen again; a cleared package shows cleared', () => {
+it('a new review revision raises the status revision and stays seen; a cleared package shows cleared', () => {
   const { task } = mission();
   markFeedItemSeen(`review:${task.task_id}`, 1);
   setTaskReviewMarkdown(task.task_id, { markdown: '# Revised', expectedMarkdown: '# Ready for review\n\nbody', author: agentAuthor });
   const revised = listFeed({ kind: 'mission', taskId: task.task_id }).items.find(item => item.kind === 'review')!;
-  expect(revised).toMatchObject({ status_id: `review:${task.task_id}`, revision: 2, seen: false, title: 'Revised', author: { role: 'dev-1' } });
+  expect(revised).toMatchObject({ status_id: `review:${task.task_id}`, revision: 2, seen: true, title: 'Revised', author: { role: 'dev-1' } });
   clearTaskReview(task.task_id, { expectedRevision: 2, author: operator });
   expect(listFeed({ kind: 'mission', taskId: task.task_id }).items.find(item => item.kind === 'review')).toMatchObject({ state: 'cleared', revision: 3, seen: true });
 });

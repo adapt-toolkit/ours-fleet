@@ -8,11 +8,12 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { agentId } from './fixtures/agent-id.mjs';
-import { attachTaskReviewArtifact, clearTaskReview, detachTaskReviewArtifact, getTaskReview, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
-import { activateTask, blockTask, cancelTask, completeTask, createTask, getTask, reviewRequest, reviewTask, unblockTask } from '../src/rooms-tasks/task-state.js';
+import { listTaskContributions, readTaskContributions } from '../src/rooms-tasks/task-contributions.js';
+import { appendTaskProgress, attachTaskReviewArtifact, clearTaskReview, detachTaskReviewArtifact, getTaskReview, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
+import { acknowledgeTaskReview, activateTask, blockTask, cancelTask, completeTask, contributionUnread, createTask, getTask, reviewRequest, reviewTask, unblockTask } from '../src/rooms-tasks/task-state.js';
 import { registerTaskTools } from '../src/rooms-tasks/task-tools.js';
 import { askBlock, askDecision, askingAgent, askReview, blockAsksOwner, openQuestionNote, publishInputRequest } from '../src/statuses/mission-questions.js';
-import { listFeed } from '../src/statuses/status-feed.js';
+import { listFeed, markFeedItemSeen } from '../src/statuses/status-feed.js';
 import { closeStatus, deleteTaskStatuses, findStatus, listAllStatuses, pendingStatusNotifications, publishStatus, recordAnswer, type StatusRecord } from '../src/statuses/status-store.js';
 
 const A = `${agentId('Assistant')}@${'a1'.repeat(32)}`, D = `${agentId('Dev')}@${'a1'.repeat(32)}`;
@@ -215,6 +216,51 @@ it('ties a decision to the request its writer wrote, whatever its words or files
   detachTaskReviewArtifact(id, last.id, { author: operator });
   expect(open()).toEqual([]);
   expect(() => ask('Approve nothing?', current())).toThrow('needs the material');
+});
+
+it('shows a To review package to the Owner once, whatever happens to it later', async () => {
+  const id = mission(), card = () => listFeed({ kind: 'mission', taskId: id }).items.find(item => item.kind === 'review')!;
+  const pushes = () => (getTask(id).notification_events ?? []).filter(event => event.eventId.includes(':review:')).length;
+  const clear = () => clearTaskReview(id, { expectedRevision: getTaskReview(id)!.revision!, author: operator });
+  appendTaskProgress(id, { text: 'PR opened', author: operator });
+  const early = listTaskContributions({ limit: 1 }).cutoff;
+  // Nothing in it yet: not news, and reading that (or a list captured before) reads nothing of what comes.
+  write(id, '');
+  expect(pushes()).toBe(0);
+  write(id, 'Result');
+  markFeedItemSeen(`review:${id}`, 1);
+  readTaskContributions(early);
+  const shown = card();
+  expect([shown.seen, pushes()]).toEqual([false, 1]);
+  reviewTask(id);
+  const question = askReview(assistant, id).status;
+  // An edit arrives while the Owner reads the old text: it was read, keeps its place and is quiet.
+  write(id, 'Result, with the verdict');
+  const again = askReview(assistant, id).status;
+  expect(again.status_id).not.toBe(question.status_id);
+  expect(markFeedItemSeen(`review:${id}`, shown.revision).seen).toBe(true);
+  expect(card()).toMatchObject({ seen: true, created_at: shown.created_at, revision: shown.revision + 1 });
+  // Reading the package is not answering its question.
+  expect(open().map(status => status.status_id)).toEqual([again.status_id]);
+  clear();
+  write(id, 'Renewed result');
+  await attachTaskReviewArtifact(id, { name: 'a.txt', author: operator, source: { size: 1, body: new Blob(['x']).stream(), close: async () => {} } });
+  expect(card()).toMatchObject({ seen: true, created_at: shown.created_at });
+  expect([pushes(), contributionUnread(getTask(id)).review]).toEqual([1, false]);
+});
+
+it('keeps an unread package unread through edits, and counts a bulk read of an earlier revision', async () => {
+  const id = mission(), other = mission();
+  // Files only: the first file is the news.
+  await attachTaskReviewArtifact(id, { name: 'a.txt', author: operator, source: { size: 1, body: new Blob(['x']).stream(), close: async () => {} } });
+  const { cutoff } = listTaskContributions({ limit: 1 });
+  write(id, 'With a text now');
+  expect(contributionUnread(getTask(id)).review).toBe(true);
+  expect(readTaskContributions(cutoff)).toEqual([{ task_id: id, status: 'read', read: 1 }]);
+  expect(contributionUnread(getTask(id)).review).toBe(false);
+  // The direct read route uses the same rule.
+  write(other, 'v1'); write(other, 'v2');
+  expect(acknowledgeTaskReview(other, 1).review).toBe(false);
 });
 
 it('turns what a harness asks inside a session into one status each, and a secret never into a text question', () => {

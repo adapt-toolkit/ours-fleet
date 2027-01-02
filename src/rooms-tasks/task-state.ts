@@ -189,22 +189,26 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
           entry.telegram_only = true;
           queue('progress', entry.text, entry.author);
         }
-        if (record.review && reviewRevision(record.review) > reviewRevision(previous.review)) {
-          record.review.telegram_only = true;
-          if (reviewNews(previous, record))
-            queue('review', record.review.markdown.trim() ? record.review.markdown : 'Files to review', record.review.updated_by);
+        if (reviewNews(previous, record)) {
+          record.review!.telegram_only = true;
+          queue('review', record.review!.markdown.trim() ? record.review!.markdown : 'Files to review', record.review!.updated_by);
         }
       } else {
-        if (record.review && reviewRevision(record.review) > reviewRevision(previous.review)) delete record.review.telegram_only;
         pending.push(...contributionEvents(previous, record));
       }
     }
+  }
+  if (previous && record.review) {
+    const surfaced = reviewSurfaced(previous.review) ?? (reviewEmpty(record.review) ? undefined : { at: record.review.updated_at, revision: reviewRevision(record.review) });
+    if (surfaced) record.review.surfaced = surfaced;
+    // It was shown where statuses went then. A later edit does not bring it to the other channel.
+    if (previous.review?.telegram_only) record.review.telegram_only = true;
   }
   if (previous && !previous.contribution_reads && contributionsChanged(previous, record))
     // First post-upgrade change: everything that existed before it counts as read, under this same lock.
     persisted.contribution_reads = { progress_read: (previous.progress ?? []).map(entry => entry.id), review_revision: reviewRevision(previous.review) };
   const reads = persisted.contribution_reads as TaskRecord['contribution_reads'];
-  // Bookkeeping of a request the Owner already read leaves it read.
+  // A package the Owner already read stays read, whatever changes in it.
   if (previous && reads && reviewRevision(record.review) > reviewRevision(previous.review)
     && reads.review_revision >= reviewRevision(previous.review) && !reviewNews(previous, record))
     persisted.contribution_reads = { ...reads, review_revision: reviewRevision(record.review) };
@@ -262,20 +266,20 @@ const contributionsChanged = (previous: StoredTaskRecord, record: TaskRecord | S
 
 export const reviewEmpty = (review: StoredTaskRecord['review']) => !review || (!review.markdown.trim() && !review.artifacts.length);
 
-/**
- * Whether a new To review revision is news for the Owner. A request is announced when its text changes, or when
- * files arrive in an empty package. Attaching or removing files around the same text, and clearing a request the
- * Owner already answered, are bookkeeping of the same request: they neither notify nor make a read package unread.
- */
-function reviewNews(previous: StoredTaskRecord, record: TaskRecord | StoredTaskRecord): boolean {
-  if (reviewEmpty(record.review)) return false;
-  if (record.review!.markdown.trim()) return record.review!.markdown !== previous.review?.markdown;
-  return reviewEmpty(previous.review);
-}
+/** The one time a package became news. Packages from before it was recorded count as shown since their first content. */
+export const reviewSurfaced = (review: StoredTaskRecord['review']): { at: string; revision: number } | undefined => review?.surfaced
+  ?? (reviewRevision(review) > 1 || !reviewEmpty(review) ? { at: review!.updated_at, revision: 1 } : undefined);
 
 /**
- * Each new Progress entry pushes once. A new To review request pushes once; while the Owner has not opened the
- * request, later edits only update what they will see there. Reads and replays produce nothing.
+ * A To review package is news for the Owner once: when it first holds something. Every later edit, attached file, clear
+ * or renewed package of the same mission is quiet. What needs the Owner then is a question, and that is its own status.
+ */
+const reviewNews = (previous: StoredTaskRecord, record: TaskRecord | StoredTaskRecord): boolean =>
+  !reviewSurfaced(previous.review) && !reviewEmpty(record.review);
+
+/**
+ * Each new Progress entry pushes once, and so does a To review package when it first appears. Its later edits, reads and
+ * replays produce nothing.
  */
 function contributionEvents(previous: StoredTaskRecord | undefined, record: TaskRecord | StoredTaskRecord): TaskNotificationEvent[] {
   if (!previous) return [];
@@ -286,9 +290,9 @@ function contributionEvents(previous: StoredTaskRecord | undefined, record: Task
       body: (entry.text.trim() || 'New progress entry').slice(0, 512), target: { kind: 'task', taskId: id }, delivery: 'push-only' });
   }
   const revision = reviewRevision(record.review);
-  if (revision > reviewRevision(previous.review) && reviewNews(previous, record) && !contributionUnread(previous).review)
-    events.push({ eventId: `task:${id}:review:${revision}`, taskId: id, title: `To review updated: ${taskLabel(record)}`.slice(0, 160),
-      body: taskSentence(record, 'the review package changed.'), target: { kind: 'task', taskId: id }, delivery: 'push-only' });
+  if (revision > reviewRevision(previous.review) && reviewNews(previous, record))
+    events.push({ eventId: `task:${id}:review:${revision}`, taskId: id, title: `To review: ${taskLabel(record)}`.slice(0, 160),
+      body: taskSentence(record, 'the result is ready to read.'), target: { kind: 'task', taskId: id }, delivery: 'push-only' });
   return events;
 }
 
@@ -331,7 +335,13 @@ export function acknowledgeTaskProgress(id: string, ids: string[]): { progress: 
   });
 }
 
-/** Acknowledge the To review revision the user saw. Only moves forward; a revision newer than current is refused. */
+/** Reading a package at any revision since it appeared reads it: an edit that arrives meanwhile is not news. */
+const reviewReadThrough = (task: TaskRecord, revision: number): number => {
+  const surfaced = reviewSurfaced(task.review);
+  return surfaced && revision >= surfaced.revision ? reviewRevision(task.review) : revision;
+};
+
+/** Acknowledge the To review package at the revision the user saw. Only moves forward; a revision newer than current is refused. */
 export function acknowledgeTaskReview(id: string, revision: number): { progress: number; review: boolean } {
   assertCanonicalTaskId(id);
   return withTaskLock(id, () => {
@@ -340,8 +350,9 @@ export function acknowledgeTaskReview(id: string, revision: number): { progress:
     const current = reviewRevision(task.review);
     if (!Number.isSafeInteger(revision) || revision < 0 || revision > current) throw new TaskStateError('That review revision does not exist.');
     const reads = task.contribution_reads;
-    if (reads && revision > reads.review_revision) {
-      task.contribution_reads = { ...reads, review_revision: Math.max(reads.review_revision, revision) };
+    const through = reviewReadThrough(task, revision);
+    if (reads && through > reads.review_revision) {
+      task.contribution_reads = { ...reads, review_revision: through };
       writeTask(task);
     }
     return contributionUnread(task);
@@ -350,9 +361,9 @@ export function acknowledgeTaskReview(id: string, revision: number): { progress:
 
 /**
  * Bulk read up to a captured cutoff: the first `progress` entries (Progress is append-only, so an
- * entry appended after the capture has a higher index) and To review up to exactly `review`, never
- * a newer revision. Both are written in one task change. Returns how many items that were unread
- * are read now, or `changed` (nothing written) when the task no longer matches the cutoff, including a
+ * entry appended after the capture has a higher index) and the To review package the user saw at
+ * revision `review`, with the quiet edits made to it since. Both are written in one task change.
+ * Returns how many items that were unread are read now, or `changed` (nothing written) when the task no longer matches the cutoff, including a
  * review revision the task never had; refuses a task pending deletion.
  */
 export function acknowledgeTaskContributionsThrough(
@@ -372,17 +383,16 @@ export function acknowledgeTaskContributionsThrough(
     if (!reads) return 0;
     const seen = new Set(reads.progress_read);
     const added = entries.slice(0, progress).map(entry => entry.id).filter(entryId => !seen.has(entryId));
-    const reviewRead = review > reads.review_revision;
+    const through = reviewReadThrough(task, review), reviewRead = through > reads.review_revision;
     const reviewUnread = contributionUnread(task).review;
     if (!added.length && !reviewRead) return 0;
     task.contribution_reads = {
       progress_read: [...reads.progress_read, ...added],
-      review_revision: reviewRead ? review : reads.review_revision,
+      review_revision: reviewRead ? through : reads.review_revision,
     };
     writeTask(task);
-    // An older revision moves the marker but leaves the current package unread, and a cleared package never was
-    // unread: neither is counted.
-    return added.length + (reviewUnread && review === reviewRevision(task.review) ? 1 : 0);
+    // A cleared package never was unread, so it is not counted.
+    return added.length + (reviewUnread && through === reviewRevision(task.review) ? 1 : 0);
   });
 }
 

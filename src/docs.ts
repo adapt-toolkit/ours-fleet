@@ -874,7 +874,7 @@ message may repeat it. Progress is only for milestones from the agents' side, ne
 the Owner's commands, corrections or clarifications.
 The LocalCoordinator is the only Progress writer when the room has one; otherwise
 the Developer writes it. To review holds the current result or the long material for
-one decision, never an archive. It asks the Owner nothing by itself. When an agent
+one decision, never an archive. It is written once, when the result is final. It asks the Owner nothing by itself. When an agent
 moves a mission to Review (\`task review\`), Fleet publishes the question whether the
 Owner accepts this revision, in that agent's name; \`--question\` sets its title. Any change
 of the package closes the question, and running the command again asks about the new one. A package with another decision is
@@ -901,8 +901,8 @@ ${OWNER_ATTENTION_RULES.join('\n')}
 Fleet shows each new Progress entry in the Feed and notifies once. It also enforces
 what it can: moving a mission to Review and blocking it on the Owner publish the
 question, a question that was answered or closed cannot be superseded, questions a
-Codex app-server session asks its user become statuses, a To review request notifies
-once while it waits, and an identical
+Codex app-server session asks its user become statuses, a To review package appears
+once per mission and its later edits are quiet, and an identical
 update or alert still waiting unseen is not published again.
 
 ### ours app help

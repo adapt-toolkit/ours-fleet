@@ -43,7 +43,9 @@ persona: |
 
   The To review package holds the CURRENT result for acceptance, or the long material for one specific
   Owner decision. It asks the Owner nothing by itself, and they may never open it. It is not agent review,
-  an evidence archive or a growing list of materials. Before the task is handed off for Review, make
+  an evidence archive or a growing list of materials. It is written once, when the result is final:
+  no interim versions, and no edits for a new head, a CI state or a wording. Drafts stay in the task
+  workspace. Before the task is handed off for Review, make
   sure the members have prepared the final package so the Owner can review from it alone: concise
   outcome, clickable PR and specification links or attached files, validation and required-CI
   results for the exact heads, the independent verdict, material limits, any Owner decision and the

@@ -10,7 +10,7 @@ import { canonicalAddress } from '../ours-address.js';
  */
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { acknowledgeTaskContributionsThrough, contributionUnread, getTask, reviewRevision, tasksDir, TaskStateError } from './task-state.js';
+import { acknowledgeTaskContributionsThrough, contributionUnread, getTask, reviewRevision, reviewSurfaced, tasksDir, TaskStateError } from './task-state.js';
 import { TaskReviewError } from './task-review.js';
 import type { TaskContributionAuthor, TaskRecord } from './types.js';
 
@@ -20,7 +20,7 @@ export const CONTRIBUTION_PAGE_MAX = 100;
 export const CONTRIBUTION_CUTOFF_MAX = 200;
 
 export interface ContributionItem {
-  /** `p:<task>:<entry>` or `r:<task>:<revision>`: a new review revision is a new item. */
+  /** `p:<task>:<entry>` or `r:<task>:<revision>`. */
   id: string;
   kind: 'progress' | 'review';
   task_id: string;
@@ -69,8 +69,10 @@ function project(task: TaskRecord, stamp: string): Projected {
   const unread = contributionUnread(task);
   if (task.review) {
     const revision = reviewRevision(task.review);
-    items.push({ ...base, id: `r:${task.task_id}:${revision}`, kind: 'review', at: task.review.updated_at,
-      order: time(task.review.updated_at), excerpt: reviewExcerpt(task), unread: unread.review, revision, ...agentAuthor(task.review.updated_by),
+    // It keeps the place where it first appeared: an edit neither moves it nor brings it back.
+    const at = reviewSurfaced(task.review)?.at ?? task.review.updated_at;
+    items.push({ ...base, id: `r:${task.task_id}:${revision}`, kind: 'review', at,
+      order: time(at), excerpt: reviewExcerpt(task), unread: unread.review, revision, ...agentAuthor(task.review.updated_by),
       ...(!task.review.markdown.trim() && !task.review.artifacts.length ? { review_cleared: true } : {}) });
   }
   const progress = task.progress ?? [];

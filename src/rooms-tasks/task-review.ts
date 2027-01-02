@@ -567,7 +567,7 @@ export function publicProgressEntry(entry: TaskProgressEntry): Omit<TaskProgress
   return rest;
 }
 export function publicReview(review: TaskReview): TaskReview {
-  const { request: _request, ...visible } = review;
+  const { request: _request, surfaced: _surfaced, ...visible } = review;
   return { ...visible, revision: reviewRevision(review), artifacts: review.artifacts.map(({ request_key: _key, ...rest }) => rest) };
 }
 

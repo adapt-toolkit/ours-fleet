@@ -94,13 +94,18 @@ kept. Clearing an empty package at its current revision changes nothing. Like
 every package change, a clear gets the next revision, so read markers stay valid.
 A cleared package asks nothing: it does not count as unread and does not notify.
 
-A request notifies when its text changes, or when files arrive in an empty
-package. While the Owner has not opened it, further edits only change what they
-will see. Attaching or removing files around the same text never notifies again, and
-a package they already read stays read; only new text makes it new. When added
-files change what the Owner has to review, say so in the text.
-With statuses delivered to Telegram there is no read state, so each text change
-sends one message.
+A package appears to the Owner once per mission: when it first holds text or a file,
+as one Feed card, one unread item and one notification (or one Telegram message).
+Everything later is quiet: edits, files, a clear, and a package written after a
+clear. It keeps its place in the Feed. A package the Owner has read stays read, and
+reading it while an edit arrives counts for the edited one too. One they have not
+opened yet stays unread and shows the current text. Changing the channel for
+statuses does not show it again. What needs the Owner after that is a question, and
+each question is its own status; reading the package never answers or hides it.
+
+So write the package once, when the result is final: nothing left to change,
+required CI finished and the verdict given. Keep drafts in a task-workspace file,
+and CI states and verdict rounds in the room.
 
 The web App shows both as compact **Progress** and **To review** buttons with
 counts on the task screen, each opening its own view. Review links use the same
@@ -113,8 +118,8 @@ The packaged default roles divide the work so milestones are not duplicated:
 | Role | Progress | To review |
 | --- | --- | --- |
 | LocalCoordinator | The only writer when present: extracts Owner-relevant facts from room discussion during turns it already takes. Its 15-minute continuity pass never writes Progress. | Makes sure members prepare the package before a Review handoff; hands it to the Assistant. Asks an interim decision as a question status and clears its material after the answer. |
-| Developer, Engineer | Writer only in a room without a LocalCoordinator; otherwise posts such facts in the room. | Prepare and keep the package current before reporting completion or asking for Review; clear a request they wrote once the Owner answered. |
-| Critic | Never; posts findings in the room. | Check that the package matches what was verified; withhold sign-off while it is missing, stale or misleading. Review rounds stay in the room. |
+| Developer, Engineer | Writer only in a room without a LocalCoordinator; otherwise posts such facts in the room. | Write the package once, when the result is final, before reporting completion or asking for Review; clear a request they wrote once the Owner answered. |
+| Critic | Never; posts findings in the room. | Check the draft in the task workspace against what was verified, and give the verdict in the room; withhold sign-off while it is missing, stale or misleading. Review rounds stay in the room. |
 | Coordinator (Assistant) | Not by default. Passes the Owner's commands, corrections and clarifications to the team by direct message and never records them here. `fleet_assistant_task` `clarify` adds an entry like any other. | Before `task review`, check that the package is one current acceptance request and attaches the original description; if not, ask the room to complete it instead of writing it. Then replace the description with only the PR links (or deliverable links when there are no PRs). Finish only when the Owner accepts or asks. |
 
 This is default instruction policy, not an access rule: any agent bound to the

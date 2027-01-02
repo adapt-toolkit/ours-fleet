@@ -196,6 +196,8 @@ export interface TaskReview {
   revision?: number;
   /** The revision at which the current request began; attaching further files does not change it. Internal. */
   request?: number;
+  /** When and at which revision the package first held something: the one time it is news for the Owner. Internal. */
+  surfaced?: { at: string; revision: number };
   markdown: string;
   updated_at: string;
   updated_by: TaskContributionAuthor;
