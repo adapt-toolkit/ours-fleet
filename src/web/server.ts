@@ -58,6 +58,7 @@ import type {
 import { VERSION } from '../version.js';
 import type { WatchdogQueryService } from '../watchdog/query.js';
 import { AuditSink } from './audit.js';
+import { ReadTimings } from './read-timing.js';
 import { WebAuth } from './auth.js';
 import { sessionAuthority } from './session-authority.js';
 import { FleetEventBus } from './events.js';
@@ -171,6 +172,7 @@ export async function buildWebServer(
   });
   const auth = options.auth ?? new WebAuth(boundary.origin, boundary.host);
   const audit = services.audit ?? new AuditSink();
+  const timings = new ReadTimings(event => audit.record(event));
   const events = services.events ?? new FleetEventBus();
   const digestKey = randomBytes(32);
 
@@ -190,6 +192,7 @@ export async function buildWebServer(
   });
 
   app.addHook('onResponse',async(request,reply)=>{
+    await timings.answered(request);
     if(reply.statusCode<400 && ['POST','PUT','PATCH','DELETE'].includes(request.method) && !request.url.includes('/resource-subscriptions')) {
       publishFleetResourceCommit(services.configuration?.path??defaultConfigPath());
       publishFleetResourceCommit(stateRoot());
@@ -216,6 +219,7 @@ export async function buildWebServer(
     const fleetError = normalizeError(privateToolParseError
       ? new FleetError('invalid_request', 'expected a valid JSON tool request') : error, request.id);
     await audit.record({
+      ...timings.failed(request),
       requestId: request.id, action: `${request.method} ${request.routeOptions.url ?? request.url}`,
       result: fleetError.details?.submitted === true ? 'response_withheld' : 'rejected', errorCode: fleetError.code,
     });
@@ -780,7 +784,7 @@ export async function buildWebServer(
   app.get('/api/v1/channel-access',async request=>{auth.authenticate(request);return channelAccess()});
   app.get('/api/v1/assistant-chat',async request=>{auth.authenticate(request);return chatSummary()});
   app.get('/api/v1/runtime-activity',async request=>{auth.authenticate(request);const value=await project({viewId:'read',resource:'runtime-activity'},new AbortController().signal);if(!currentResourcePayload(value))throw new ResourceBindingError(409,'resource access changed');return value;});
-  app.get('/api/v1/directory',async request=>{auth.authenticate(request);return project({viewId:'read',resource:'directory'},new AbortController().signal);});
+  app.get('/api/v1/directory',async (request,reply)=>{auth.authenticate(request);timings.begin(request,reply,'directory');return project({viewId:'read',resource:'directory'},new AbortController().signal);});
   app.get('/api/v1/previews',async request=>{auth.authenticate(request);const query=request.query as any,ids=String(query.ids??'').split(',').filter(Boolean);return project(canonicalResourceDescriptor({viewId:'read',resource:'previews',ids,...(query.activityOnly==='true'?{activityOnly:true}:{})}),new AbortController().signal);});
   app.get('/api/v1/task-lists', async request => {
     auth.authenticate(request);
@@ -1475,9 +1479,11 @@ export async function buildWebServer(
   app.get<{ Params: { id: string }; Querystring: { after?: string; before?: string; latest?: string; limit?: string } }>(
     '/api/v1/roles/:id/conversation', async (request, reply) => {
       auth.authenticate(request);
+      const stage = timings.begin(request, reply, 'role');
       // Resolve the target once for both the control and attachment presentation.
       // No backend probe is needed: the page comes from the control itself.
       const role = await services.repository.get(request.params.id, { probeBackend: false });
+      stage('session');
       const control = await services.session(request.params.id, { role });
       if (!control.conversationPage)
         throw new FleetError('capability_unavailable', 'this role has no conversation ledger');
@@ -1491,6 +1497,7 @@ export async function buildWebServer(
       const stateDir = role ? services.repository.stateDir(role) : undefined;
       const present = (event: Parameters<typeof presentAttachmentEvent>[2]) => presentAttachmentEvent(stateDir, request.params.id, event);
       const deliver = async (result: unknown) => {
+        stage('response');
         const vary = reply.getHeader('Vary');
         reply.header('Vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
         const accepts = request.headers['accept-encoding']?.split(',').some(value =>
@@ -1510,6 +1517,7 @@ export async function buildWebServer(
         reply.raw.once('close', cancel);
         if (request.raw.aborted || reply.raw.destroyed) cancel();
         try {
+          stage('tail');
           const page = await control.conversationTail!({ before: request.query.before, limit, signal: owner.signal });
           owner.signal.throwIfAborted();
           return deliver({ ...page, events: page.events.map(present), context: page.context.map(present) });
@@ -1518,6 +1526,7 @@ export async function buildWebServer(
           reply.raw.off('close', cancel);
         }
       }
+      stage('page');
       const page = await control.conversationPage({ after: request.query.after, limit });
       return deliver({ ...page, events: page.events.map(present) });
     });
