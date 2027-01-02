@@ -101,6 +101,7 @@ import './harness/codex.js';         // registers the codex adapter
 import './harness/hermes.js';
 import { registerNativeParticipationCommands } from './native-participation-cli.js';
 import { NativeParticipation, nativeHostProfile, nativeParticipationRoot } from './native-participation.js';
+import { registerAntsCommands } from './ants/cli.js';
 import { registerLayoutCommands } from './rooms-tasks/layout-cli.js';
 import {
   MANAGED_CONFIGURATION_FLAG, assertPinnedConfiguration, enableManagedCli, managedCliReport,
@@ -1241,6 +1242,8 @@ cOpt(program.command('watchdog-report <name> [runId]')
       console.log(renderReport(report, readSchedulerState(name)));
     } catch (e) { die(e); }
   });
+
+registerAntsCommands(program, die);
 
 cOpt(program.command('rm <name>').description('archive and remove a role, or hide a saved Ours session for Restore'))
   .option('--acknowledge-coordinator', 'legacy option, coordinator contacts are preserved')

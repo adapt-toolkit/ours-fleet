@@ -42,6 +42,7 @@ import { DURABLE_SESSION_FILE, TEMP_STOP_REQUEST_FILE, prepareTempSupervisor } f
 import type { ResolvedRole } from '../src/config.js';
 import { AcpSession } from '../src/session/acp.js';
 import { ReminderStore } from '../src/reminders/store.js';
+import { AntsManager } from '../src/ants/manager.js';
 import type { ReminderToolBackend } from '../src/reminders/tools.js';
 import { writeV2Fixture } from './v2-fixture.js';
 import { findStatus, publishStatus } from '../src/statuses/status-store.js';
@@ -2797,6 +2798,27 @@ describe('built-in self-reminders in the runner', () => {
     world.deps.sleep = async (ms: number) => { await sleep(ms); await new Promise(resolve => setTimeout(resolve, 1)); };
     return { d, reminder: reminder!, world, bound, order, owner };
   }
+
+  it('hosts the experimental background checks in a permanent agent only, after its startup turn, until it ends', async () => {
+    const calls: string[] = [];
+    const start = vi.spyOn(AntsManager.prototype, 'start').mockImplementation(() => { calls.push('start'); });
+    const stop = vi.spyOn(AntsManager.prototype, 'stop').mockImplementation(() => { calls.push('stop'); });
+    try {
+      const permanent = reminderWorld('Checked', { permanent: { instance: 'fresh', seed: false } });
+      await runOnce('Checked', {}, permanent.world.deps).catch(() => undefined);
+      expect(permanent.order[0]).toBe('startup');
+      expect(calls[0]).toBe('start');
+      expect(calls.at(-1)).toBe('stop');
+      calls.length = 0;
+      const failed = reminderWorld('Unstarted', { permanent: { instance: 'fresh', seed: false }, startup: turnResult(true, 'refused') });
+      await runOnce('Unstarted', {}, failed.world.deps).catch(() => undefined);
+      expect(calls).not.toContain('start');
+      calls.length = 0;
+      const temporary = reminderWorld('Temporary');
+      await runOnce('Temporary', { temp: true }, temporary.world.deps).catch(() => undefined);
+      expect(calls).toEqual([]);
+    } finally { start.mockRestore(); stop.mockRestore(); }
+  });
 
   it.each(['completed','failed'] as const)('handles an ask-mode creation turn without MCP approval (%s)',async outcome=>{
     const name='Intro';

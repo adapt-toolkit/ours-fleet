@@ -209,6 +209,10 @@ createInterface({ input: process.stdin }).on('line', line => {
       prompt: ['session/prompt', '_session/steering'].includes(message.method) ? message.params?.prompt : undefined,
       _meta: message.method === '_session/steering' ? message.params?._meta : undefined,
     }) + '\n');
+  // Claude's adapter sends the session's name some time after the prompt, and again around a resume.
+  const title = () => update({ sessionUpdate: 'session_info_update', title: process.env.ACP_FIXTURE_TITLE, updatedAt: '2027-01-01T00:00:00.000Z' });
+  if (process.env.ACP_FIXTURE_TITLE && message.method === 'session/prompt') setTimeout(title, 100);
+  if (process.env.ACP_FIXTURE_TITLE && ['session/resume', 'session/load'].includes(message.method)) { title(); setTimeout(title, 50); }
   switch (message.method) {
     case 'initialize':
       send({

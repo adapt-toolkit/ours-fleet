@@ -928,6 +928,11 @@ CLI definitions. Pending slots accumulate while busy and share one wake on
 the next idle turn. Read [Self-reminders](docs/self-reminders.md) for rule
 examples, recovery, operator controls and the required offline conversion.
 
+### Ants (experimental)
+
+Small background checks that report to one of your agents. Off unless a host
+file switches them on. See [Ants](docs/ants.md) for setup, limits and the report.
+
 ### Never-prompt failure
 
 A permission mode that suppresses the prompt without granting the action

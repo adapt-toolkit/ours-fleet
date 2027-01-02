@@ -272,7 +272,9 @@ export const answersJoinedMessage = (turn: JoinableTurn | undefined): boolean =>
  * Output is a quiet Feed reply only while nothing else is being answered: an
  * answer to a direct message must not disappear into a Feed card.
  */
-export function outputFeedFields(turn: JoinableTurn | undefined): { feedReply?: FeedReplyOrigin } {
+export function outputFeedFields(turn: JoinableTurn | undefined): { feedReply?: FeedReplyOrigin; chatActivityUnverified?: true } {
+  // Output of an internal turn is neither the chat's latest message nor activity in it.
+  if (turn?.origin?.kind === 'self-reminder' && turn.origin.internal) return { chatActivityUnverified: true };
   const own = feedReplyFields(turn?.origin);
   return own.feedReply && turn!.joined?.some(({ entry, accepted }) => accepted &&
     feedReplyFields(entry.origin).feedReply?.statusId !== own.feedReply!.statusId) ? {} : own;

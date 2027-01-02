@@ -294,6 +294,9 @@ export class AcpSession implements AgentSession {
   /** True while `session/load` replays history as ordinary updates. */
   private replaying = false;
   private readonly sessionFile: string;
+  /** Names the native session that had an internal turn, also after a restart. */
+  private readonly internalSessionFile: string;
+  private internalSession?: string;
   private readonly pendingPermissions = new Map<string, PendingPermission>();
   private connection: acp.ClientConnection;
   private sessionId?: string;
@@ -519,6 +522,8 @@ export class AcpSession implements AgentSession {
     // the synchronous owner checkpoint, never the state at append notification.
     this.conversation.subscribe(() => this.observation.scheduleCapture());
     this.sessionFile = join(options.stateDir, '.acp-session-id');
+    this.internalSessionFile = join(options.stateDir, '.acp-internal-session');
+    try { this.internalSession = readFileSync(this.internalSessionFile, 'utf8').trim(); } catch { /* none yet */ }
     this.terminated = new Promise<never>((_resolve, reject) => { this.terminate = reject; });
     // Nothing awaits this promise until a request races it; an unobserved
     // rejection here must never take the whole runner down.
@@ -1932,6 +1937,7 @@ export class AcpSession implements AgentSession {
     this.steeringEndUnobserved = false;
     this.managedTurnCount++;
     this.retryNativeTurnId = undefined;
+    if (origin?.kind === 'self-reminder' && origin.internal) this.markInternalSession();
     let settle!: () => void;
     const settled = new Promise<void>(resolve => { settle = resolve; });
     this.activeTurn = { toolEvidence: new Map(), startedAt: Date.now(), toolIds: new Set(), lastProgressAt: 0, progressCount: 0, transportFailures: 0, boundaryUnknown: false, contextCommand: CONTEXT_COMMAND.test(text), audiences: members.flatMap(member => member.audience ?? []), id: turnId, output: '', origin, settled, settle, promptIds: TurnMessages.promptIds(members), console: members.some(member => member.origin?.kind === 'owner-admin-console') };
@@ -2333,11 +2339,23 @@ export class AcpSession implements AgentSession {
     return phase === 'commentary' || phase === 'final_answer' ? phase : 'ambiguous';
   }
 
+  private markInternalSession(): void {
+    if (!this.sessionId || this.internalSession === this.sessionId) return;
+    this.internalSession = this.sessionId;
+    try { replaceFileAtomically(this.internalSessionFile, `${this.sessionId}\n`, 0o600); }
+    catch (error) { this.options.log(`[${this.options.name}] cannot record an internal turn: ${(error as Error).message}`); }
+  }
+
   /**
    * Normalize every ACP update losslessly into the durable ledger. The ledger is the conversation the
    * owner reads, so the agent's commentary between its tools is kept as written, like its final answer.
    */
   private recordConversationUpdate(update: acp.SessionUpdate, scheduled: boolean): void {
+    // Claude names a session after what it was asked. The name may arrive long after that turn, and again on a
+    // resume, so once Fleet has handed over internal notes no later name of this session is recorded.
+    if (update.sessionUpdate === 'session_info_update' && this.internalSession
+        && (!this.sessionId || this.internalSession === this.sessionId))
+      update = { ...update, title: undefined };
     const normalized = normalizeSessionUpdate(update,
       scheduled ? {
         privateCalls: this.privateCalls,

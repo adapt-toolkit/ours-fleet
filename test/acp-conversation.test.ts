@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { conversationActivity, conversationPreview } from '../src/application/conversation-history.js';
 import { AcpSession, promptContentBlocks, runtimeSelector } from '../src/session/acp.js';
 import { RoleTurnArbiter } from '../src/session/arbiter.js';
 import { ConversationEventStore } from '../src/session/conversation-store.js';
@@ -267,6 +268,44 @@ describe('AcpSession conversation ledger', () => {
     const content = (chunk.payload as MessageChunkPayload).content;
     expect(content).toMatchObject({ type: 'text', redacted: true });
     expect(JSON.stringify(all)).not.toContain('loop wake');
+  });
+
+  it('records nothing of an internal turn as written, not even the session title it causes', async () => {
+    const { session, stateDir } = await start();
+    await session.submitPrompt('hello there', { origin: { kind: 'owner', requestId: 'first' } });
+    const signal = new AbortController().signal;
+    const before = [await conversationPreview(stateDir, signal), await conversationActivity(stateDir, signal)];
+    expect(before[0]).toMatchObject({ text: 'echo:hello there' });
+    const result = await session.submitPrompt('rich prompt-canary', {
+      origin: { kind: 'self-reminder', revision: 1, reminderId: 'i', eventId: 'i', internal: true },
+    });
+    expect(result.output).toContain('second message');
+    const recorded = JSON.stringify([events(session), session.eventsSince(0), session.snapshot()]);
+    for (const text of ['prompt-canary', 'second message', 'planning the answer', 'inspect input', 'Apply fixture edit', 'a.txt', 'Rich fixture session'])
+      expect(recorded).not.toContain(text);
+    expect([await conversationPreview(stateDir, signal), await conversationActivity(stateDir, signal)]).toEqual(before);
+  });
+
+  it('never records a name the session may have taken from an internal turn, however late it comes', async () => {
+    const env = { ACP_FIXTURE_TITLE: 'name-canary', ACP_FIXTURE_RESUME_SESSION: '1' };
+    const pause = () => new Promise(resolve => setTimeout(resolve, 250));
+    const names = (session: AcpSession) => events(session).filter(event => event.kind === 'session.info').length;
+    const { session, stateDir } = await start('allow', { env });
+    await session.submitPrompt('notes', { origin: { kind: 'self-reminder', revision: 1, reminderId: 'i', eventId: 'i', internal: true } });
+    await pause();
+    await session.submitPrompt('hello', { origin: { kind: 'owner', requestId: 'r' } });
+    await pause();
+    expect(names(session)).toBe(2);
+    await session.close();
+    const { session: resumed } = await start('allow', { env, stateDir, mode: 'resume' });
+    await pause();
+    expect(JSON.stringify([events(resumed), resumed.eventsSince(0), resumed.snapshot()])).not.toContain('name-canary');
+    expect(names(resumed)).toBe(2);
+    // An ordinary reminder changes nothing.
+    const { session: other } = await start('allow', { env });
+    await other.submitPrompt('wake', { origin: { kind: 'self-reminder', revision: 1, reminderId: 'i', eventId: 'i' } });
+    await pause();
+    expect(JSON.stringify(events(other))).toContain('name-canary');
   });
 
   it('keeps the agent commentary between its tools in the conversation the owner reads', async () => {
