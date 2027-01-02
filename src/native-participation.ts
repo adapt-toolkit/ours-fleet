@@ -133,7 +133,18 @@ export async function claudeNativeActivation(env: NodeJS.ProcessEnv = process.en
   return nativeSessionActivation(env);
 }
 
-async function nativeEnd(profile: HostProfile, session: string, activation?: string) {
+/** End a session's owner: a Claude one by its activation, a Codex one only while it is still exactly `owner`. */
+async function nativeEnd(profile: HostProfile, session: string, activation?: string, owner?: string) {
+  if (owner) {
+    const { retireInactiveNativeSession }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
+    let replaced = false;
+    // The check runs inside the integration's own session guard, so no other owner can attach between it and the release.
+    await retireInactiveNativeSession(profile, session, async () => {
+      replaced = await nativeOwner(profile, session) !== owner;
+      return !replaced;
+    }).catch(error => { if (!replaced) throw error; });
+    return;
+  }
   const { endNativeSession }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
   await endNativeSession(profile, session, process.env, activation);
 }
@@ -679,9 +690,9 @@ export class NativeParticipation {
         try { verified = !verify || await verify(identity.address); }
         catch { verified = false; }
         if (this.authorization()?.grant !== grant.grant || !verified) {
-          atomicPrivateWrite(path, { ...joined, closed: true, closing: 'end',
-            ...(harness === 'codex' ? { closingOwner: await this.currentOwner(this.profile, session) } : {}) });
-          await this.endOwner(this.profile, session, joined.activation);
+          const closingOwner = harness === 'codex' ? await this.currentOwner(this.profile, session) : undefined;
+          atomicPrivateWrite(path, { ...joined, closed: true, closing: 'end', closingOwner });
+          if (harness === 'claude' || closingOwner) await this.endOwner(this.profile, session, joined.activation, closingOwner);
           await this.visibility.remove(agentIdOf(joined.cid)!);
           rmSync(path, { force: true });
           if (!verified) console.error('Native participation declined: target MCP identity could not be verified.');
@@ -743,8 +754,8 @@ export class NativeParticipation {
         return;
       }
       await this.preserveLegacyParticipant(row);
-      // A retry keeps the owner and progress of the attempt it finishes.
-      const progress = row.closing || harness !== 'codex' ? row
+      // A retry keeps the owner and progress of the attempt it finishes; an older release recorded neither.
+      const progress = row.closed || harness !== 'codex' ? row
         : { ...row, closingOwner: await this.currentOwner(this.profile, session) };
       if (!withdraw && keep && row.closed && !row.closing) {
         await this.finishLeave(path, progress, 'unresolved');
@@ -767,9 +778,9 @@ export class NativeParticipation {
       } catch (error) { queueFailure = error; }
     }
     if (!row.released) {
-      // A Claude release is bound to its activation; a Codex one would end whichever owner is attached now.
-      if (row.harness === 'claude' || await this.currentOwner(this.profile, row.nativeId) === row.closingOwner)
-        await this.endOwner(this.profile, row.nativeId, row.activation);
+      // Without a recorded owner nothing proves that the one attached to a Codex session now is the one to release.
+      if (row.harness === 'claude' || row.closingOwner)
+        await this.endOwner(this.profile, row.nativeId, row.activation, row.closingOwner);
       if (row.cid) await this.visibility.remove(agentIdOf(row.cid)!);
       if (queueFailure && settle !== 'unresolved') atomicPrivateWrite(path, { ...row, released: true });
     }

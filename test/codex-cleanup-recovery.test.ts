@@ -25,7 +25,7 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'codex-cleanup-')); wakes.ca
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
 /** A registry whose owner release can be made to fail, which interrupts a cleanup part way. */
-async function joined(realOwnerRecord = false) {
+async function joined(realOwner = false) {
   let bound: unknown;
   const state = { releaseFails: false, released: 0, owner: 'owner-1' as string | undefined, hidden: [] as string[], created: 0 };
   const connect = async () => ({
@@ -38,10 +38,14 @@ async function joined(realOwnerRecord = false) {
     readNotificationPage: async () => ({ items: [], cursor: 0 }),
     close: async () => undefined,
   }) as never;
-  const registry = new NativeParticipation({ expectedInstanceId: '00000000-0000-4000-8000-000000000000' } as never, dir, connect,
+  const registry = new NativeParticipation({ serverUrl: 'http://127.0.0.1:1', endpoint: 'http://127.0.0.1:1/daemon',
+    expectedInstanceId: '00000000-0000-4000-8000-000000000000', credentialPath: join(dir, 'credential') } as never, dir, connect,
     { add: async () => undefined, remove: async (id: string) => { state.hidden.push(id); } } as never, () => new Set(),
-    async () => { if (state.releaseFails) throw Error('daemon unreachable'); state.released++; state.owner = undefined; bound = undefined; },
-    realOwnerRecord ? undefined : async () => state.owner);
+    realOwner ? undefined : async (_profile, _session, _activation, owner) => {
+      if (owner !== state.owner) return;
+      if (state.releaseFails) throw Error('daemon unreachable');
+      state.released++; state.owner = undefined; bound = undefined;
+    }, realOwner ? undefined : async () => state.owner);
   await registry.authorize('/private/codex/app-server-control.sock');
   const start = () => registry.start('codex', THREAD, async () => true);
   expect(await start()).toBe(true);
@@ -119,7 +123,7 @@ it('finishes a cleanup of a revoked grant before joining under the new one', asy
 async function legacy() {
   const fixture = await joined();
   await fixture.interrupt(false);
-  const { closing: _closing, ...row } = fixture.row();
+  const { closing: _closing, closingOwner: _owner, ...row } = fixture.row();
   writeFileSync(fixture.path, JSON.stringify(row));
   return fixture;
 }
@@ -137,7 +141,7 @@ it('leaves an older unfinished cleanup alone until the user resets it', async ()
   expect(row()).toEqual(before);
 
   await reset(registry);
-  expect(state.released).toBe(1);
+  expect(state.released).toBe(0); // nothing proves that the owner attached now is the one to release
   expect(registry.unfinishedCleanup(THREAD)).toBeUndefined();
   expect(await start()).toBe(true);
 });
@@ -213,25 +217,33 @@ it('lets an explicit removal from Ours clear a withdrawn session', async () => {
   expect(await start()).toBe(true);
 });
 
-it('reads the session owner from the record the Ours integration keeps', async () => {
+const OWNER_1 = '11111111-1111-4111-8111-111111111111', OWNER_2 = '22222222-2222-4222-8222-222222222222';
+it('releases only the recorded owner through the real Ours integration', async () => {
   vi.stubEnv('OURS_MCP_CONFIG', join(dir, 'ours-mcp', 'config.json'));
   try {
     const { nativeSessionRecordPath } = await import('@ours.network/mcp/dist/native-session.js' as string);
     const record = nativeSessionRecordPath(join(dir, 'ours-mcp'), '00000000-0000-4000-8000-000000000000', THREAD);
     mkdirSync(dirname(record), { recursive: true });
-    const owner = (ownerInstanceId: string, state: string) => writeFileSync(record, JSON.stringify({ version: 1, ownerInstanceId, state }));
-    owner('owner-1', 'active');
-    const { registry, state, start, row, interrupt } = await joined(true);
-    await interrupt(false);
-    expect(row()).toMatchObject({ closingOwner: 'owner-1' });
+    const owner = (ownerInstanceId: string) => writeFileSync(record, JSON.stringify({ version: 1, ownerInstanceId, state: 'active' }));
+    const recorded = () => JSON.parse(readFileSync(record, 'utf8'));
+    owner(OWNER_1);
+    const { registry, start, row } = await joined(true);
+    await expect(registry.leave('codex', THREAD, false)).rejects.toThrow(); // no daemon answers
+    expect(row()).toMatchObject({ closed: true, closing: 'end', closingOwner: OWNER_1 });
+    expect(recorded()).toMatchObject({ ownerInstanceId: OWNER_1, state: 'pending' });
+    await expect(start()).rejects.toThrow(); // still the same owner, so its release is tried again
 
-    owner('owner-1', 'pending'); // the release was requested but did not reach the daemon: same owner, so retry
-    state.releaseFails = true;
-    await expect(start()).rejects.toThrow('daemon unreachable');
-    state.releaseFails = false;
-    owner('owner-2', 'active');
+    owner(OWNER_2);
     expect(await start()).toBe(true);
-    expect(state.released).toBe(0);
-    expect(registry.list()).toHaveLength(1);
+    expect(recorded()).toMatchObject({ ownerInstanceId: OWNER_2, state: 'active' });
   } finally { vi.unstubAllEnvs(); }
+});
+
+it('releases no owner when an older unfinished cleanup is withdrawn or its grant is revoked', async () => {
+  const { registry, state, row } = await legacy();
+  await registry.disable();
+  await registry.authorize('/private/codex/app-server-control.sock');
+  await registry.leave('codex', THREAD);
+  expect(row()).toMatchObject({ withdrawn: true });
+  expect(state.released).toBe(0);
 });
