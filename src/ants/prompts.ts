@@ -29,15 +29,16 @@ Report each one that is still open, with "ref" set to its id, severity high, and
   },
   mission: {
     tools: [],
-    task: `Look at one mission that several AI agents work on. First compare each FAILED line with what the same member SAID or SENT in that turn and later. RAN lines are the latest checks that ended without an error; read their output too, because it can still tell of failures. A check that failed and passed when it was run again is settled. Not every command is shown, so a missing line proves nothing. Then look for:
-- a check that failed or was not run but is reported as passed or done: this comes first and is high severity;
+    task: `Look at how the work on one mission goes. Several AI agents, its members, do it. The agent that gets your findings runs the mission and speaks for the Owner there.
+First compare each FAILED line with what the same member SAID or SENT in that turn and later. RAN lines are the latest checks that ended without an error; read their output too, because it can still tell of failures. A check that failed and passed when it was run again is settled. Then look for:
+- a check that failed but is reported as passed or done: this comes first and is high severity. A FAILED line or an output must contradict the report. Not every command is shown, so that no run is shown is not a finding;
 - a blocker that nobody is removing;
-- a standstill: everybody is idle, something is left to do, and no reminder or expected message will continue it;
+- a standstill: everybody is idle for an hour or more, something is left to do, and no reminder or expected message will continue it;
 - a member who waits for a person or for another member that does not know it;
-- a loop: the same step, error or discussion again and again;
+- a loop: the same step, error or discussion again and again without progress;
 - a requirement that was silently dropped;
 - work that is finished but not handed over.
-Look at each member. The mission text is the oldest part: a later message, progress entry or reminder that allows, changes or drops something counts, not the text. Waiting for a few minutes is normal, and so is a failure that is being worked on. A mission in Review waits for the Owner, which is handled elsewhere. Use the numbers of the script, do not count yourself.`,
+Look at each member. These are not findings: what the running agent allowed, changed or dropped, since it may do that and the mission text is only the oldest part; members who wait for each other's review; a failure that is being worked on; the subject of the work itself, or what its documents say; anything that is wrong outside this mission. A mission in Review waits for the Owner, which is handled elsewhere. Use the numbers of the script, do not count yourself.`,
   },
   fleet: {
     tools: [],
