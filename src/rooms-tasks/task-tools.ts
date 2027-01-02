@@ -5,9 +5,9 @@ import {
   appendTaskProgress, detachTaskReviewArtifact, getTaskReview, listTaskProgress, publicProgressEntry, publicReview,
   setTaskReviewMarkdown, clearTaskReview, TaskReviewError, PROGRESS_TEXT_MAX, REVIEW_MARKDOWN_MAX,
 } from './task-review.js';
-import { getTask, TaskStateError } from './task-state.js';
+import { getTask, reviewRequest, TaskStateError } from './task-state.js';
 import { StatusError } from '../statuses/status-store.js';
-import { askDecision, askedSummary, askingAgent, checkDecision, openQuestionNote } from '../statuses/mission-questions.js';
+import { askDecision, askedSummary, askingAgent, checkDecision, NO_MATERIAL, openQuestionNote } from '../statuses/mission-questions.js';
 import type { TaskContributionAuthor, TaskProgressEntry } from './types.js';
 
 /** The task this agent belongs to, from supervisor launch records; never from tool arguments. */
@@ -159,13 +159,16 @@ export function registerTaskTools(
   }, async args => run((bound, author) => {
     // The question is checked first: a package is never written with a decision nobody can be asked.
     const agent = args.decision && askingAgent({ role: bound.role, identity_cid: bound.identityCid }, bound.taskId);
-    if (args.decision) checkDecision(args.decision);
+    if (args.decision) {
+      checkDecision(args.decision);
+      if (!args.markdown.trim() && !getTaskReview(bound.taskId)?.artifacts.length) throw new StatusError('invalid_request', NO_MATERIAL);
+    }
     const review = setTaskReviewMarkdown(bound.taskId, { markdown: args.markdown, expectedMarkdown: args.expected_markdown, author });
     let question;
-    try { question = agent && askDecision(agent, bound.taskId, args.decision!); }
+    try { question = agent && askDecision(agent, bound.taskId, args.decision!, reviewRequest(review)); }
     catch (error) {
-      throw new StatusError(error instanceof StatusError ? error.code : 'conflict',
-        `the package was written, but the Owner was not asked: ${error instanceof Error ? error.message : 'the question could not be stored'}. Repeat the call to ask; the package stays as it is.`);
+      if (error instanceof StatusError) throw new StatusError(error.code, `the package was written, but the Owner was not asked: ${error.message}.`);
+      throw new StatusError('conflict', 'the package was written, but the question could not be stored, so the Owner was not asked. Repeat the same call to ask; the package stays as it is.');
     }
     return { task_id: bound.taskId, review: publicReview(review),
       ...(question ? { owner_question: askedSummary(question) } : args.markdown.trim() ? { note: openQuestionNote(bound.taskId) } : {}) };

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { getTask, packageDigest, reviewRevision, updateTaskContribution } from '../rooms-tasks/task-state.js';
+import { getTask, reviewEmpty, reviewRequest, reviewRevision, updateTaskContribution } from '../rooms-tasks/task-state.js';
 import type { TaskRecord } from '../rooms-tasks/types.js';
 import { canonicalJson } from '../canonical-json.js';
 import type { HarnessInputRequest } from '../session/types.js';
@@ -84,18 +84,22 @@ export function askBlock(agent: StatusAuthorBinding, taskId: string, reason: str
   });
 }
 
+export const NO_MATERIAL = 'a decision needs the material it is about in the package. Without any it is an ordinary question: pass it to the agent that speaks to the Owner, or publish it with fleet_status_publish if that is you. Nothing was asked';
 export interface DecisionQuestion { title: string; body: string; interaction: unknown }
 const asPublished = (question: DecisionQuestion) => { const { title, body, interaction } = validatePublish({ kind: 'question', ...question }); return canonicalJson([title, body, interaction]); };
 /** Refuses an unusable question before the package is written. */
 export const checkDecision = (question: DecisionQuestion): void => { asPublished(question); };
 /**
- * The one decision of the current To review package. The same question about the same text is asked once; another
- * question replaces the open one. A new text has already closed the question about the old one.
+ * The one decision of the current To review package. The same question about the same request is asked once; another
+ * question replaces the open one. `request` is the one its writer wrote: if somebody replaced it meanwhile, asking now
+ * would put the question to the wrong material, so it is refused.
  */
-export function askDecision(agent: StatusAuthorBinding, taskId: string, question: DecisionQuestion): Asked {
+export function askDecision(agent: StatusAuthorBinding, taskId: string, question: DecisionQuestion, request: number): Asked {
   const content = asPublished(question);
   return locked(taskId, task => {
-    const about: QuestionAbout = { task_id: taskId, what: 'decision', of: packageDigest(task.review) };
+    if (reviewRequest(task.review) !== request) throw new StatusError('conflict', 'the package was changed elsewhere before the question was published. Read it again and write it with the decision');
+    if (reviewEmpty(task.review)) throw new StatusError('invalid_request', NO_MATERIAL);
+    const about: QuestionAbout = { task_id: taskId, what: 'decision', of: String(request) };
     const same = listAllStatuses().filter(status => status.about?.task_id === taskId && status.about.what === 'decision' && status.about.of === about.of
       && canonicalJson([status.title, status.body, status.interaction]) === content).at(-1);
     if (same && statusAwaitsOwner(same)) return { status: same, outcome: 'open' };

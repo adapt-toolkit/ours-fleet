@@ -8,8 +8,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { agentId } from './fixtures/agent-id.mjs';
-import { clearTaskReview, getTaskReview, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
-import { activateTask, blockTask, cancelTask, completeTask, createTask, getTask, reviewTask, unblockTask } from '../src/rooms-tasks/task-state.js';
+import { attachTaskReviewArtifact, clearTaskReview, detachTaskReviewArtifact, getTaskReview, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
+import { activateTask, blockTask, cancelTask, completeTask, createTask, getTask, reviewRequest, reviewTask, unblockTask } from '../src/rooms-tasks/task-state.js';
 import { registerTaskTools } from '../src/rooms-tasks/task-tools.js';
 import { askBlock, askDecision, askingAgent, askReview, blockAsksOwner, openQuestionNote, publishInputRequest } from '../src/statuses/mission-questions.js';
 import { listFeed } from '../src/statuses/status-feed.js';
@@ -81,7 +81,7 @@ it('asks once when two processes do the same step at the same time', async () =>
 
 it('is not silenced by another question about the same mission', () => {
   const id = mission();
-  askDecision(assistant, id, { title: 'CSV or XLSX?', body: 'Pick one.', interaction: { mode: 'text' } });
+  askDecision(assistant, id, { title: 'CSV or XLSX?', body: 'Pick one.', interaction: { mode: 'text' } }, reviewRequest(write(id, 'Comparison')));
   publishStatus({ role: 'Dev', identityCid: D, taskId: id }, { kind: 'question', title: 'Which region?', body: '', interaction: { mode: 'text' } });
   blockTask(id, 'Which licence?');
   expect(askBlock(assistant, id, 'Which licence?').outcome).toBe('asked');
@@ -163,6 +163,7 @@ it('publishes the decision of a To review package in the same call, once, and cl
   const decision = { title: 'CSV or XLSX?', body: 'CSV is ready today, XLSX needs a day. I suggest CSV.', interaction: { mode: 'single', options: [{ id: 'csv', label: 'CSV' }, { id: 'xlsx', label: 'XLSX' }] } };
   // An unusable question leaves the package alone.
   expect(await set({ decision: { ...decision, interaction: { mode: 'single' } } })).toMatchObject({ failed: true, value: { error: 'invalid_request' } });
+  expect(await set({ markdown: '', decision })).toMatchObject({ failed: true, value: { error: 'invalid_request' } });
   expect(getTaskReview(id)).toBeUndefined();
   const first = await set({ decision });
   expect(first.value.owner_question).toMatchObject({ title: 'CSV or XLSX?', outcome: 'asked' });
@@ -179,6 +180,41 @@ it('publishes the decision of a To review package in the same call, once, and cl
   expect((await set({ markdown: 'Result' })).value).toMatchObject({ note: expect.stringContaining('asks the Owner nothing') });
   expect([open().length, getTask(id).state]).toEqual([0, 'active']);
   await client.close();
+});
+
+it('ties a decision to the request its writer wrote, whatever its words or files', async () => {
+  const id = mission(), ask = (title: string, request: number) => askDecision(assistant, id, { title, body: 'Details', interaction: { mode: 'text' } }, request);
+  const attach = (name: string) => attachTaskReviewArtifact(id, { name, author: operator, source: { size: 1, body: new Blob(['x']).stream(), close: async () => {} } });
+  const clear = () => clearTaskReview(id, { expectedRevision: getTaskReview(id)!.revision!, author: operator });
+  const current = () => reviewRequest(getTaskReview(id));
+  // Two writers: the first one's question must not be put to the second one's package.
+  const a = reviewRequest(write(id, 'A')), b = reviewRequest(write(id, 'B'));
+  ask('Approve B?', b);
+  expect(() => ask('Approve A?', a)).toThrow('changed elsewhere');
+  expect(open().map(status => status.title)).toEqual(['Approve B?']);
+  await attach('details.txt');
+  expect(ask('Approve B?', b).outcome).toBe('open');
+  answer(open()[0]!, new Date(), { text: 'yes' });
+  expect(ask('Approve B?', b).outcome).toBe('answered');
+  // The same words after a clear are a new request.
+  clear();
+  write(id, 'B');
+  expect(ask('Approve B?', current()).outcome).toBe('asked');
+  clear();
+  expect(open()).toEqual([]);
+  // Only files: the request begins with the first one and ends with a clear, or with the last one.
+  const file = (await attach('plan.txt')).artifact, only = current();
+  ask('Approve the plan?', only);
+  await attach('more.txt');
+  expect([current(), open().length]).toEqual([only, 1]);
+  clear();
+  expect(open()).toEqual([]);
+  const last = (await attach('plan.txt')).artifact;
+  expect(last.id).not.toBe(file.id);
+  ask('Approve the plan?', current());
+  detachTaskReviewArtifact(id, last.id, { author: operator });
+  expect(open()).toEqual([]);
+  expect(() => ask('Approve nothing?', current())).toThrow('needs the material');
 });
 
 it('turns what a harness asks inside a session into one status each, and a secret never into a text question', () => {

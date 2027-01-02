@@ -5,7 +5,7 @@ import { publishFleetResourceCommit } from '../application/resource-observer.js'
 import type { ArchivedMemberAbsence } from './types.js';
 import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, rmSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { fsyncDirectory, replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
 import { incarnationEnded, processIncarnation, type ProcessIncarnation } from '../process-incarnation.js';
 import { stateRoot } from '../paths.js';
@@ -217,8 +217,11 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
   publishFleetResourceCommit(taskPath(record.task_id));
 }
 
-/** Which text of a To review package a decision is about. Files can be attached after the question was asked. */
-export const packageDigest = (review: { markdown: string } | undefined): string => createHash('sha256').update(review?.markdown ?? '').digest('hex').slice(0, 32);
+/**
+ * Which request the To review package holds: the revision at which its text was last written, its first file arrived or
+ * it was cleared. Attaching further files is still the same request; equal words after a clear are a new one.
+ */
+export const reviewRequest = (review: { request?: number } | undefined): number => review?.request ?? 0;
 
 /**
  * A change of the mission that settles its open questions, or makes them about something that is no longer there, closes
@@ -235,7 +238,7 @@ function settleQuestions(previous: StoredTaskRecord, record: TaskRecord | Stored
     if (gone || ended) close(() => true, gone ? 'the mission was deleted' : `the mission is ${record.state}`);
     if (unblocked) close(({ about }) => about?.what === 'block' && about.of !== record.blocked?.reason, 'the mission is no longer blocked for this reason');
     if (rewritten) close(({ about }) => (about?.what === 'review' && about.of !== String(reviewRevision(record.review)))
-      || (about?.what === 'decision' && about.of !== packageDigest(record.review)), 'the To review package changed');
+      || (about?.what === 'decision' && about.of !== String(reviewRequest(record.review))), 'the To review package changed');
   } catch { /* the question stays open and can be closed by its author */ }
 }
 
@@ -257,7 +260,7 @@ const contributionsChanged = (previous: StoredTaskRecord, record: TaskRecord | S
   (record.progress ?? []).some(entry => !(previous.progress ?? []).some(old => old.id === entry.id))
   || reviewRevision(record.review) !== reviewRevision(previous.review);
 
-const reviewEmpty = (review: StoredTaskRecord['review']) => !review || (!review.markdown.trim() && !review.artifacts.length);
+export const reviewEmpty = (review: StoredTaskRecord['review']) => !review || (!review.markdown.trim() && !review.artifacts.length);
 
 /**
  * Whether a new To review revision is news for the Owner. A request is announced when its text changes, or when
