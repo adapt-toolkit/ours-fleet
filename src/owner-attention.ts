@@ -8,8 +8,8 @@ export const PROGRESS_RULE = 'Mission Progress is only for milestones from the a
  */
 export const OWNER_ATTENTION_RULES: readonly string[] = [
   '- Every question or decision that needs the Owner is a status of its own, kind `question`, one for each question. The',
-  '  Owner may read nothing else: never leave one only in a To review package, a mission description, a block, a chat',
-  '  message, the last line of a reply or a session. Put everything needed to answer on the card.',
+  '  Owner may read nothing else: never leave one only in a To review package, a mission description, the reason a',
+  '  mission is blocked, a chat message, the last line of a reply or a session. Put everything needed to answer on the card.',
   '- A question stays open until the Owner answers it. If the answer comes another way, or it is no longer needed, close',
   '  it with `fleet_status_close`. To ask again, publish it with `supersedes`, so that only one stays open.',
   '- Publish a status only for what needs the Owner: a question or decision, a secret, a blocker only the Owner can',
