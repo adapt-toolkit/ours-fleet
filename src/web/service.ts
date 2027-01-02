@@ -3,6 +3,7 @@ import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { replaceFileAtomically } from '../atomic-file.js';
 import { FleetError } from '../application/errors.js';
+import { launchdStatus } from '../supervisor/launchd-job.js';
 import { realExec, type Exec } from '../exec.js';
 import { home, stateRoot } from '../paths.js';
 
@@ -146,8 +147,7 @@ export class WebServiceManager {
       ]);
       return result.stdout.trim() || result.stderr.trim() || `exit ${result.code}`;
     }
-    const result = await this.exec('launchctl', ['print', `gui/${this.uid}/${WEB_LAUNCHD_LABEL}`]);
-    return result.code === 0 ? result.stdout.trim() : `not loaded (${WEB_LAUNCHD_LABEL})`;
+    return launchdStatus(this.exec, `gui/${this.uid}/${WEB_LAUNCHD_LABEL}`);
   }
 
   async uninstall(): Promise<string> {

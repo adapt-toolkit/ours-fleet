@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { basename, join, sep } from 'node:path';
 
 import { replaceFileAtomically } from '../atomic-file.js';
 import { realExec, type Exec } from '../exec.js';
@@ -7,6 +7,7 @@ import { home } from '../paths.js';
 import { WATCHDOG_LAUNCHD_LABEL, WATCHDOG_SYSTEMD_UNIT } from '../watchdog/service.js';
 import { WEB_LAUNCHD_LABEL, WEB_SYSTEMD_UNIT } from '../web/service.js';
 import { labelFor } from './launchd.js';
+import { readLaunchdJob } from './launchd-job.js';
 import { UNIT_TEMPLATE } from './systemd.js';
 
 /**
@@ -193,19 +194,29 @@ const procArgv = (pid: number): string[] | undefined => {
 };
 
 async function runningState(definition: Definition, options: RefreshOptions, platform: NodeJS.Platform): Promise<RunningState> {
-  if (platform !== 'linux' || !definition.unit) return 'unknown';
   const exec = options.exec ?? realExec;
+  if (platform === 'darwin') {
+    // launchd starts a job from the definition it loaded, so the loaded command, not the file, is what runs.
+    const job = await readLaunchdJob(exec, `gui/${process.getuid?.() ?? 501}/${definition.marker}`);
+    if (job.notFound) return 'stopped';
+    if (!job.loaded) return 'unknown';
+    if (!job.pid) return job.state && job.state !== 'running' ? 'stopped' : 'unknown';
+    return runningRelease(job.arguments?.[1], options.binPath);
+  }
+  if (platform !== 'linux' || !definition.unit) return 'unknown';
   const shown = await exec('systemctl', ['--user', 'show', '-p', 'MainPID', '--value', definition.unit]);
   if (shown.code !== 0) return 'unknown';
   const pid = Number(shown.stdout.trim());
   if (!Number.isSafeInteger(pid) || pid < 0) return 'unknown';
   if (pid === 0) return 'stopped';
   const argv = (options.processArgv ?? procArgv)(pid);
-  const script = argv?.[1];
-  if (!script) return 'unknown';
+  return runningRelease(argv?.[1], options.binPath);
+}
+
+function runningRelease(script: string | undefined, binPath: string): RunningState {
   // A stable launcher resolves to whichever release it pointed at when started.
-  if (!releaseRoot(script)) return 'unknown';
-  return script === options.binPath ? 'current' : 'stale';
+  if (!script || !releaseRoot(script)) return 'unknown';
+  return script === binPath ? 'current' : 'stale';
 }
 
 /**
@@ -311,10 +322,19 @@ export function describeRegistration(report: RegistrationReport): string {
   const pins = report.from ? ` ${report.from}${report.to ? ` -> ${report.to}` : ''}` : '';
   const restart = report.running === 'stale'
     ? `; the running process still uses ${report.state === 'refreshed' ? 'the previous' : 'another'} release until restarted`
-    : '';
+    : report.running === 'unknown' ? '; the running release could not be verified' : '';
   return `${what}${pins}${restart}${report.detail ? ` (${report.detail})` : ''}`;
 }
 
 export const registrationDrift = (reports: RegistrationReport[]): RegistrationReport[] =>
   reports.filter(report => report.state === 'stale' || report.state === 'reload-failed' || report.running === 'stale');
 
+
+/**
+ * How to move each service that runs another release to the definition on disk.
+ * launchd keeps the definition it loaded across a plain restart, so a Mac reloads the job.
+ */
+export const serviceRestartHints = (reports: RegistrationReport[], platform: NodeJS.Platform): string[] =>
+  reports.filter(report => report.running === 'stale').map(({ path }) => platform === 'darwin'
+    ? `launchctl bootout gui/$(id -u)/${basename(path, '.plist')}; launchctl bootstrap gui/$(id -u) "${path}"`
+    : `systemctl --user restart ${basename(path)}`);

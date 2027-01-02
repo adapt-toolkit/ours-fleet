@@ -409,6 +409,11 @@ enables, starts, stops or restarts a service. Definitions that Fleet did not
 generate, or whose `ExecStart` a drop-in overrides, are reported and left alone.
 A running supervisor still uses its old code until you restart it
 (`systemctl --user restart ours-fleet.service`); its agents restart through it.
+On macOS a plain restart keeps the definition launchd loaded earlier. Reload it with
+`launchctl bootout gui/$(id -u)/network.ours.fleet`, then
+`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/network.ours.fleet.plist`.
+When the service manager does not answer, `check` says that the running release could
+not be verified. That alone is not reported as drift and does not change the exit code.
 `ours-install` runs `refresh` after updating Fleet, and `doctor` shows the same
 rows as `check`.
 

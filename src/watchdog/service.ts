@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { replaceFileAtomically } from '../atomic-file.js';
 import { FleetError } from '../application/errors.js';
+import { launchdStatus } from '../supervisor/launchd-job.js';
 import { realExec, type Exec } from '../exec.js';
 import { home } from '../paths.js';
 
@@ -117,8 +118,7 @@ export class WatchdogServiceManager {
       ]);
       return result.stdout.trim() || result.stderr.trim() || `exit ${result.code}`;
     }
-    const result = await this.exec('launchctl', ['print', `gui/${uid()}/${WATCHDOG_LAUNCHD_LABEL}`]);
-    return result.code === 0 ? result.stdout.trim() : `not loaded (${WATCHDOG_LAUNCHD_LABEL})`;
+    return launchdStatus(this.exec, `gui/${uid()}/${WATCHDOG_LAUNCHD_LABEL}`);
   }
 
   async uninstall(): Promise<void> {
