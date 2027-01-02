@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { stateRoot } from '../paths.js';
 import { safeLine } from '../application/errors.js';
 
+/** The part of a directory or conversation read that was running. */
+export type ReadStage = 'directory' | 'role' | 'session' | 'tail' | 'page' | 'response';
+
 export interface AuditEvent {
   at?: string;
   requestId?: string;
@@ -14,6 +17,10 @@ export interface AuditEvent {
   result: string;
   errorCode?: string;
   latencyMs?: number;
+  stage?: ReadStage;
+  stageMs?: number;
+  /** Estimate of the longest time this process could do nothing else. It hints at busy work but does not name a cause. */
+  loopDelayMs?: number;
   bytes?: number;
   digest?: string;
 }
@@ -35,6 +42,7 @@ export class AuditSink {
       requestId: event.requestId, browser: event.browser?.slice(0, 12),
       roleId: event.roleId, actorRole: event.actorRole, action: safeLine(event.action, 128),
       result: safeLine(event.result, 128), errorCode: event.errorCode,
+      stage: event.stage, stageMs: event.stageMs, loopDelayMs: event.loopDelayMs,
       latencyMs: event.latencyMs, bytes: event.bytes, digest: event.digest,
     };
     this.memory.push(safe);
