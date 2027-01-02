@@ -76,7 +76,7 @@ export function logLineRedactor(): typeof redactLogLine {
     const material = KEY_MATERIAL.exec(line);
     if (material) {
       if (!begun) prefix = line.slice(0, material.index);
-      afterMaterial = true;
+      begun = afterMaterial = true;
       return KEY_HIDDEN;
     }
     if (rest && KEY_REST.test(withoutPrefix(line, prefix))) return KEY_HIDDEN;
@@ -92,8 +92,15 @@ export function redactLogLines(lines: readonly string[]): Array<ReturnType<typeo
     const marker = [...line.matchAll(PEM_MARKER)][0];
     if (marker?.[1] !== 'END' || !isPrivate(marker[2]!)) continue;
     const prefix = line.slice(0, marker.index);
-    for (let at = end - 1; at >= 0 && !lines[at]!.includes('-----BEGIN ') && (KEY_BODY.test(withoutPrefix(lines[at]!, prefix)) || result[at]!.text === KEY_HIDDEN.text); at--)
-      result[at] = KEY_HIDDEN;
+    // Right before the end everything that can belong to the key is hidden. Further up, past a message that came in
+    // between, it is the short last line of the key if it is still missing, and key material.
+    let direct = true, last = true;
+    for (let at = end - 1; at >= 0 && lines[at]!.search(PEM_MARKER) < 0; at--) {
+      const text = withoutPrefix(lines[at]!, prefix), material = KEY_MATERIAL.test(lines[at]!) || KEY_HEADER.test(lines[at]!);
+      direct &&= material || KEY_BODY.test(text);
+      if (direct || material || (last && KEY_REST.test(text))) result[at] = KEY_HIDDEN;
+      if (material) last = false;
+    }
   }
   return result;
 }

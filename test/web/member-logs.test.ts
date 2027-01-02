@@ -58,6 +58,7 @@ describe('private keys in logs', () => {
     ['the same after a prefix', prefixed(encrypted.slice(1))],
     ['a key from its middle on, after a prefix', prefixed(key('').slice(1))],
     ['a key with a message in between', [...key('').slice(0, 2), 'agent: still here', body[1]!, key('').at(-1)!]],
+    ['a key from its middle on with messages in between', [body[0]!, 'agent: still here', body[1]!, 'agent: and here', body[0]!, key('').at(-1)!]],
   ])('removes %s while following', (_name, lines) => {
     expect(byLine(lines).join('\n')).not.toContain('CANARY');
   });
@@ -65,6 +66,17 @@ describe('private keys in logs', () => {
   it('uses the end of a key for the lines before it when all lines are there', () => {
     for (const lines of [key('').slice(-2), key('').slice(-3), [...key('').slice(0, 2), 'agent: still here', ...key('').slice(-2)]])
       for (const log of [lines, prefixed(lines)]) expect(redactLogLines(log).map(item => item.text).join('\n')).not.toContain('CANARY');
+  });
+
+  it('looks past messages for the rest of a key that ends on the page, and keeps them', () => {
+    const notice = 'agent: still here', hidden = '[REDACTED]';
+    for (const wrap of [(lines: string[]) => lines, prefixed]) {
+      const log = wrap(['ready', notice, body[0]!, body[1]!, notice, body[2]!, notice, key('').at(-1)!, 'done']);
+      expect(redactLogLines(log).map(item => item.text)).toEqual(log.map((line, at) => [2, 3, 5, 7].includes(at) ? hidden : line));
+    }
+    // A public key is a boundary: what comes before it belongs to something else.
+    const other = ['Q'.repeat(64), '-----END PUBLIC KEY-----'];
+    expect(redactLogLines([notice, ...other, body[0]!, key('').at(-1)!]).map(item => item.text)).toEqual([notice, ...other, hidden, hidden]);
   });
 
   it('hides no ordinary lines after something that only looks like a key', () => {
