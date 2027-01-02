@@ -57,6 +57,7 @@ describe('private keys in logs', () => {
     ['an encrypted key from its header on', encrypted.slice(2)],
     ['the same after a prefix', prefixed(encrypted.slice(1))],
     ['a key from its middle on, after a prefix', prefixed(key('').slice(1))],
+    ['a key from its middle on, after a message', prefixed(['agent: still here', ...Array(8).fill(body[0]!), ...key('').slice(-2)])],
     ['a key with a message in between', [...key('').slice(0, 2), 'agent: still here', body[1]!, key('').at(-1)!]],
     ['a key from its middle on with messages in between', [body[0]!, 'agent: still here', body[1]!, 'agent: and here', body[0]!, key('').at(-1)!]],
   ])('removes %s while following', (_name, lines) => {
@@ -66,6 +67,13 @@ describe('private keys in logs', () => {
   it('uses the end of a key for the lines before it when all lines are there', () => {
     for (const lines of [key('').slice(-2), key('').slice(-3), [...key('').slice(0, 2), 'agent: still here', ...key('').slice(-2)]])
       for (const log of [lines, prefixed(lines)]) expect(redactLogLines(log).map(item => item.text).join('\n')).not.toContain('CANARY');
+  });
+
+  it('stops suspecting a key some time after the start and after the last of it', () => {
+    const notice = Array(200).fill('agent: still here'), line = 'Q'.repeat(64);
+    expect(byLine([...notice.slice(1), line])).toEqual([...notice.slice(1), '[REDACTED]']);
+    expect(byLine([...notice, line])).toEqual([...notice, line]);
+    expect(byLine([line, ...notice, line])).toEqual(['[REDACTED]', ...notice, line]);
   });
 
   it('looks past messages for the rest of a key that ends on the page, and keeps them', () => {
@@ -89,7 +97,8 @@ describe('private keys in logs', () => {
 
   it('leaves public keys, certificates and ordinary lines alone', () => {
     const lines = ['ready', 'x'.repeat(64), '-----BEGIN CERTIFICATE-----', 'Q'.repeat(64), '-----END CERTIFICATE-----', '-----BEGIN PUBLIC KEY-----', 'Q'.repeat(64), '-----END PUBLIC KEY-----', 'the PRIVATE KEY is missing', 'done'];
-    expect(byLine(lines)).toEqual(lines);
+    expect(redactLogLines(lines).map(item => item.text)).toEqual(lines);
+    expect(byLine(lines.filter(line => !line.startsWith('xxx')))).toEqual(lines.filter(line => !line.startsWith('xxx')));
     expect(redactLogLine(lines.join('\n'))).toEqual({ text: lines.join('\n'), redactionApplied: false });
   });
 

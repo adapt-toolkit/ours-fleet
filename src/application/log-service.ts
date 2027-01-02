@@ -46,48 +46,48 @@ function withoutPrefix(line: string, prefix: string): string {
   return shape ? line.replace(new RegExp(`^${shape}(?=\\s|$)`), '') : line;
 }
 
+/** Longer than any key, with room for messages in between. */
+const KEY_LINES = 200;
+
 /**
  * `redactLogLine` for consecutive lines of one log. A key runs over many lines, and a line from its middle
  * cannot always be recognized alone.
- * - `known`: after the first line or a header of a key. Everything that can belong to it is hidden.
- * - `suspected`: another line came in between, or the log is read from somewhere in the middle. Only lines that
- *   look like key material by themselves are hidden, and a short last line right after them.
+ * - Inside a known key, after its first line or a header, everything that can belong to it is hidden.
+ * - For a while after that, and for the first `start` lines because they may be from the middle of a key, only
+ *   lines that look like key material by themselves are hidden, and a short last line right after them.
  */
-export function logLineRedactor(): typeof redactLogLine {
-  let state: 'known' | 'suspected' | 'none' = 'suspected', prefix = '', begun = false, afterMaterial = false;
+export function logLineRedactor(start = KEY_LINES): typeof redactLogLine {
+  let known = false, suspect = start, prefix: string | undefined, afterMaterial = false;
   return (line, patterns) => {
     const rest = afterMaterial;
     afterMaterial = false;
     const marker = [...line.matchAll(PEM_MARKER)].at(-1);
     if (marker) {
-      begun = state === 'known' || marker[1] === 'BEGIN';
-      state = marker[1] === 'BEGIN' && isPrivate(marker[2]!) ? 'known' : 'none';
-      prefix = line.slice(0, marker.index).split('\n').at(-1)!;
+      known = marker[1] === 'BEGIN' && isPrivate(marker[2]!);
+      suspect = known ? KEY_LINES : 0;
+      prefix = known ? line.slice(0, marker.index).split('\n').at(-1) : undefined;
       return redactLogLine(line, patterns);
     }
-    if (state === 'none') return redactLogLine(line, patterns);
-    const header = KEY_HEADER.exec(line);
-    if (header) {
-      if (state !== 'known') prefix = line.slice(0, header.index);
-      state = 'known'; begun = true;
+    if (suspect <= 0) return redactLogLine(line, patterns);
+    const header = KEY_HEADER.exec(line), material = KEY_MATERIAL.exec(line);
+    if (header || material) {
+      prefix ??= line.slice(0, (header ?? material)!.index);
+      known ||= !!header;
+      suspect = KEY_LINES;
+      afterMaterial = !!material;
       return KEY_HIDDEN;
     }
-    if (state === 'known' && KEY_BODY.test(withoutPrefix(line, prefix))) return KEY_HIDDEN;
-    const material = KEY_MATERIAL.exec(line);
-    if (material) {
-      if (!begun) prefix = line.slice(0, material.index);
-      begun = afterMaterial = true;
-      return KEY_HIDDEN;
-    }
-    if (rest && KEY_REST.test(withoutPrefix(line, prefix))) return KEY_HIDDEN;
-    state = begun ? 'suspected' : 'none';
+    const text = withoutPrefix(line, prefix ?? '');
+    if (known ? KEY_BODY.test(text) : rest && KEY_REST.test(text)) return KEY_HIDDEN;
+    known = false;
+    suspect--;
     return redactLogLine(line, patterns);
   };
 }
 
 /** The same for lines that are all there: the end of a key also tells what came before it. */
 export function redactLogLines(lines: readonly string[]): Array<ReturnType<typeof redactLogLine>> {
-  const redactLine = logLineRedactor(), result = lines.map(line => redactLine(line));
+  const redactLine = logLineRedactor(1), result = lines.map(line => redactLine(line));
   for (const [end, line] of lines.entries()) {
     const marker = [...line.matchAll(PEM_MARKER)][0];
     if (marker?.[1] !== 'END' || !isPrivate(marker[2]!)) continue;
