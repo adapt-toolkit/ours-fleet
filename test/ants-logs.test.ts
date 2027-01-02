@@ -33,7 +33,7 @@ function client(agent: string, server: string, entries: object[], project = join
   vi.stubEnv('XDG_CACHE_HOME', root);
   mkdirSync(dir, { recursive: true });
   if (agent && project !== agentDir(agent)) { mkdirSync(project, { recursive: true }); writeFileSync(join(agentDir(agent), '.cwd'), project); }
-  writeFileSync(file, entries.map(item => JSON.stringify(item)).join('\n'));
+  writeFileSync(file, entries.map(item => `${JSON.stringify(item)}\n`).join(''));
   return file;
 }
 
@@ -148,6 +148,36 @@ it.runIf(process.platform === 'linux')('reads what Claude Code noted about the o
   expect(first.text).toContain('- 2x ours tools: the daemon returned a non-JSON response (HTTP 502) [in Analyst, Reader]');
   expect(first.text).not.toMatch(/canary|ready/);
   expect(await look('ours', now + MIN, configure(), { exec, marks: first.marks })).toMatchObject({ quiet: true });
+});
+
+it.runIf(process.platform === 'linux' && process.getuid?.() !== 0)('loses no note of Claude Code that is unfinished or cannot be read', async () => {
+  await provision();
+  const { exec } = engine([]), now = Date.now(), note = (error: string, at: number) => JSON.stringify({ error, timestamp: iso(at) }), path = client('Reader', 'ours', []);
+  let marks: Record<string, number> | undefined;
+  const next = async () => { const found = await look('ours', Date.now(), configure(), { exec, ...(marks ? { marks } : {}) }); marks = found.marks; return found.text; };
+  const first = note('first failed', now);
+  writeFileSync(path, first.slice(0, 20));
+  expect(await next()).toBe('');
+  appendFileSync(path, `${first.slice(20)}\n`);
+  expect(await next()).toContain('1x ours tools: first failed');
+  expect(await next()).toBe('');
+  // One that was never read, and one that was.
+  const other = client('Reader', 'ours-fleet', []);
+  writeFileSync(other, `${note('second failed', Date.now())}\n`);
+  appendFileSync(path, `${note('third failed', Date.now())}\n`);
+  for (const file of [path, other]) chmodSync(file, 0);
+  expect(await next()).toContain('Reader: what Claude Code noted about its ours tools cannot be read');
+  for (const file of [path, other]) chmodSync(file, 0o600);
+  const both = await next();
+  expect([both.includes('second failed'), both.includes('third failed'), both.includes('first failed')]).toEqual([true, true, false]);
+});
+
+it('does not follow a link in place of Claude Code\'s folder', async () => {
+  await provision();
+  const { exec } = engine([]), now = Date.now(), file = client('Reader', 'ours', [{ error: 'canary failed', timestamp: iso(now - MIN) }]), folder = join(file, '..', '..', '..');
+  renameSync(folder, `${folder}-moved`);
+  symlinkSync(`${folder}-moved`, folder);
+  expect(await look('ours', now, configure(), { exec })).toMatchObject({ quiet: true });
 });
 
 it.runIf(process.platform === 'linux')('reads everything the Fleet services print, also without a level', async () => {

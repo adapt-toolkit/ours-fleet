@@ -5,7 +5,6 @@ import { dirname, join } from 'node:path';
 import { redactLogLines } from '../application/log-service.js';
 import { stateRoot } from '../paths.js';
 import { clean, type CollectDeps } from './collect.js';
-import { tailOf } from './ledger.js';
 
 const HOUR = 3_600_000, DAY = 24 * HOUR;
 const PROBLEM = /\b(?:error|failed|failure|fatal|panic|refused|denied|timed out|unavailable|unhealthy|held down|degraded|crash(?:ed)?|abrupt(?:ly)?|unhandled|uncaught|exception|[A-Z]\w*Error|ERR_\w+|ECONN\w+|ETIMEDOUT|EPIPE|ENOENT|EACCES|EADDRINUSE|EHOSTUNREACH|ENOSPC)\b/i;
@@ -56,12 +55,12 @@ const filesIn = (dir: string, wanted: RegExp) => { try { return readdirSync(dir)
 const FILE_BYTES = 512 * 1024;
 const fingerprint = (bytes: Buffer) => createHash('sha256').update(bytes).digest().readUInt32BE(0);
 /**
- * The complete lines that were written to a file since the last look. None at the first one: its lines may be old.
+ * The complete lines that were written to a file since the last look. None at the first one, unless `whole`: its lines may be old.
  * Undefined when the file is there but cannot be read.
  */
-export function newLines(path: string, mark: string, deps: CollectDeps, marks: Record<string, number>): LogLine[] | undefined {
+export function newLines(path: string, mark: string, deps: CollectDeps, marks: Record<string, number>, whole = false): LogLine[] | undefined {
   const keep = (at: number, file?: number, before?: number) => Object.assign(marks, { [mark]: at }, file === undefined ? {} : { [`${mark}#file`]: file, [`${mark}#text`]: before });
-  const last = deps.marks?.[mark], lastFile = deps.marks?.[`${mark}#file`], lastText = deps.marks?.[`${mark}#text`];
+  const last = deps.marks?.[mark] ?? (whole ? 0 : undefined), lastFile = deps.marks?.[`${mark}#file`], lastText = deps.marks?.[`${mark}#text`];
   // Not written yet. Once it is, all of it is new.
   if (!existsSync(path)) { keep(0); return []; }
   if (!plain(path)) return [];
@@ -193,13 +192,15 @@ export async function containers(deps: CollectDeps, marks: Record<string, number
   return { notes, versions: [...versions] };
 }
 
+const CLIENT_FILES = 60;
 /** The names under which Fleet and the installer register the ours tools. */
 const TOOLS = ['ours', 'ours-fleet', 'plugin-ours-network-ours'];
 /** Errors that Claude Code noted about the ours tools in the work folders of these agents. Codex keeps no such file. */
-export function clientLogs(agents: ReadonlyArray<{ name: string; dir: string }>, deps: CollectDeps, marks: Record<string, number>, problems: Problems): void {
-  const since = logSince(deps, 'client:'), seen = new Set<string>();
+export function clientLogs(agents: ReadonlyArray<{ name: string; dir: string }>, deps: CollectDeps, marks: Record<string, number>, problems: Problems): string[] {
+  const since = logSince(deps, 'client:'), seen = new Set<string>(), notes = new Set<string>();
   marks['client:'] = deps.now;
   const root = join(process.platform === 'darwin' ? join(homedir(), 'Library', 'Caches') : process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'claude-cli-nodejs');
+  if (!plain(root, true)) return [];
   const files = agents.flatMap(({ name, dir }) => {
     // Where the agent's sessions run: its own folder, unless its runner wrote down another one. Claude Code uses the real path.
     let cwd = dir;
@@ -209,17 +210,28 @@ export function clientLogs(agents: ReadonlyArray<{ name: string; dir: string }>,
     if (seen.has(project) || !plain(project, true)) return [];
     seen.add(project);
     return TOOLS.map(tool => join(project, `mcp-logs-${tool}`)).filter(folder => plain(folder, true)).flatMap(folder => filesIn(folder, /\.jsonl$/).flatMap(file => {
-      const path = join(folder, file), at = plain(path)?.mtimeMs ?? 0;
-      return at >= since ? [{ path, at, name }] : [];
+      const path = join(folder, file), at = plain(path)?.mtimeMs ?? 0, mark = `client:${createHash('sha256').update(path).digest('hex').slice(0, 16)}`, known = deps.marks?.[mark] !== undefined;
+      return at >= (known ? deps.now - DAY : since) ? [{ path, at, name, mark, known }] : [];
     }));
-  });
-  for (const { path, name } of files.sort((a, b) => b.at - a.at).slice(0, 60)) problems.add('ours tools', tailOf(path, 64 * 1024).text.split('\n').flatMap(line => {
-    if (!line.includes('"error"')) return [];
-    try {
-      const item = JSON.parse(line) as { error?: unknown; timestamp?: string };
-      return typeof item.error === 'string' && Date.parse(item.timestamp ?? '') >= since
-        // Whatever the program prints is an error to Claude Code, also that it is ready.
-        ? [{ text: item.error.trim(), at: item.timestamp!, marked: !item.error.startsWith('Server stderr:') }] : [];
-    } catch { return []; }
-  }), name);
+  }).sort((a, b) => b.at - a.at);
+  for (const [index, { path, name, mark, known }] of files.entries()) {
+    const lines = index < CLIENT_FILES ? newLines(path, mark, deps, marks, true) : undefined;
+    if (!lines) {
+      // All of it is still to be read, or what follows the last good look.
+      for (const key of [mark, `${mark}#file`, `${mark}#text`]) if (deps.marks?.[key] !== undefined) marks[key] = deps.marks[key]!;
+      if (index < CLIENT_FILES) { marks[mark] ??= 0; notes.add(`- ${clean(name, 80)}: what Claude Code noted about its ours tools cannot be read`); }
+      continue;
+    }
+    problems.add('ours tools', lines.flatMap(({ text }) => {
+      if (!text.includes('"error"')) return [];
+      try {
+        const item = JSON.parse(text) as { error?: unknown; timestamp?: string };
+        // The position tells what is new. Only in a file that was not read before the time does.
+        return typeof item.error === 'string' && Date.parse(item.timestamp ?? '') >= (known ? deps.now - DAY : since)
+          // Whatever the program prints is an error to Claude Code, also that it is ready.
+          ? [{ text: item.error.trim(), at: item.timestamp!, marked: !item.error.startsWith('Server stderr:') }] : [];
+      } catch { return []; }
+    }), name);
+  }
+  return [...notes];
 }

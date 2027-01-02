@@ -387,7 +387,7 @@ async function fleet(deps: CollectDeps): Promise<Collected> {
 async function ours(deps: CollectDeps): Promise<Collected> {
   const marks: Record<string, number> = {}, services = new Problems(), clients = new Problems();
   const { notes, versions } = await containers(deps, marks, services);
-  clientLogs(everybody(), deps, marks, clients);
+  notes.push(...clientLogs(everybody(), deps, marks, clients));
   if (!notes.length && !services.size && !clients.size) return { ...QUIET, marks, over: true };
   return {
     marks, digest: hash([notes, services.digest, clients.digest]),

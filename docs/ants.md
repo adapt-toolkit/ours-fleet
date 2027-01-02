@@ -79,8 +79,8 @@ What these checks do not see:
 
 - A look goes back to the last one, but never more than a day; the first one 6
   hours. For a log without times the first look only notes where it ends.
-- At most 3000 lines of each container, 5000 of the journal, 512 KB of each file
-  and the 60 newest of Claude Code's files, 64 KB each. Older lines are left out.
+- At most 3000 lines of each container, 5000 of the journal, 512 KB of each file,
+  and the 60 newest of Claude Code's files. Older lines are left out.
 - Containers, if your user may not use Docker or Podman. If they were readable
   before, that is reported. If they never were, it is not.
 - Codex keeps no log of the ours tools. Only what reaches the supervisor log is seen.
