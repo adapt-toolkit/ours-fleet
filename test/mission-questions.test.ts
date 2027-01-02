@@ -147,8 +147,24 @@ it('asks about a mission in the name of the agent, once per request, and closes 
   reviewTask(id); completeTask(id);
   expect(findStatus(second.status_id)).toMatchObject({ state: 'closed' });
   expect(open().map(status => status.about?.task_id)).toEqual([other]);
-  // An ended mission still exists, but a deleted or unknown one cannot be asked about.
+  // A retry after the end says what became of the question; it neither reopens it nor calls it open.
+  expect(askAboutMission(assistant, id, question, 'r2')).toMatchObject({ outcome: 'closed', status: { status_id: second.status_id } });
+  expect(askAboutMission(assistant, id, question, 'r1').outcome).toBe('answered');
   expect(() => askAboutMission(assistant, '0mmissing00000000', question, 'r3')).toThrow();
+});
+
+it.each(['finished', 'cancelled'])('refuses a new question about a %s mission, and its closed one stays closed', how => {
+  const id = mission(), question = { title: 'CSV or XLSX?', body: 'Pick one.', interaction: { mode: 'text' } };
+  blockTask(id, 'Which region?');
+  askAboutMission(assistant, id, question, 'before');
+  if (how === 'cancelled') cancelTask(id); else { unblockTask(id); reviewTask(id); completeTask(id); }
+  expect(open()).toEqual([]);
+  expect(() => askAboutMission(assistant, id, question, 'after')).toThrow('has ended');
+  // A block that was recorded just before the end is not asked about after it either.
+  expect(() => askBlock(assistant, id, 'Which region?')).toThrow('the Owner was not asked');
+  expect(askAboutMission(assistant, id, question, 'before').outcome).toBe('closed');
+  expect(open()).toEqual([]);
+  expect(listAllStatuses()).toHaveLength(1);
 });
 
 it('turns what a harness asks inside a session into one status each, and a secret never into a text question', () => {

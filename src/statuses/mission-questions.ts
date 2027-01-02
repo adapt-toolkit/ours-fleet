@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { getTask, updateTaskContribution } from '../rooms-tasks/task-state.js';
-import type { TaskRecord } from '../rooms-tasks/types.js';
+import { TASK_TERMINAL_STATES, type TaskRecord } from '../rooms-tasks/types.js';
 import type { HarnessInputRequest } from '../session/types.js';
 import {
-  listAllStatuses, publishStatus, statusAwaitsOwner, StatusError, STATUS_OPTIONS_MAX, STATUS_OPTIONS_MIN,
+  listAllStatuses, publishStatus, requestedStatus, statusAwaitsOwner, StatusError, STATUS_OPTIONS_MAX, STATUS_OPTIONS_MIN,
   STATUS_TITLE_MAX, type QuestionAbout, type StatusAuthorBinding, type StatusRecord,
 } from './status-store.js';
 
@@ -13,8 +13,8 @@ import {
  * reason of a block.
  */
 
-/** `asked`: published now. `open`: it still waits. `answered`: the Owner already answered exactly this. */
-export interface Asked { status: StatusRecord; outcome: 'asked' | 'open' | 'answered' }
+/** `asked`: published now. `open`: it still waits. `answered`: the Owner already answered exactly this. `closed`: it was closed without an answer. */
+export interface Asked { status: StatusRecord; outcome: 'asked' | 'open' | 'answered' | 'closed' }
 
 const clip = (text: string, max: number) => { const points = [...text]; return points.length <= max ? text : `${points.slice(0, max - 1).join('')}…`; };
 /** A status body is limited in bytes, and one character can take four of them. */
@@ -32,6 +32,9 @@ export function askingAgent(author: { role: string; identity_cid?: string | unde
 const locked = <T>(taskId: string, ask: (task: TaskRecord) => T): T => updateTaskContribution(taskId, task => ({ value: ask(task), changed: false }));
 const latest = (about: QuestionAbout) => listAllStatuses().filter(status => status.kind === 'question' && status.about?.task_id === about.task_id
   && status.about.what === about.what && status.about.of === about.of).at(-1);
+
+/** An ended mission has closed its questions, and a new one would wait for nothing. */
+const ended = (task: TaskRecord) => TASK_TERMINAL_STATES.includes(task.state);
 
 const label = (task: { key?: string; title: string }) => `${task.key ? `${task.key} ` : ''}"${oneLine(task.title)}"`;
 
@@ -56,14 +59,17 @@ export function askBlock(agent: StatusAuthorBinding, taskId: string, reason: str
 /**
  * One question to the Owner about a mission, asked by an agent that may act on it without being its member (the
  * Assistant). Fleet sets the mission after checking that access; a publish request can never name one. The answer goes
- * to the agent that asked. Repeating `requestKey` with the same question returns the first one.
+ * to the agent that asked. Repeating `requestKey` with the same question returns the first one, also after the mission
+ * ended; a new question about an ended mission is refused.
  */
 export function askAboutMission(agent: StatusAuthorBinding, taskId: string, question: { title: string; body: string; interaction: unknown }, requestKey: string): Asked {
-  return locked(taskId, () => {
+  return locked(taskId, task => {
     const key = `ask:${createHash('sha256').update(`${taskId}\0${requestKey}`).digest('hex').slice(0, 40)}`;
+    if (ended(task) && !requestedStatus(agent.identityCid, key))
+      throw new StatusError('conflict', `mission ${label(task)} has ended (${task.state}), so a question about it would wait for nothing; the Owner was not asked. Ask it as a question status of your own if it still matters.`);
     const { status, replayed } = publishStatus({ ...agent, about: { task_id: taskId, what: 'question', of: '' } },
       { kind: 'question', title: question.title, body: question.body, interaction: question.interaction, request_key: key });
-    return { status, outcome: !replayed ? 'asked' : status.answer ? 'answered' : 'open' };
+    return { status, outcome: !replayed ? 'asked' : status.answer ? 'answered' : statusAwaitsOwner(status) ? 'open' : 'closed' };
   });
 }
 
@@ -96,4 +102,5 @@ export function blockAsksOwner(waitsFor: string | undefined, agent: boolean, fla
 
 export const askedSummary = ({ status, outcome }: Asked) => ({ status_id: status.status_id, outcome, title: status.title });
 export const askedText = ({ status, outcome }: Asked): string => outcome === 'asked' ? `published as ${status.status_id}; the answer arrives in your session`
+  : outcome === 'closed' ? `${status.status_id} was closed without an answer; nothing was published again`
   : outcome === 'open' ? `${status.status_id} is already open; nothing was published again` : `already answered (${status.status_id}); nothing was published again`;

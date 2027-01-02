@@ -394,6 +394,10 @@ const content = (record: Pick<StatusRecord, 'kind' | 'secret_path' | 'title' | '
   canonicalJson([record.kind, record.secret_path ?? null, record.title, record.body, record.attachments, record.interaction ?? null, record.supersedes ?? null, record.task_id ?? null,
     ...(record.about ? [record.about] : [])]);
 
+/** What this author already published with this request key. */
+export const requestedStatus = (cid: string, requestKey: string): StatusRecord | undefined =>
+  findStatus(newStatusId(canonicalAddress(cid), requestKey));
+
 export interface PublishResult { status: StatusRecord; replayed: boolean; superseded?: StatusRecord;
   /** Nothing was published: the Owner already has this same news waiting, unseen, as `status`. */
   duplicate?: true }
