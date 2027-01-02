@@ -11,6 +11,7 @@ import { age, chatRows, chatScope, clean, ends, hash, lines, ownerWroteSince, ow
 import type { AntDefinition } from './config.js';
 import { agents, isOpen, missionMembers, missions, type Mission } from './instances.js';
 import { compactions, growth, readSession, tailOf, type Session, type ToolCall, type Turn } from './ledger.js';
+import { Problems, clientLogs, containers, newLines, serviceFiles, serviceJournal } from './logs.js';
 import { redact } from './redact.js';
 import { muted, readState } from './state.js';
 
@@ -363,22 +364,15 @@ function waiting(deps: CollectDeps): Collected {
 
 // ── Fleet itself ───────────────────────────────────────────────────────────
 
-const PROBLEM = /\b(?:error|failed|failure|fatal|panic|refused|denied|timed out|unavailable|held down|degraded|crash(?:ed)?|abrupt(?:ly)?)\b/i;
+/** All agents, and the members of open missions. */
+const everybody = () => [...agents().map(name => ({ name, dir: join(agentsRoot(), name) })), ...missions().filter(isOpen).flatMap(item => missionMembers(item.id))];
 async function fleet(deps: CollectDeps): Promise<Collected> {
-  const marks: Record<string, number> = {}, kinds = new Map<string, { count: number; line: string }>(), notes: string[] = [];
-  const open = missions().filter(isOpen).flatMap(item => missionMembers(item.id));
-  const all = [...agents().map(name => ({ name, dir: join(agentsRoot(), name) })), ...open];
+  const marks: Record<string, number> = {}, logs = new Problems(), services = new Problems(), notes: string[] = [];
+  const all = everybody();
   const json = (path: string): any => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return undefined; } };
   for (const { name, dir } of all) {
-    const path = join(dir, 'supervisor.log'), before = deps.marks?.[name];
-    // Only what was written since the last look. These logs carry no times, so what was there before the first one could be old.
-    const part = tailOf(path, 128 * 1024, before ?? sizeOf(path));
-    marks[name] = part.size;
-    for (const line of part.text.split('\n')) {
-      if (!PROBLEM.test(line)) continue;
-      const key = `${name}: ${line.replace(/[0-9a-f]{8,}/gi, '#').replace(/\d+/g, '#')}`.slice(0, 200), entry = kinds.get(key);
-      if (entry) { entry.count++; entry.line = line; } else kinds.set(key, { count: 1, line });
-    }
+    const lines = newLines(join(dir, 'supervisor.log'), name, deps, marks);
+    if (lines) logs.add(name, lines); else notes.push(`- ${name}: its supervisor log cannot be read`);
     const ledger = json(join(dir, '.restart-ledger.json')), recovery = json(join(dir, '.daemon-recovery.json'));
     if (ledger && (ledger.circuit !== 'closed' || ledger.consecutiveImmediateFailures > 0))
       notes.push(`- ${name}: restarts are held back (circuit ${clean(String(ledger.circuit), 40)}, ${Number(ledger.consecutiveImmediateFailures) || 0} failed starts in a row): ${clean(String(ledger.lastReason ?? ''), 200)}`);
@@ -386,20 +380,30 @@ async function fleet(deps: CollectDeps): Promise<Collected> {
   }
   for (const status of statuses()) if (status.answer?.delivery.state === 'not_delivered')
     notes.push(`- the Owner's answer to a question of ${status.author.role} was not delivered (status ${status.status_id})`);
-  let journal: string[] = [];
-  if (process.platform === 'linux') {
-    const since = Math.max(deps.now - DAY, deps.marks?.['journal:'] ?? deps.now - 6 * HOUR);
-    marks['journal:'] = deps.now;
-    const result = await deps.run('journalctl', ['--user', '-u', 'ours-fleet*', '-p', 'warning', '--since', `@${Math.floor(since / 1000)}`, '-n', '60', '-o', 'short-iso', '--no-pager', '-q']);
-    if (result.code === 0) journal = result.stdout.split('\n').filter(line => line && !line.startsWith('--')).map(line => `- ${clean(line, 300)}`);
-  }
-  if (!kinds.size && !notes.length && !journal.length) return { ...QUIET, marks };
-  const problems = [...kinds.values()].sort((a, b) => b.count - a.count).slice(0, 30);
+  notes.push(...await serviceJournal(deps, marks, services), ...serviceFiles(deps, marks, services));
+  if (!logs.size && !services.size && !notes.length) return { ...QUIET, marks, over: true };
   return {
-    marks, digest: hash([[...kinds.keys()].sort(), notes, journal]), timeless: true,
+    marks, digest: hash([logs.digest, services.digest, notes]),
     text: [
-      section('State of agents', notes), section('Warnings of the Fleet services since the last look', journal),
-      section('New problem lines in the agents\' supervisor logs since the last look', [...kinds].length ? problems.map(item => `- ${item.count}x ${clean(item.line, 300)}`) : []),
+      section('State of agents', notes), section('New problem lines of the Fleet services and the Codex server', services.lines()),
+      section('New problem lines in the agents\' supervisor logs', logs.lines()),
+    ].join('\n\n'),
+  };
+}
+
+// ── ours ───────────────────────────────────────────────────────────────────
+
+async function ours(deps: CollectDeps): Promise<Collected> {
+  const marks: Record<string, number> = {}, services = new Problems(), clients = new Problems();
+  const { notes, versions } = await containers(deps, marks, services);
+  notes.push(...clientLogs(everybody(), deps, marks, clients));
+  if (!notes.length && !services.size && !clients.size) return { ...QUIET, marks, over: true };
+  return {
+    marks, digest: hash([notes, services.digest, clients.digest]),
+    text: [
+      section(`State of the ours services${versions.length ? `, installed version ${versions.map(item => clean(item, 40)).join(' and ')}` : ''}`, notes, Object.keys(marks).some(mark => mark.startsWith('engine:')) ? '(all run)' : '(no containers of the ours services can be seen here)'),
+      section('New problem lines in their logs', services.lines()),
+      section('New errors of the ours tools in agents', clients.lines()),
     ].join('\n\n'),
   };
 }
@@ -420,5 +424,5 @@ export function stillOpen(check: string, recipient?: string): boolean {
 }
 
 export const INSIDE: Record<string, (ant: AntDefinition, deps: CollectDeps) => Collected | Promise<Collected>> = {
-  agent, context, 'memory-files': memoryFiles, corrections, questions, mission, waiting: (_ant, deps) => waiting(deps), fleet: (_ant, deps) => fleet(deps),
+  agent, context, 'memory-files': memoryFiles, corrections, questions, mission, waiting: (_ant, deps) => waiting(deps), fleet: (_ant, deps) => fleet(deps), ours: (_ant, deps) => ours(deps),
 };
