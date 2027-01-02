@@ -4,10 +4,11 @@ import { parseDocument } from 'yaml';
 import { replaceFileAtomically } from '../atomic-file.js';
 import { loadConfig } from '../config.js';
 import { formatDuration, parseDuration } from '../duration.js';
-import { antsConfigPath, antsRoot, CONFIG_TEMPLATE, parseAntsConfig, readAntsConfig, type AntsConfig } from './config.js';
+import { antsConfigPath, antsRoot, CONFIG_TEMPLATE, ITSELF, parseAntsConfig, scriptOnly, readAntsConfig, type AntsConfig } from './config.js';
+import { antInstances } from './instances.js';
 import { dueAt, runRound } from './rounds.js';
 import { buildReport, renderReport } from './report.js';
-import { activeRound, readState } from './state.js';
+import { activeRound, readJournal, readState } from './state.js';
 import { activeClaudeProfile, readUsage, sampleOf, usageGate } from './usage.js';
 
 function write(content: string): void {
@@ -29,7 +30,7 @@ function required(): AntsConfig {
 }
 function unknownRecipients(config: AntsConfig, configuration?: string): string[] {
   const names = new Set(loadConfig(configuration).roles.map(role => role.name));
-  return [...new Set(config.ants.filter(ant => ant.enabled).map(ant => ant.recipient))].filter(name => !names.has(name));
+  return [...new Set(config.ants.filter(ant => ant.enabled).map(ant => ant.recipient))].filter(name => name !== ITSELF && !names.has(name));
 }
 
 export function renderStatus(configuration?: string, now = Date.now()): string {
@@ -46,9 +47,14 @@ export function renderStatus(configuration?: string, now = Date.now()): string {
       + `${gate.state === 'over' ? ' - paused now' : gate.state === 'unknown' ? ' - no fresh data' : ''}`,
     ...(running ? [`Running now: ${running.ant}, since ${running.at}`] : []),
   ];
-  for (const ant of config.ants) {
+  const ants = antInstances(config), asking = ants.filter(ant => ant.enabled && !scriptOnly(ant.kind));
+  const spent = readJournal(now - 86_400_000).entries.flatMap(entry => entry.type === 'round' && entry.tokens ? [entry.tokens] : []);
+  const k = (value: number) => `${Math.round(value / 1000)}k`;
+  lines.push(`Ants now: ${ants.filter(ant => ant.enabled).length}. At most ${Math.min(config.limits.roundsPerDay, Math.round(asking.reduce((sum, ant) => sum + 86_400_000 / ant.intervalMs, 0)))} rounds a day ask the model; those with nothing new do not.`,
+    `Tokens of rounds in 24 hours: ${k(spent.reduce((sum, item) => sum + item.input + item.cacheWrite, 0))} new input, ${k(spent.reduce((sum, item) => sum + item.cacheRead, 0))} from cache, ${k(spent.reduce((sum, item) => sum + item.output, 0))} output`);
+  for (const ant of ants) {
     const own = state.ants[ant.name], due = dueAt(ant, state);
-    lines.push(`- ${ant.name}: ${ant.enabled ? `every ${formatDuration(ant.intervalMs)}` : 'off'}, ${ant.model} (${ant.effort}) -> ${ant.recipient}`
+    lines.push(`- ${ant.name}: ${ant.enabled ? `every ${formatDuration(ant.intervalMs)}` : 'off'}, ${scriptOnly(ant.kind) ? 'script only' : `${ant.model} (${ant.effort})`} -> ${ant.recipient}`
       + `; last ${own?.lastAt ?? 'never'}${config.enabled && ant.enabled ? `; next ${due <= now ? 'when the agent is running' : new Date(due).toISOString()}` : ''}`
       + `${own?.lastSkip ? `; held back: ${own.lastSkip}` : ''}${own?.lastError ? `; last error: ${own.lastError}` : ''}`);
   }
@@ -100,8 +106,8 @@ export function registerAntsCommands(program: Command, fail: (error: unknown) =>
     .action(async (name: string) => {
       try {
         const config = required();
-        const ant = config.ants.find(item => item.name === name);
-        if (!ant) throw new Error(`no ant '${name}'; configured: ${config.ants.map(item => item.name).join(', ')}`);
+        const ant = antInstances(config).find(item => item.name === name);
+        if (!ant) throw new Error(`no ant '${name}'; there are: ${antInstances(config).map(item => item.name).join(', ')}`);
         if (!config.enabled) throw new Error('ants are off; run: ours-fleet ants enable');
         if (!ant.enabled) throw new Error(`'${name}' is switched off in ${antsConfigPath()}`);
         const abort = new AbortController();
@@ -109,16 +115,16 @@ export function registerAntsCommands(program: Command, fail: (error: unknown) =>
         process.once('SIGINT', stop); process.once('SIGTERM', stop);
         const watch = setInterval(() => {
           const now = readAntsConfig();
-          if (now.state !== 'ok' || !now.config.enabled || !now.config.ants.some(item => item.name === name && item.enabled)) stop();
+          if (now.state !== 'ok' || !now.config.enabled || !antInstances(now.config).some(item => item.name === name && item.enabled)) stop();
         }, 2_000);
         try {
           const outcome = await runRound(ant, config, { now: Date.now, log: line => console.log(line), signal: abort.signal }, { manual: true });
           if (outcome.state === 'busy') throw new Error('another round is running');
           if (outcome.state === 'skipped') throw new Error(`not run: ${outcome.reason}${outcome.detail ? ` (${outcome.detail})` : ''}`);
           if (outcome.state === 'stopped') throw new Error('stopped');
-          if (outcome.state !== 'done') return;
-          if (outcome.result.status !== 'ok') throw new Error(`round ${outcome.result.status}: ${outcome.result.error ?? 'no details'}`);
-          console.log(`${outcome.result.findings.length} reported, ${outcome.accepted.length} to hand over`);
+          if (outcome.state === 'unchanged') { console.log('nothing to look at, or nothing new; no model was asked'); return; }
+          if (outcome.state === 'done' && outcome.result.status !== 'ok') throw new Error(`round ${outcome.result.status}: ${outcome.result.error ?? 'no details'}`);
+          console.log(`${outcome.state === 'done' ? `${outcome.result.findings.length} reported` : 'found by the script, no model was asked'}, ${outcome.accepted.length} to hand over`);
           for (const finding of outcome.accepted) console.log(`[${finding.severity}] ${finding.title}\n  ${finding.detail}\n  evidence: ${finding.evidence}`);
         } finally { clearInterval(watch); process.off('SIGINT', stop); process.off('SIGTERM', stop); }
       } catch (error) { fail(error); }
