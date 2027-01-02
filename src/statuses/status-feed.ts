@@ -152,7 +152,8 @@ export function markFeedItemSeen(statusId: string, revision: number): { seen: bo
 export function feedItem(status: StatusRecord): FeedItem {
   return {
     source: 'fleet', status_id: status.status_id, kind: status.kind, title: status.title, author: status.author,
-    ...(status.task_id ? { task_id: status.task_id } : {}), revision: status.revision, state: status.state,
+    // A question about a mission is listed with that mission, whoever asks it.
+    ...(status.task_id ?? status.about ? { task_id: status.task_id ?? status.about!.task_id } : {}), revision: status.revision, state: status.state,
     answered: !!status.answer, ...(status.permission ? { permission: status.permission } : {}),
     ...(status.answer ? { answer_delivery: { state: status.answer.delivery.state, at: status.answer.delivery.at,
       ...(status.answer.delivery.state === 'not_delivered' ? { reason: status.answer.delivery.reason } : {}) } } : {}),

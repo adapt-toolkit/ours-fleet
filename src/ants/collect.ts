@@ -27,6 +27,8 @@ export interface Collected {
   digest?: string;
   /** Nothing to look at: the model is not asked. */
   quiet?: true;
+  /** With `quiet`: what was found before is over. If the same comes again, it is looked at again. */
+  over?: true;
   /** While the input is the same, time alone brings nothing new, not even after a day. */
   timeless?: true;
   /** What code found by itself. It needs no model, so it is used whether or not one is asked. */

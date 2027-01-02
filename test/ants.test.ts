@@ -77,7 +77,7 @@ describe('configuration', () => {
     expect(config.enabled).toBe(false);
     expect(config.ants.map(ant => [ant.name, ant.recipient])).toEqual([
       ...['agent', 'context', 'memory-files', 'corrections', 'questions'].map(name => [name, ITSELF]),
-      ...['mission', 'waiting', 'fleet', 'memory', 'health', 'scout'].map(name => [name, 'Assistant'])]);
+      ...['mission', 'waiting', 'fleet', 'ours', 'memory', 'health', 'scout'].map(name => [name, 'Assistant'])]);
     expect(new Set(config.ants.map(ant => `${ant.model} ${ant.effort}`))).toEqual(new Set(['claude-haiku-5-5 low']));
     expect(config.limits).toMatchObject({ roundsPerDay: 150, findingsPerDay: 20, handoverIntervalMs: HOUR });
     expect(parseAntsConfig('enabled: false\nbuilt_in: all\n')).toEqual(config);

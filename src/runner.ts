@@ -17,6 +17,7 @@ import { TemporaryChatIdle } from './temp-idle.js';
 import { taskSupervisorMayRun, taskMemberRetirementProof } from './task-supervision.js';
 import { prepareManagedAgent, releaseManagedAgent, taskToolBinding } from './agent-ours/service.js';
 import { startPermissionProjection } from './statuses/permission-projection.js';
+import { publishInputRequest } from './statuses/mission-questions.js';
 import { prepareManagedHarness } from './agent-ours/harness.js';
 import { prepareManagedCliLaunch } from './managed-cli.js';
 import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
@@ -910,13 +911,20 @@ export async function runOnce(
       }
     });
     // Pending harness permission requests appear in the feed and push until the harness resolves them.
-    const permissions = startPermissionProjection(agentSession, { stateDir: dir, binding: () => {
+    const statusAuthor = () => {
       const cid = sessionIdentityCid(dir);
       if (!cid) return undefined;
       const task = taskToolBinding(role, dir, cid);
       return { identityCid: cid, role: role.name, displayName: managedService.runtime.agentName, ...(task ? { taskId: task.taskId } : {}) };
-    } }, line => deps.log(`[${name}] ${line}`));
-    unsubscribeRecovery = () => { unsubscribeFailure(); unsubscribeStartup?.(); unsubscribeTelemetry?.(); unsubscribeContinuity?.(); permissions.stop(); };
+    };
+    const permissions = startPermissionProjection(agentSession, { stateDir: dir, binding: statusAuthor }, line => deps.log(`[${name}] ${line}`));
+    // A question the harness asks inside the session has nobody to answer it there.
+    const unsubscribeInput = agentSession.subscribeInputRequests?.(request => {
+      const author = statusAuthor();
+      if (!author) return deps.log(`[${name}] a question could not be passed to the Owner: the agent has no verified identity yet`);
+      publishInputRequest(author, request, error => deps.log(`[${name}] a question of the harness could not be passed to the Owner: ${(error as Error)?.message ?? String(error)}`));
+    });
+    unsubscribeRecovery = () => { unsubscribeFailure(); unsubscribeStartup?.(); unsubscribeTelemetry?.(); unsubscribeContinuity?.(); unsubscribeInput?.(); permissions.stop(); };
     if (role.owner_channel) {
       try {
         ownerBinder = await deps.acquireOwnerBinder(

@@ -149,7 +149,7 @@ export const groups = {
     'task.edit': 'Use brief and exact expectedBrief.',
     'task.move': 'Use list for the destination.',
     'task.start': 'Start the chosen layout once. Check task.get before announcing readiness.',
-    'task.block': 'Include reason.',
+    'task.block': 'Include reason and waitsFor. With waitsFor owner write the reason as the question the Owner has to answer: Fleet publishes it as a question status in your name, so do not publish another. With waitsFor other nobody is asked.',
     'task.unblock': 'Clear block.',
     'task.review': 'Move to Review.',
     'task.finish': 'Use the mission key or ID when the agreed acceptance criteria are met.',
@@ -157,7 +157,7 @@ export const groups = {
     'task.delete': 'Target the mission. Deletes the mission and files.',
     'task.files': 'Target a Done mission to remove its working directory.',
     'task.progress': 'One milestone from the agents\' side in text, never the Owner\'s input. The Owner is shown it as a status, so do not repeat it.',
-    'task.report': 'Use markdown and expectedMarkdown.',
+    'task.report': 'Use markdown and expectedMarkdown. Publish a decision in it also as a question status.',
     'member.preview':
       'Optional inspection of a participant choice. Target the mission. Use slot, role, agentTemplate and optional brain in the member.add shape. The choices action lists templateRoles and configurationRevision. Apply established preferences. Ask only about a new decision.',
     'member.add':

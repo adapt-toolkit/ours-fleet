@@ -1,4 +1,5 @@
 import { sendTelegram, statusChannel, message } from '../statuses/telegram.js';
+import { closeMissionQuestions } from '../statuses/status-store.js';
 import { canonicalAddress } from '../ours-address.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import type { ArchivedMemberAbsence } from './types.js';
@@ -212,7 +213,32 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
   replaceFileAtomically(taskPath(record.task_id), JSON.stringify(persisted, null, 2) + '\n', 0o600, {},
     { durable: options.durable });
   for (const send of telegram) send();
+  if (previous) settleQuestions(previous, record);
   publishFleetResourceCommit(taskPath(record.task_id));
+}
+
+/**
+ * Which request the To review package holds: the revision at which its text was last written, its first file arrived or
+ * it was cleared. Attaching further files is still the same request; equal words after a clear are a new one.
+ */
+export const reviewRequest = (review: { request?: number } | undefined): number => review?.request ?? 0;
+
+/**
+ * A change of the mission that settles its open questions, or makes them about something that is no longer there, closes
+ * them, whoever made it. The change itself always stands.
+ */
+function settleQuestions(previous: StoredTaskRecord, record: TaskRecord | StoredTaskRecord): void {
+  const gone = record.deletion?.status === 'pending' && previous.deletion?.status !== 'pending';
+  const ended = TASK_TERMINAL_STATES.includes(record.state) && !TASK_TERMINAL_STATES.includes(previous.state);
+  const unblocked = !!previous.blocked && previous.blocked.reason !== record.blocked?.reason;
+  const rewritten = reviewRequest(previous.review) !== reviewRequest(record.review);
+  if (!gone && !ended && !unblocked && !rewritten) return;
+  const close = (settled: Parameters<typeof closeMissionQuestions>[1], reason: string) => closeMissionQuestions(record.task_id, settled, reason);
+  try {
+    if (gone || ended) close(() => true, gone ? 'the mission was deleted' : `the mission is ${record.state}`);
+    if (unblocked) close(({ about }) => about?.what === 'block' && about.of !== record.blocked?.reason, 'the mission is no longer blocked for this reason');
+    if (rewritten) close(({ about }) => about?.what === 'decision' && about.of !== String(reviewRequest(record.review)), 'the To review package changed');
+  } catch { /* the question stays open and can be closed by its author */ }
 }
 
 /** Human label for notification titles: the mission key, when issued, precedes the title. */
@@ -233,7 +259,7 @@ const contributionsChanged = (previous: StoredTaskRecord, record: TaskRecord | S
   (record.progress ?? []).some(entry => !(previous.progress ?? []).some(old => old.id === entry.id))
   || reviewRevision(record.review) !== reviewRevision(previous.review);
 
-const reviewEmpty = (review: StoredTaskRecord['review']) => !review || (!review.markdown.trim() && !review.artifacts.length);
+export const reviewEmpty = (review: StoredTaskRecord['review']) => !review || (!review.markdown.trim() && !review.artifacts.length);
 
 /**
  * Whether a new To review revision is news for the Owner. A request is announced when its text changes, or when

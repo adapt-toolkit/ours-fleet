@@ -12,7 +12,7 @@ import { open, type FileHandle } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { stateRoot } from '../paths.js';
 import { MAX_FILE_BYTES, openDirectory } from '../file-delivery/reader.js';
-import { contributionUnread, getTask, reviewRevision, TaskStateError, updateTaskContribution } from './task-state.js';
+import { contributionUnread, getTask, reviewEmpty, reviewRevision, TaskStateError, updateTaskContribution } from './task-state.js';
 import { assertWorkspacePresent } from './workspace.js';
 import type {
   TaskContributionAuthor, TaskProgressEntry, TaskRecord, TaskReview, TaskReviewArtifact,
@@ -176,7 +176,7 @@ export function setTaskReviewMarkdown(taskId: string, input: {
     if (current !== input.expectedMarkdown)
       throw new TaskReviewError('conflict', 'The review package changed elsewhere. Read it again before replacing it.');
     task.review = {
-      revision: nextRevision(task.review), markdown: input.markdown, updated_at: new Date().toISOString(),
+      revision: nextRevision(task.review), request: nextRevision(task.review), markdown: input.markdown, updated_at: new Date().toISOString(),
       updated_by: input.author, artifacts: task.review?.artifacts ?? [],
     };
     return { value: task.review, changed: true };
@@ -211,7 +211,7 @@ export function clearTaskReview(taskId: string, input: {
     const empty = !task.review || (!task.review.markdown && !task.review.artifacts.length);
     if (empty && !markdown) return { value: { review: task.review, removed: [] }, changed: false };
     const removed = task.review?.artifacts ?? [];
-    task.review = { revision: nextRevision(task.review), markdown, updated_at: new Date().toISOString(),
+    task.review = { revision: nextRevision(task.review), request: nextRevision(task.review), markdown, updated_at: new Date().toISOString(),
       updated_by: input.author, artifacts: [] };
     return { value: { review: task.review, removed }, changed: true };
   });
@@ -413,7 +413,7 @@ export async function attachTaskReviewArtifact(taskId: string, input: {
         added_at: new Date().toISOString(), added_by: input.author,
         ...(input.requestKey ? { request_key: input.requestKey } : {}),
       };
-      task.review = { ...review, revision: nextRevision(task.review), updated_at: artifact.added_at,
+      task.review = { ...review, revision: nextRevision(task.review), ...(reviewEmpty(task.review) ? { request: nextRevision(task.review) } : {}), updated_at: artifact.added_at,
         updated_by: input.author, artifacts: [...review.artifacts, artifact] };
       return { value: { artifact, replayed: false }, changed: true };
     });
@@ -431,8 +431,9 @@ export function detachTaskReviewArtifact(taskId: string, artifactId: string, inp
   const removed = updateTaskContribution(taskId, task => {
     const artifact = task.review?.artifacts.find(item => item.id === artifactId);
     if (!artifact || !task.review) throw new TaskReviewError('not_found', 'review file not found');
-    task.review = { ...task.review, revision: nextRevision(task.review), updated_at: new Date().toISOString(),
-      updated_by: input.author, artifacts: task.review.artifacts.filter(item => item.id !== artifactId) };
+    const revision = nextRevision(task.review), rest = { ...task.review, artifacts: task.review.artifacts.filter(item => item.id !== artifactId) };
+    // Without its last file and without text, nothing of the request is left.
+    task.review = { ...rest, revision, ...(reviewEmpty(rest) ? { request: revision } : {}), updated_at: new Date().toISOString(), updated_by: input.author };
     return { value: artifact, changed: true };
   });
   try { removeStoredFile(dir, removed.id); } catch { /* an unreferenced copy is swept later */ }
@@ -566,7 +567,8 @@ export function publicProgressEntry(entry: TaskProgressEntry): Omit<TaskProgress
   return rest;
 }
 export function publicReview(review: TaskReview): TaskReview {
-  return { ...review, revision: reviewRevision(review), artifacts: review.artifacts.map(({ request_key: _key, ...rest }) => rest) };
+  const { request: _request, ...visible } = review;
+  return { ...visible, revision: reviewRevision(review), artifacts: review.artifacts.map(({ request_key: _key, ...rest }) => rest) };
 }
 
 /** Compact summary for list and detail payloads; bodies are fetched separately. */

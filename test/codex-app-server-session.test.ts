@@ -80,6 +80,25 @@ describe('CodexAppServerSession', () => {
     } finally { await session.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('answers a question Codex asks its user with nothing, and passes it on through the arbiter', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ours-input-request-'));
+    let incoming: CodexAppServerTransportOptions, server: FakeAppServer;
+    const session = await start(dir, 'fresh', 'ask', async options => { incoming = options; server = new FakeAppServer(options); return server; });
+    try {
+      const seen: unknown[] = [], replies: unknown[] = [];
+      new RoleTurnArbiter(session).subscribeInputRequests(request => { seen.push(request); });
+      server!.respond = ((id: unknown, result: unknown) => { replies.push([id, result]); }) as never;
+      incoming!.onRequest!('item/tool/requestUserInput', 7, { threadId: 'thread-native-1', turnId: 't', itemId: 'i', questions: [
+        { id: 'format', header: 'Format', question: 'CSV or XLSX?', isOther: true, isSecret: false, options: [{ label: 'CSV', description: 'ready' }] },
+        { id: 'key', header: 'Key', question: 'API key?', isOther: false, isSecret: true, options: null }] });
+      expect(replies).toEqual([[7, { answers: {} }]]);
+      expect(seen).toEqual([{ key: 'thread-native-1:t:i', questions: [
+        { id: 'format', header: 'Format', question: 'CSV or XLSX?', secret: false, options: [{ label: 'CSV', description: 'ready' }] },
+        { id: 'key', header: 'Key', question: 'API key?', secret: true, options: [] }] }]);
+      expect(session.snapshot().pendingPermissionId).toBeUndefined();
+    } finally { await session.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('targets live cancellation to generation and prompt without canceling another native turn', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'ours-live-native-'));
     let server: FakeAppServer;

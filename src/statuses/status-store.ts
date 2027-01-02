@@ -14,7 +14,7 @@ import { mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync, rmSync
 import { isAbsolute, join } from 'node:path';
 
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
-import { priorEdit, prepareCard, cardDigest, indexCard, type PersonalCard } from '../assistant-chat/cards.js';
+import { priorEdit, prepareCard, cardDigest, dropCard, indexCard, type PersonalCard } from '../assistant-chat/cards.js';
 import { fenced, type ChatBinding } from '../assistant-chat/binding.js';
 import { digest } from '../assistant-chat/store.js';
 import { canonicalJson } from '../canonical-json.js';
@@ -41,6 +41,8 @@ export interface StatusAuthorBinding {
   displayName?: string;
   /** From the supervisor's task binding only. */
   taskId?: string;
+  /** Only where Fleet itself asks for this agent about a mission. */
+  about?: QuestionAbout;
   /** For each attachment, the conversation-file store that holds it (resolved by Fleet, never by the agent). */
   attachmentStores?: Record<string, string>;
 }
@@ -75,6 +77,12 @@ export interface PermissionResolutionInput {
   decision: 'allowed' | 'denied' | 'cancelled' | 'expired'; decisionSource: 'automatic' | 'manual'; optionId?: string; reason?: string; at: string;
 }
 
+/**
+ * What a question settles about a mission, and for which state of it (`of`): its block (the reason), or a decision in its
+ * To review package (which request the package holds).
+ */
+export interface QuestionAbout { task_id: string; what: 'block' | 'decision'; of: string }
+
 export interface StatusRecord {
   personal?: PersonalCard;
   telegram_only?: true;
@@ -90,8 +98,11 @@ export interface StatusRecord {
   attachments: StatusAttachment[];
   secret_path?: string;
   interaction?: StatusInteraction;
+  /** The mission this question is about. Set by Fleet where it asks for an agent, never taken from a publish request. */
+  about?: QuestionAbout;
   state: 'active' | 'closed';
-  closed?: { reason: string; at: string; superseded_by?: string };
+  /** `settled`: Fleet closed it because the mission went on, so it is not news for the Owner. */
+  closed?: { reason: string; at: string; superseded_by?: string; settled?: true };
   supersedes?: string;
   request_key?: string;
   /** The Owner's one accepted answer to a question, committed atomically with its delivery state. */
@@ -322,7 +333,7 @@ function recoverReplacement(cid:string){
  if(!STATUS_ID.test(previous)||!STATUS_ID.test(next))throw Error('invalid_replacement');
  if(existsSync(statusPath(cid,next))){
   const replacement=readStatus(statusPath(cid,next)),old=readStatus(statusPath(cid,previous));
-  if(!replacement.personal||replacement.supersedes!==previous||old.personal?.scope!==replacement.personal.scope)throw Error('invalid_replacement');
+  if(!replacement.personal||replacement.supersedes!==previous||(old.personal&&old.personal.scope!==replacement.personal.scope))throw Error('invalid_replacement');
   if(old.state==='active'&&!old.answer){
    const at=replacement.created_at;
    writeStatus(withEvents({...old,state:'closed',closed:{reason:'superseded',at,superseded_by:next},updated_at:at},resolveEvents(old)));
@@ -379,8 +390,9 @@ function newStatusId(cid: string, requestKey?: string): string {
   if (requestKey) return `st_k${createHash('sha256').update(`${cid}\0${requestKey}`).digest('hex').slice(0, 32)}`;
   return `st_${Date.now().toString(36)}${randomBytes(10).toString('hex')}`;
 }
-const content = (record: Pick<StatusRecord, 'kind' | 'secret_path' | 'title' | 'body' | 'attachments' | 'interaction' | 'supersedes' | 'task_id'>) =>
-  canonicalJson([record.kind, record.secret_path ?? null, record.title, record.body, record.attachments, record.interaction ?? null, record.supersedes ?? null, record.task_id ?? null]);
+const content = (record: Pick<StatusRecord, 'kind' | 'secret_path' | 'title' | 'body' | 'attachments' | 'interaction' | 'about' | 'supersedes' | 'task_id'>) =>
+  canonicalJson([record.kind, record.secret_path ?? null, record.title, record.body, record.attachments, record.interaction ?? null, record.supersedes ?? null, record.task_id ?? null,
+    ...(record.about ? [record.about] : [])]);
 
 export interface PublishResult { status: StatusRecord; replayed: boolean; superseded?: StatusRecord;
   /** Nothing was published: the Owner already has this same news waiting, unseen, as `status`. */
@@ -411,6 +423,9 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
     recoverReplacement(cid);
     const id = newStatusId(cid, input.request_key);
     const at = now.toISOString();
+    // A question asked again stays about the same thing.
+    const replaced = input.supersedes && existsSync(statusPath(cid, input.supersedes)) ? readStatus(statusPath(cid, input.supersedes)) : undefined;
+    const about = input.kind === 'question' ? binding.about ?? replaced?.about : undefined;
     const record: StatusRecord = {
       version: 1, status_id: id, source: 'fleet', kind: input.kind,
       author: { identity_cid: cid, role: binding.role, ...(binding.displayName ? { display_name: binding.displayName } : {}) },
@@ -418,6 +433,7 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       revision: 1, title: input.title, body: input.body, attachments: input.attachments,
       ...(input.secret_path ? { secret_path: input.secret_path } : {}),
       ...(input.interaction ? { interaction: input.interaction } : {}),
+      ...(about ? { about } : {}),
       state: 'active',
       ...(input.supersedes ? { supersedes: input.supersedes } : {}),
       ...(input.request_key ? { request_key: input.request_key } : {}),
@@ -427,7 +443,7 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
     if (Object.keys(stores).length) record.attachment_stores = stores;
 
     /** The still-open question this publication closes, or none when it was already closed. */
-    const supersede = (replacement: string): StatusRecord | undefined => {
+    const supersede = (replacement: string, replay = false): StatusRecord | undefined => {
       if (!input.supersedes) return undefined;
       const path = statusPath(cid, input.supersedes);
       if (!existsSync(path)) {
@@ -435,9 +451,12 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
         throw new StatusError('not_found', `status ${input.supersedes} not found`);
       }
       const old = readStatus(path);
-      if(old.personal?.scope!==personal?.scope)throw new StatusError('forbidden','different conversation');
-      if(personal && (old.state!=='active'||old.answer))throw new StatusError('conflict','question not active');
+      // A question outside any conversation (Fleet asked it in the agent's name) can be replaced from the agent's own chat.
+      if(old.personal && old.personal.scope!==personal?.scope)throw new StatusError('forbidden','different conversation');
       if (old.kind !== 'question') throw new StatusError('conflict', 'only a question can be superseded');
+      // Decided under the lock that also accepts answers: a question settled meanwhile is not asked again.
+      if (!replay && old.answer) throw new StatusError('conflict', `already_answered: ${old.status_id} is no longer active; read the Owner's answer with fleet_status_get`);
+      if (!replay && old.state !== 'active') throw new StatusError('conflict', `question not active: ${old.status_id} was closed (${old.closed?.superseded_by ? `replaced by ${old.closed.superseded_by}` : old.closed?.reason ?? 'no reason'}); publish without supersedes if it is still needed`);
       // An answered question keeps its answer; only a still-open question is closed by its replacement.
       return old.state === 'active' && !old.answer
         ? withEvents({ ...old, state: 'closed', closed: { reason: 'superseded', at, superseded_by: replacement }, updated_at: at }, resolveEvents(old)) : undefined;
@@ -453,7 +472,7 @@ export function publishStatus(bindingInput: StatusAuthorBinding, raw: unknown, n
       if (content(existing) !== content(record)) throw new StatusError('idempotency_conflict', 'request_key was already used for a different status');
       // A crash between the two writes left the older question open: the retried publish completes the supersede,
       // once. Later replays find it closed and report no new close.
-      const completed = supersede(existing.status_id);
+      const completed = supersede(existing.status_id, true);
       if (completed) writeStatus(completed);
       return { status: existing, replayed: true, ...(completed ? { superseded: completed } : {}) };
     }
@@ -522,6 +541,29 @@ export function closeStatus(bindingInput: StatusAuthorBinding, statusId: string,
     return { status: closed, changed: true };
   });
   return binding.personal?fenced(binding.personal,close):close();
+}
+
+/** Open, unanswered questions about a mission: linked to it, or asked by a member of it. */
+export const openMissionQuestions = (taskId: string): StatusRecord[] =>
+  listAllStatuses().filter(status => status.kind === 'question' && statusAwaitsOwner(status) && (status.about?.task_id === taskId || status.task_id === taskId));
+
+/**
+ * The mission moved on without an answer on the card (the Owner accepted it in the App, it was unblocked, it ended):
+ * close what nobody needs to answer any more and withdraw its notification. An answered question is never touched.
+ */
+export function closeMissionQuestions(taskId: string, settled: (status: StatusRecord) => boolean, reason: string, now = new Date()): number {
+  let closed = 0;
+  for (const { author: { identity_cid: cid }, status_id: id } of openMissionQuestions(taskId).filter(settled))
+    withSynchronousFileLock(authorLock(cid), () => {
+      const path = statusPath(cid, id);
+      if (!existsSync(path)) return;
+      const current = readStatus(path);
+      if (!statusAwaitsOwner(current)) return;
+      const at = now.toISOString();
+      writeStatus(withEvents({ ...current, state: 'closed', closed: { reason, at, settled: true }, updated_at: at }, resolveEvents(current)));
+      closed++;
+    });
+  return closed;
 }
 
 /** The fixed prompt the originating agent receives. */
@@ -634,12 +676,15 @@ export function setAnswerDelivery(statusId: string, submissionId: string, delive
 /**
  * Seen state (Owner requirement 12): an informational status is seen once its current revision was displayed. An
  * open question is seen only when the Owner has answered it; displaying it never counts. A question that ended
- * without the Owner's answer (closed or superseded) is informational from then on.
+ * without the Owner's answer because its author closed it is informational from then on; one that was replaced, or that
+ * the mission settled, is done.
  */
 export function statusSeen(status: StatusRecord): boolean {
   // Routing changes the notification channel. Historical Telegram items use
   // the same rule as new ones, without rewriting private status records.
   if (status.telegram_only) return !statusAwaitsOwner(status);
+  // Replaced by a newer question, or settled by the mission itself: nothing is left for the Owner here.
+  if (status.state === 'closed' && (status.closed?.superseded_by || status.closed?.settled)) return true;
   // A personal card has one display marker. A viewed question still requires an answer.
   if (status.personal) return !!status.answer || !!status.seen_revision;
   if ((status.kind === 'question' || status.kind === 'secret') && status.state === 'active') return !!status.answer;
@@ -826,7 +871,7 @@ export function listAllStatuses(): StatusRecord[] {
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
 }
 
-/** Mission deletion removes only the statuses associated with that mission; the authors' other statuses stay. */
+/** Mission deletion removes only the statuses associated with that mission, also questions others asked about it; the authors' other statuses stay. */
 export function deleteTaskStatuses(taskId: string): number {
   let removed = 0;
   for (const cid of authors()) {
@@ -834,7 +879,10 @@ export function deleteTaskStatuses(taskId: string): number {
       for (const path of authorStatusFiles(cid)) {
         let record: StatusRecord;
         try { record = readStatus(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
-        if (record.task_id === taskId) { rmSync(path, { force: true }); removed++; }
+        if (record.task_id !== taskId && record.about?.task_id !== taskId) continue;
+        // The card's own traces first: an interrupted deletion then finds the record again.
+        dropCard(record);
+        rmSync(path, { force: true }); removed++;
       }
       for (const name of readdirSync(authorDir(cid)).filter(name => name.startsWith('.repeat-')))
         if (readRepeat(join(authorDir(cid), name)).task_id === taskId) rmSync(join(authorDir(cid), name), { force: true });

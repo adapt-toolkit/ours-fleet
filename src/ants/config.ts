@@ -31,6 +31,7 @@ const BUILTINS = {
   mission: { scope: 'mission', interval: '1h' },
   waiting: { scope: 'host', interval: '15m', script: true },
   fleet: { scope: 'host', interval: '30m' },
+  ours: { scope: 'host', interval: '30m' },
   memory: { scope: 'host', interval: '3h' },
   health: { scope: 'host', interval: '30m' },
   scout: { scope: 'host', interval: '6h' },

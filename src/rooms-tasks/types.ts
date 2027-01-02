@@ -194,6 +194,8 @@ export interface TaskReview {
   telegram_only?: true;
   /** Increases with every change to the Markdown or the files; absent on packages written before it. */
   revision?: number;
+  /** The revision at which the current request began; attaching further files does not change it. Internal. */
+  request?: number;
   markdown: string;
   updated_at: string;
   updated_by: TaskContributionAuthor;

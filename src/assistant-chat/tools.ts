@@ -44,7 +44,7 @@ export function registerChatTools(server:McpServer,bind:()=>ChatBinding|undefine
  const initial=bind();
  if(initial?.personalText && initial.agentFence){
   server.registerTool('fleet_agent_reply_text',{
-   description:'Send plain text to the Owner in your own personal chat. Reuse the same request_key only for retries. Each new message notifies. '+hostFileLinks,
+   description:'Send plain text to the Owner in your own personal chat. Reuse the same request_key only for retries. Each new message notifies. A question the Owner has to answer goes out with fleet_status_publish (kind question), not here. '+hostFileLinks,
    inputSchema:z.strictObject({
     request_key:z.string().regex(/^[a-zA-Z0-9._:-]{1,128}$/),
     text:z.string().max(16384).refine(t=>!!t.trim() && Buffer.byteLength(t)<=16384),
@@ -58,7 +58,7 @@ export function registerChatTools(server:McpServer,bind:()=>ChatBinding|undefine
   }));
  }
  server.registerTool('fleet_assistant_publish',{
-  description:'Publish one personal message to the Owner, also proactively. Each new message notifies. Reuse the same request_key on retries. Final responses are private. '+hostFileLinks,
+  description:'Publish one personal message to the Owner, also proactively. Each new message notifies. Reuse the same request_key on retries. Final responses are private. A question the Owner has to answer goes out with fleet_status_publish (kind question), not here. '+hostFileLinks,
   inputSchema:{request_key:z.string(),text:z.string().optional(),attachment_ids:z.array(z.string()).optional()}
  },input=>run(b=>publish(b,input)));
  server.registerTool('fleet_assistant_edit_card',{

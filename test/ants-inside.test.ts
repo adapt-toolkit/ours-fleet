@@ -362,7 +362,7 @@ it('reads only new lines of Fleet\'s logs, and asks nobody while there are none'
   appendFileSync(path, 'delivery failed after 31 ms\ndelivery failed after 77 ms\nall good\n');
   writeFileSync(join(agentDir('Reader'), '.restart-ledger.json'), JSON.stringify({ circuit: 'open', consecutiveImmediateFailures: 4, lastReason: 'no login' }));
   const second = await look('fleet', now, config, { exec, marks: first.marks });
-  expect(second.text).toContain('2x Reader: delivery failed after 77 ms'.replace('Reader: ', ''));
+  expect(second.text).toContain('2x Reader: delivery failed after 77 ms');
   expect(second.text).toContain('4 failed starts in a row');
   expect(second.text).not.toContain('old delivery');
 });

@@ -219,7 +219,7 @@ try {
     if (!evidence.some(item => item.note === 'task show')) return record('task show', run(`task show --json -- ${taskId}`));
     if (!done.includes('room show')) { roomId = firstJson(String(last.output))?.task?.room_id; return record('room show', run(`room show ${roomId} --json`)); }
     if (!done.includes('room members')) return record('room members', run(`room members ${roomId} --json`));
-    if (!done.includes('task block')) return record('task block', run(`task block ${taskId} --reason 'waiting' --json`));
+    if (!done.includes('task block')) return record('task block', run(`task block ${taskId} --reason 'waiting' --waits-for other --json`));
     if (!done.includes('task unblock')) return record('task unblock', run(`task unblock ${taskId} --json`));
     if (!done.includes('task review')) return record('task review', run(`task review ${taskId} --json`));
     const finish = run(`task finish ${taskId} --summary 'closed by the fixture' --json`);

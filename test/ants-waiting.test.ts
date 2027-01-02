@@ -198,3 +198,30 @@ it('hands over several notes in one turn and then waits, except for a critical o
   add('n-00000004'); add('n-00000005', 'critical'); await reader.tick();
   expect(reader.texts[2]).toMatch(/n-00000005[^]*n-00000004/);
 });
+
+it('has a question asked again as a status that replaces the old one, then waits the longer time', async () => {
+  await provision();
+  const clock = { now: Date.now() };
+  configure(ONLY('questions', 'owner_questions: {after: 2h, every: 12h}\n'));
+  const first = publishStatus(author('Reader'), question, new Date(clock.now - 3 * HOUR)).status, reader = manager('Reader', clock);
+  await reader.tick(); await reader.tick();
+  expect(reader.texts[0]).toContain(`supersedes: ${first.status_id}`);
+  expect(reader.texts[0]).toContain('fleet_status_publish, kind question');
+  publishStatus(author('Reader'), { ...question, supersedes: first.status_id }, new Date(clock.now));
+  clock.now += 6 * HOUR; await reader.tick(); await reader.tick();
+  expect(reader.texts).toHaveLength(1);
+  clock.now += 7 * HOUR; await reader.tick(); await reader.tick();
+  expect(reader.texts).toHaveLength(2);
+});
+
+it('never has a secret or a permission asked for as a question', async () => {
+  await provision();
+  const clock = { now: Date.now() };
+  configure(ONLY('questions'));
+  const secret = publishStatus(author('Reader'), { kind: 'secret', title: 'API key', body: 'For the importer', secret_path: '/tmp/never-written' }, new Date(clock.now - 5 * HOUR)).status;
+  const reader = manager('Reader', clock);
+  await reader.tick(); await reader.tick();
+  expect(reader.texts[0]).toContain(`The open secret request ${secret.status_id} stays the only way`);
+  expect(reader.texts[0]).not.toContain('supersedes: ');
+  expect(reader.texts[0]).toContain('permission request or a secret request, never ask for it another way');
+});

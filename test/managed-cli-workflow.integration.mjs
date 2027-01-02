@@ -225,7 +225,7 @@ try {
   for (const [args, command, check] of [
     ['task list --state all --json', 'task list', output => assert(output.includes(id), output)],
     [`task show --json -- ${id}`, 'task show', output => assert(output.includes(id), output)],
-    [`task block ${id} --reason 'waiting for the owner' --json`, 'task block', output => assert(output.includes('waiting for the owner'), output)],
+    [`task block ${id} --reason 'waiting for the owner' --waits-for other --json`, 'task block', output => assert(output.includes('waiting for the owner'), output)],
     [`task unblock ${id} --json`, 'task unblock', output => assert(output.includes(id), output)],
     ['template list --json', 'template list', output => assert(output.includes('"single"'), output)],
     ['template show single --json', 'template show', output => assert(output.includes('Solo task: one Developer'), output)],

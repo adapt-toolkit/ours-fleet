@@ -29,7 +29,7 @@ everything off; `status` and the agent's log say why.
 
 Most checks exist once for each agent or mission. They appear and disappear with
 them; you do not list names anywhere. A host with 4 agents and 1 open mission
-has 26 of them, counting `scout`.
+has 27 of them, counting `scout`.
 
 | Ant | One for each | Looks for | Reports to |
 |---|---|---|---|
@@ -39,8 +39,9 @@ has 26 of them, counting `scout`.
 | `corrections` | agent | what you had to repeat, correct or complain about | that agent |
 | `questions` | agent | its questions to you that have no answer, as cards or in the chat | that agent |
 | `mission` | open mission | blockers, standstill, loops, failed checks reported as passed, dropped requirements; each member's session, errors, context and work log | `recipient` |
-| `waiting` | host | members of missions and permission requests that wait for you, blocked missions, reviews older than a day. Script only | `recipient` |
-| `fleet` | host | Fleet's own errors: agents that cannot start, lost deliveries, failing services | `recipient` |
+| `waiting` | host | members of missions and permission requests that wait for you, blocked missions that have no open question to you, reviews older than a day. Script only | `recipient` |
+| `fleet` | host | Fleet's own errors: agents that cannot start, lost deliveries, failing services, bugs | `recipient` |
+| `ours` | host | errors and bugs of the ours services and of the ours tools in agents | `recipient` |
 | `memory` | host | forgotten promises and dropped topics in the recipient's chat with you | `recipient` |
 | `health` | host | failed services, full disks, red CI | `recipient` |
 | `scout` | host | news that matches `interests`; starts only when they are set | `recipient` |
@@ -53,11 +54,38 @@ for a model to tell, so that part pauses.
 
 **Questions to you.** After `owner_questions.after` the agent is told that a
 question is still open and may ask you again, and then every
-`owner_questions.every` until you answer. This has nothing to do with
+`owner_questions.every` until you answer. It asks again with a new question
+status that replaces the old one, so only one stays open. `waiting` also reports a
+blocked mission that has no open question to you. This has nothing to do with
 `repeat_after`. Right before the hand-over Fleet checks once more that the
 question is still open. If the agent says it is no longer needed, it stays quiet
 for the longer of `every` and `repeat_after`. A question in the chat is no longer
 raised a week after it first could have been. A card is, until it is closed.
+
+**Logs.** `fleet` and `ours` read what was written since the last look:
+
+| Check | Reads |
+|---|---|
+| `fleet` | the supervisor logs of agents and of members of open missions; on Linux everything the services `ours-fleet*` print, including the web service and native Codex; on macOS the files in `~/.ours-fleet/logs`; the error logs of the Codex server in `~/.codex/app-server-daemon` |
+| `ours` | state, restarts, health and logs of the containers that the ours installer made, in Docker or Podman: daemon, messenger, gateway, cowork, telegram; errors that Claude Code noted about the ours tools of Fleet's agents |
+
+A script picks the lines that look like problems and counts those that differ only
+in numbers. Credentials are removed first. Nothing new means no round. The same
+problem is looked at again after a day, or as soon as it returns after a quiet
+look. Containers of other software are never read: a container must carry the
+installer's labels or stand in its record. Of Claude Code's notes only those about
+the ours tools are read, and only for the work folders of Fleet's agents. If you
+run `claude` yourself in such a folder, its notes about the ours tools are included.
+
+What these checks do not see:
+
+- A look goes back to the last one, but never more than a day; the first one 6
+  hours. For a log without times the first look only notes where it ends.
+- At most 3000 lines of each container, 5000 of the journal, 512 KB of each file,
+  and the 60 newest of Claude Code's files. Older lines are left out.
+- Containers, if your user may not use Docker or Podman. If they were readable
+  before, that is reported. If they never were, it is not.
+- Codex keeps no log of the ours tools. Only what reaches the supervisor log is seen.
 
 **Context numbers** are what the agent's harness reports to Fleet. Native Codex
 sessions do not report them, so they are read from the end of the Codex session
@@ -149,8 +177,8 @@ discovers this itself ends at once. If the use of one of the windows is unknown,
 and a round does not report it either, the next one waits six hours. After an
 error the wait doubles, up to a day.
 
-**Permissions.** `agent`, `memory-files`, `corrections`, `questions`, `mission`
-and `fleet` have no tools at all: they see what the script collected and can
+**Permissions.** `agent`, `memory-files`, `corrections`, `questions`, `mission`,
+`fleet` and `ours` have no tools at all: they see what the script collected and can
 change nothing. `memory`, `health` and your own ants can run shell commands as
 your user with all permission prompts bypassed. They are told only to look, but
 nothing technical stops a command that changes something. `scout` has web tools

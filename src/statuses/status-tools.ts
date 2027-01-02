@@ -97,14 +97,14 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
         + 'Keep ordinary progress, answers and decisions in this native conversation; do not proactively replace chat with statuses or assume the App is watched. '
         + 'Uses this session own verified identity; no author/task overrides or attachments. Questions need interaction; read answers with fleet_status_get. '
         + 'Confirm the returned status ID in conversation. Repeating identical content with the same request_key returns the original card.'
-      : 'Publish ONE self-contained status to the Owner\'s selected channel: a "question" (you need the Owner\'s input), a "secret" '
+      : 'Publish ONE self-contained status to the Owner\'s selected channel: a "question" (you need the Owner\'s answer or decision: always publish it, one status for each question, also when a chat message or the text of a To review package contains it), a "secret" '
       + '(save a credential to secret_path), an "alert" (only the Owner can unblock it or must look) or an "update" (a finished result '
       + 'they want to know about). Works with or without a mission. Every status interrupts the Owner: never use it for '
-      + 'routine steps, acknowledgements, timed updates, the Owner\'s own words, or news already in chat or To review. A mission Progress entry is already shown to the Owner as a status: never publish one that repeats it. In a '
+      + 'routine steps, acknowledgements, timed updates, the Owner\'s own words, or news already in chat or To review. The To review package is already the Owner\'s card for a finished result: do not also ask whether they accept it. A mission Progress entry is already shown to the Owner as a status: never publish one that repeats it. In a '
       + 'mission only the agent that speaks to the Owner publishes (its LocalCoordinator, or the Assistant without one). An identical '
       + 'update or alert the Owner has not seen yet is not published again; the result then has duplicate: true. A question waits for the Owner\'s answer, which is '
       + 'delivered to your session as a message and is readable with fleet_status_get. To replace your own open question, '
-      + 'publish a new question with supersedes. Repeating a call with the same request_key and content returns the original status.',
+      + 'publish a new question with supersedes; that is refused when it was answered or closed meanwhile. Repeating a call with the same request_key and content returns the original status.',
     inputSchema: {
       kind: z.string().describe(`One of ${PUBLISHABLE_STATUS_KINDS.join(', ')}.`),
       title: z.string().describe(`One line, at most ${STATUS_TITLE_MAX} characters; the card heading and push title.`),
@@ -117,7 +117,7 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
         allowOther: z.boolean().optional(),
         placeholder: z.string().optional(),
       }).optional().describe('Required for a question: free text, or single/multi choice with 2-12 options with unique ids.'),
-      supersedes: z.string().optional().describe('ID of your own earlier question that this question replaces; it is closed.'),
+      supersedes: z.string().optional().describe('ID of your own earlier question that this question replaces; it is closed. Refused when that one is already answered or closed.'),
       request_key: z.string().optional().describe('Stable key so a retried call cannot publish twice.'),
       author: refused, task_id: refused, taskId: refused,
     },
@@ -141,7 +141,7 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
     + 'Repeat the same call with the same request_key to complete it without a duplicate, or check with fleet_status_get.'));
 
   server.registerTool('fleet_status_close', {
-    description: 'Close one of your own statuses with a short reason, e.g. a question that is no longer needed. Closing does not notify '
+    description: 'Close one of your own statuses with a short reason, e.g. a question that is no longer needed or was answered another way. Closing does not notify '
       + 'the Owner. You cannot close another agent\'s status.',
     inputSchema: { status_id: z.string(), reason: z.string().describe('Why it is closed, one line.') },
   }, async (args, extra) => run(extra, bound => {

@@ -473,6 +473,8 @@ export async function runOnce(
       'deleted',
       'already_absent',
       'restorable',
+      'ownerQuestion',
+      'ownerQuestionOutcome',
     ])
       if (['string', 'number', 'boolean'].includes(typeof value[field]))
         result[field] = value[field];

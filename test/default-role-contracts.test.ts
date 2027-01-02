@@ -154,7 +154,7 @@ describe('packaged default role contract', () => {
           expect(text, `${source}:${name}`).toMatch(/without (?:reading )?the room or the task description|review from it alone/);
           expect(text, `${source}:${name}`).toMatch(/PR\s+(?:link|and\s+specification)/);
           expect(text, `${source}:${name}`).toMatch(/limits/);
-          expect(text, `${source}:${name}`).toMatch(/Owner\s+decision/);
+          expect(text, `${source}:${name}`).toMatch(/`question` status/);
           expect(text, `${source}:${name}`).toMatch(/grants no lifecycle authority|You do not move the task/);
         }
         for (const name of ['Developer', 'Engineer']) {
@@ -178,10 +178,10 @@ describe('packaged default role contract', () => {
         expect(local).toMatch(/never split one sentence to fit/);
         expect(local).toMatch(/`ours-fleet task progress <task-id> --text <text> --request-key <key>`/);
         // To review is one current request; the Owner's answer, not opening it, resolves it, and a fenced clear removes it.
-        expect(local).toMatch(/holds one CURRENT request for human review or decision/);
+        expect(local).toMatch(/holds the CURRENT result for acceptance, or the long material for one specific Owner decision\. Such a decision also needs its own question/);
         // One event, one place, one author: the LocalCoordinator asks, once, and nothing announces a request a second time.
         expect(local).toMatch(/you speak to the Owner for this mission; members report to you in the room/);
-        expect(local).toMatch(/Never use both, and add no Progress entry to announce it/);
+        expect(local).toMatch(/pass `decision`: Fleet publishes the question in the same call, so do not publish it again\. Add no Progress entry to announce it/);
         expect(local).toMatch(/Never echo the Owner's own words, send timed updates/);
         for (const name of ['Developer', 'Engineer', 'LocalCoordinator', 'Coordinator'])
           expect(persona(name), `${source}:${name}`).not.toMatch(/Owner review required/);
@@ -194,9 +194,9 @@ describe('packaged default role contract', () => {
         }
         expect(persona('Coordinator')).toMatch(/clarifications to the team by direct message/);
         for (const name of ['Developer', 'Engineer'])
-          expect(persona(name), `${source}:${name}`).toMatch(/you do not speak to the Owner for the mission.*Publish no status yourself unless/);
+          expect(persona(name), `${source}:${name}`).toMatch(/you do not speak to the Owner for the mission.*asks the Owner: a decision as a question status, a credential as a secret request.*publish no status yourself unless/);
         expect(persona('Critic')).toMatch(/You do not speak to the Owner for the mission: publish no status unless/);
-        expect(local).toMatch(/Opening To review does not resolve a request; the Owner's answer in the room does/);
+        expect(local).toMatch(/Opening To review does not resolve a request; the Owner's answer does/);
         for (const name of ['LocalCoordinator', 'Developer', 'Engineer'])
           expect(persona(name), `${source}:${name}`).toMatch(/`fleet_task_review_clear` with `expected_revision` \(or `ours-fleet task review-package <task-id> --clear --expected-revision <n>`/);
         // Developers write Progress only in a room without a LocalCoordinator; Critic and Coordinator never.
@@ -209,6 +209,9 @@ describe('packaged default role contract', () => {
         for (const name of ['Critic', 'Coordinator'])
           expect(persona(name), `${source}:${name}`).not.toMatch(/fleet_task_progress_append|task progress <task-id> --text/);
         const coordinator = persona('Coordinator');
+        expect(coordinator).toMatch(/Every question or decision for the Owner is its own `question` status/);
+        expect(coordinator).toMatch(/--waits-for owner/);
+        expect(coordinator).toMatch(/The final To review package is already the Owner's card for the result: do not also ask whether they accept it/);
         expect(coordinator).toMatch(/ours-fleet task review-package <task-id>/);
         expect(coordinator).toMatch(/do not write or judge it yourself/);
         expect(coordinator).toMatch(/one current acceptance request, not an archive of earlier requests/);
