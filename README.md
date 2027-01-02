@@ -412,6 +412,34 @@ A running supervisor still uses its old code until you restart it
 `ours-install` runs `refresh` after updating Fleet, and `doctor` shows the same
 rows as `check`.
 
+### Repeating mission jobs left by 3.3.0 or older on macOS
+
+Releases up to 3.3.0 started mission operations as launchd jobs that launchd
+runs again after they finish. An update does not remove jobs that already exist.
+List them:
+
+```sh
+launchctl list | grep -E 'network\.ours\.fleet\.(task|room)-'
+```
+
+The label contains the kind of operation and the task or room ID. `task-layout` stands
+for starting, opening and closing a mission, so a mission that has started does not
+prove that its job is finished. Before you remove a job, print it with
+`launchctl print gui/$(id -u)/<label>` and check all of these:
+
+- it is not running, and `runs` is at least 1;
+- its `arguments` name this Fleet home (`OURS_FLEET_HOME`, or `HOME` if that is absent)
+  and the same task or room ID;
+- the operation is over. For `task-layout`, the value after `--operation-id` must be the
+  `id` in a file `~/.ours-fleet/layouts/*.op.json` whose `status` is `succeeded` or
+  `failed`. For the others, `ours-fleet task show <task-id>` or
+  `ours-fleet room show <room-id>` must show the operation in the arguments as completed;
+  a deleted task or room is no longer listed.
+
+Then run `launchctl remove <label>`. If any check is unclear, leave the job alone:
+removing it too early cancels the operation. Never remove `network.ours.fleet`,
+`network.ours.fleet.web` or `network.ours.fleet.watchdogs`; those are the Fleet services.
+
 ### Which build am I running?
 
 `--version` prints a semver, and a semver does not identify an artifact: version
@@ -764,8 +792,8 @@ that names it `Assistant` moves an existing one, with its data, through
   each member's Ours runtime, plus the web service lock. It refuses with
   `ASSISTANT_MIGRATION_SERVICES_RUNNING` and nothing changed while any of them, a watchdog run
   or the Agent is running.
-- Detached room workers (provision, settle, delete and close, started under `systemd-run`,
-  `launchctl` or a detached process) register under `supervisor/external-workers/` for their
+- Detached room workers (provision, settle, delete and close, started under `systemd-run`
+  or a detached process) register under `supervisor/external-workers/` for their
   whole run. The migration first fences new workers out with
   `supervisor/external-workers.fence`, which they refuse to start under. It then refuses while
   a registered worker is still alive. The fence is removed when the migration ends. A fence

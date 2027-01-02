@@ -77,13 +77,9 @@ export function launchFleetWorker(
       ], { timeout: 15_000 }, error => error ? reject(error) : resolve());
       return;
     }
-    if (process.env.OURS_FLEET_SUPERVISOR !== 'none' && process.platform === 'darwin') {
-      execFile('launchctl', [
-        'submit', '-l', `network.ours.fleet.${safeOperation}.${suffix}`, '--',
-        '/usr/bin/env', ...inherited, process.execPath, ...cli,
-      ], { timeout: 15_000 }, error => error ? reject(error) : resolve());
-      return;
-    }
+    // macOS has no one-shot equivalent: `launchctl submit` keeps a job alive and runs
+    // a finished worker again every few seconds. A detached process has its own
+    // process group, so it outlives the supervisor and still runs only once.
     const child = spawn(process.execPath, cli, { detached: true, stdio: 'ignore', env });
     child.once('error', reject);
     child.once('spawn', () => { child.unref(); resolve(); });
