@@ -126,6 +126,8 @@ async function lockedRound(ant: AntDefinition, config: AntsConfig, deps: RoundDe
     updateState(started, state => {
       Object.assign(state.ants[ant.name] ??= { failures: 0 }, {
         lastAt: at, failures: 0, retryAt: undefined, lastSkip: undefined, lastError: undefined, ...(input.marks ? { marks: input.marks } : {}),
+        // The same problem after this is a new one.
+        ...(input.over ? { digest: undefined } : {}),
       });
     });
     report(fromScript ? 'script' : 'unchanged', {}, fromScript);

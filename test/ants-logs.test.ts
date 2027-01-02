@@ -1,15 +1,17 @@
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { provision } from './agent-chat-fixture.js';
-import { DAY, HOUR, MIN, configure, look } from './ants-fixture.js';
+import { DAY, HOUR, MIN, configure, look, named } from './ants-fixture.js';
 import { isProblem } from '../src/ants/logs.js';
-import { stateRoot } from '../src/paths.js';
+import { runRound } from '../src/ants/rounds.js';
+import { readState } from '../src/ants/state.js';
+import { agentDir, stateRoot } from '../src/paths.js';
 
 afterEach(() => vi.unstubAllEnvs());
 const iso = (at: number) => new Date(at).toISOString();
 
-interface Box { id: string; service: string; project?: string; folder?: string; instance?: string; policy?: string; state?: object; restarts?: number; log?: string }
+interface Box { id: string; service: string; project?: string; folder?: string; instance?: string; root?: string; unreadable?: boolean; policy?: string; state?: object; restarts?: number; log?: string }
 /** Answers like docker. `calls` keeps what was asked. */
 function engine(boxes: Box[], journal: object[] = []) {
   const calls: string[][] = [], down = { on: false };
@@ -18,18 +20,22 @@ function engine(boxes: Box[], journal: object[] = []) {
     const ok = (stdout: string) => ({ stdout, code: 0 }), box = boxes.find(item => args.includes(item.id));
     if (command === 'journalctl') return ok(journal.map(item => JSON.stringify(item)).join('\n'));
     if (down.on || (command !== 'docker' && command !== 'sh')) return { stdout: '', code: 1 };
-    if (args[0] === 'ps') return ok(boxes.map(item => [item.id, item.project ?? 'ours-workspace', item.folder ?? '/srv/ours/runtime', item.service, item.instance ?? 'i1', '3.0.7'].join('\t')).join('\n'));
-    if (args[0] === 'inspect') return ok(`${JSON.stringify({ Status: 'running', ExitCode: 0, OOMKilled: false, StartedAt: '2020-01-01T00:00:00Z', Health: { Status: 'healthy' }, ...box!.state })}\t${box!.restarts ?? 0}\t${box!.policy ?? 'unless-stopped'}\n`);
+    if (args[0] === 'ps') return ok(boxes.map(item => [item.id, item.project ?? 'ours-workspace', item.folder ?? '/srv/ours/runtime', item.service, item.instance ?? 'i1', '3.0.7', item.root ?? '/srv/ours'].join('\t')).join('\n'));
+    if (args[0] === 'inspect') return box!.unreadable ? { stdout: '', code: 1 } : ok(`${JSON.stringify({ Status: 'running', ExitCode: 0, OOMKilled: false, StartedAt: '2020-01-01T00:00:00Z', Health: { Status: 'healthy' }, ...box!.state })}\t${box!.restarts ?? 0}\t${box!.policy ?? 'unless-stopped'}\n`);
     return ok(box!.log ?? '');
   };
   return { exec, calls, down };
 }
-const client = (project: string, folder: string, entries: object[]) => {
-  const root = join(stateRoot(), 'cache'), dir = join(root, 'claude-cli-nodejs', project, folder);
+/** What Claude Code notes about a tool server in the work folder of an agent. */
+const slug = (folder: string) => folder.replace(/[^A-Za-z0-9]/g, '-');
+function client(agent: string, server: string, entries: object[], project = join(stateRoot(), 'work', agent)) {
+  const root = join(stateRoot(), 'cache'), dir = join(root, 'claude-cli-nodejs', slug(project), `mcp-logs-${server}`), file = join(dir, 'a.jsonl');
   vi.stubEnv('XDG_CACHE_HOME', root);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'a.jsonl'), entries.map(item => JSON.stringify(item)).join('\n'));
-};
+  if (agent && project !== agentDir(agent)) { mkdirSync(project, { recursive: true }); writeFileSync(join(agentDir(agent), '.cwd'), project); }
+  writeFileSync(file, entries.map(item => JSON.stringify(item)).join('\n'));
+  return file;
+}
 
 it('tells problem lines from lines that say all is well', () => {
   for (const line of ['delivery failed', 'TypeError: x is undefined', 'connect ECONNREFUSED 127.0.0.1:1', 'Unhandled rejection', 'container is unhealthy']) expect([line, isProblem(line)]).toEqual([line, true]);
@@ -95,10 +101,22 @@ it('notices that the container engine is gone, but not that it was never there',
   expect((await look('ours', now + 2 * MIN, configure(), { exec: host.exec, marks: gone.marks })).text).toContain('docker does not answer');
 });
 
+it('notices once that containers are gone', async () => {
+  await provision();
+  const now = Date.now(), boxes: Box[] = [{ id: 'a1', service: 'daemon' }, { id: 'b1', service: 'cowork' }], host = engine(boxes);
+  const first = await look('ours', now, configure(), { exec: host.exec });
+  boxes.length = 0;
+  const second = await look('ours', now, configure(), { exec: host.exec, marks: first.marks });
+  expect(second.text).toContain('docker has 0 ours containers, it had 2 at the last look');
+  expect(await look('ours', now, configure(), { exec: host.exec, marks: second.marks })).toMatchObject({ quiet: true });
+});
+
 it('leaves containers of other software alone', async () => {
   await provision();
   const now = Date.now(), log = `${iso(now - MIN)} canary failed`;
-  const host = engine([{ id: 'x1', service: 'db', project: 'shop', log }, { id: 'x2', service: 'db', project: 'ours-blog', folder: '/srv/blog', instance: '', log }, { id: 'x3', service: 'db', folder: '', log }]);
+  const blog = { project: 'ours-blog', folder: '/srv/blog/runtime', instance: '', root: '', log };
+  const host = engine([{ id: 'x1', service: 'db', project: 'shop', log }, { ...blog, id: 'x2', service: 'db' }, { ...blog, id: 'x3', service: 'daemon' }, { id: 'x4', service: 'daemon', folder: '', log },
+    { id: 'x5', service: 'daemon', root: '/srv/other', log }, { id: 'x6', service: 'daemon', instance: '', log }]);
   expect(await look('ours', now, configure(), { exec: host.exec })).toMatchObject({ quiet: true });
   expect(host.calls.filter(call => call[0] === 'sh' || call[1] === 'inspect')).toEqual([]);
 });
@@ -114,13 +132,18 @@ it('reads a log again from the same place when that failed', async () => {
 
 it.runIf(process.platform === 'linux')('reads what Claude Code noted about the ours tools of agents, and of nobody else', async () => {
   await provision();
-  const now = Date.now(), own = stateRoot().replace(/[^A-Za-z0-9]/g, '-'), timestamp = iso(now - MIN), { exec } = engine([]);
+  const now = Date.now(), timestamp = iso(now - MIN), { exec } = engine([]);
   const broken = { error: 'the daemon returned a non-JSON response (HTTP 502)', timestamp };
-  client(`${own}-agents-Reader`, 'mcp-logs-plugin-ours-network-ours', [
+  client('Reader', 'plugin-ours-network-ours', [
     broken, { error: 'Server stderr: ours: MCP server ready\n', timestamp }, { debug: 'Calling canary failed', timestamp }, { error: 'canary old', timestamp: iso(now - 2 * DAY) }]);
-  client(`${own}-agents-Analyst`, 'mcp-logs-ours-fleet', [broken]);
-  client(`${own}-agents-Reader`, 'mcp-logs-mail', [{ error: 'canary mail', timestamp }]);
-  client('-home-me-private', 'mcp-logs-ours', [{ error: 'canary private', timestamp }]);
+  client('Analyst', 'ours-fleet', [broken], agentDir('Analyst'));
+  const canary = [{ error: 'canary failed', timestamp }];
+  client('Reader', 'mail', canary);
+  client('Reader', 'plugin-ours-other', canary);
+  for (const project of ['/home/me/private', `${stateRoot()}-backup`, join(stateRoot(), 'work', 'Reader-old')]) client('', 'ours', canary, project);
+  const linked = client('Reader', 'ours', []), foreign = join(stateRoot(), 'foreign.jsonl');
+  writeFileSync(foreign, JSON.stringify(canary[0]));
+  symlinkSync(foreign, join(linked, '..', 'b.jsonl'));
   const first = await look('ours', now, configure(), { exec });
   expect(first.text).toContain('- 2x ours tools: the daemon returned a non-JSON response (HTTP 502) [in Analyst, Reader]');
   expect(first.text).not.toMatch(/canary|ready/);
@@ -152,4 +175,103 @@ it('reads new lines of Fleet\'s log files and of the Codex server', async () => 
   expect(text).toContain('1x codex daemon: ERROR failed to refresh models');
   expect(text).toContain('1x fleet: web: start failed');
   expect(text).not.toMatch(/canary|succeeded/);
+});
+
+it('takes an older installation by its record', async () => {
+  await provision();
+  const now = Date.now(), root = join(stateRoot(), 'older'), folder = join(root, 'runtime'), box = { id: 'a1', service: 'daemon', folder, instance: '', root: '', log: `${iso(now - MIN)} delivery failed` };
+  const record = { schema: 2, instanceId: 'i1', project: 'ours-workspace', workDir: folder, services: ['daemon'] }, host = engine([box]);
+  mkdirSync(root, { recursive: true });
+  for (const [change, found] of [[{}, true], [{ project: 'ours-other' }, false], [{ workDir: '/elsewhere' }, false], [{ services: ['cowork'] }, false]] as const) {
+    writeFileSync(join(root, 'installation.json'), JSON.stringify({ ...record, ...change }));
+    expect([change, (await look('ours', now, configure(), { exec: host.exec })).text.includes('delivery failed')]).toEqual([change, found]);
+  }
+});
+
+it('goes on where the last good look was when a container or the engine could not be asked', async () => {
+  await provision();
+  const now = Date.now(), box: Box = { id: 'a1', service: 'daemon', unreadable: true }, host = engine([box]), marks = { 'engine:docker': 1, 'log:a1': now - 9 * HOUR, 'restarts:a1': 2 };
+  const unread = await look('ours', now, configure(), { exec: host.exec, marks });
+  expect(unread.marks).toMatchObject(marks);
+  expect(unread.text).toContain('daemon: its state cannot be read');
+  expect(unread.text).not.toContain('(all run)');
+  host.down.on = true;
+  const gone = await look('ours', now, configure(), { exec: host.exec, marks });
+  expect(gone.marks).toMatchObject(marks);
+  Object.assign(box, { unreadable: false, restarts: 3 }); host.down.on = false;
+  expect((await look('ours', now, configure(), { exec: host.exec, marks: gone.marks })).text).toContain('daemon: was restarted 1 times');
+  expect(host.calls.find(call => call[0] === 'sh')![4]).toBe(iso(now - 9 * HOUR));
+});
+
+it.runIf(process.platform === 'linux')('never shows a key that was printed over several entries', async () => {
+  await provision();
+  const now = Date.now(), entry = (MESSAGE: string) => ({ MESSAGE, PRIORITY: '3', USER_UNIT: 'ours-fleet-web.service' }), body = `${'CANARY'.repeat(10)}AAAA`;
+  const host = engine([], ['start failed', '-----BEGIN PRIVATE KEY-----', body, body, 'CANARYshor==', '-----END PRIVATE KEY-----'].map(entry));
+  const { text } = await look('fleet', now, configure(), { exec: host.exec });
+  expect(text).toContain('1x ours-fleet-web: start failed');
+  expect(text).not.toMatch(/CANARY|REDACTED/);
+});
+
+it.runIf(process.platform === 'linux')('says when the journal cannot be read any more', async () => {
+  await provision();
+  const now = Date.now(), exec = async () => ({ stdout: '', code: 1 });
+  const never = await look('fleet', now, configure(), { exec });
+  expect(never).toMatchObject({ quiet: true });
+  expect((await look('fleet', now, configure(), { exec, marks: never.marks })).quiet).toBe(true);
+  expect((await look('fleet', now, configure(), { exec, marks: { 'journal:': now - HOUR } })).text).toContain('journal of the Fleet services cannot be read');
+});
+
+it('loses no line of a file that is still being written, replaced or unreadable', async () => {
+  await provision();
+  const path = join(stateRoot(), 'logs', 'fleet.log'), { exec } = engine([]), now = Date.now();
+  let marks: Record<string, number> | undefined;
+  const next = async () => { const found = await look('fleet', now, configure(), { exec, ...(marks ? { marks } : {}) }); marks = found.marks; return found.text; };
+  mkdirSync(join(path, '..'), { recursive: true });
+  writeFileSync(path, 'ready\n'.repeat(30));
+  await next();
+  appendFileSync(path, 'TypeErr');
+  expect(await next()).toBe('');
+  appendFileSync(path, 'or: first\n');
+  expect(await next()).toContain('TypeError: first');
+  // Another file under the same name, longer than the old one.
+  renameSync(path, `${path}.1`);
+  writeFileSync(path, `Error: second\n${'ready\n'.repeat(60)}`);
+  expect(await next()).toContain('Error: second');
+  // The same file, emptied and written anew.
+  writeFileSync(path, `Error: third\n${'fine\n'.repeat(100)}`);
+  expect(await next()).toContain('Error: third');
+  if (process.getuid?.() !== 0) {
+    appendFileSync(path, 'Error: fourth\n');
+    chmodSync(path, 0);
+    expect(await next()).toContain('fleet: its log cannot be read');
+    chmodSync(path, 0o600);
+    expect(await next()).toContain('Error: fourth');
+  }
+  expect(await next()).toBe('');
+});
+
+it('tells status codes and more agents apart, but not numbers', async () => {
+  await provision();
+  const now = Date.now(), timestamp = iso(now - MIN), { exec } = engine([]);
+  const digest = async (error: string, ...agents: string[]) => { for (const agent of agents) client(agent, 'ours', [{ error, timestamp }]); return (await look('ours', now, configure(), { exec })).digest; };
+  const first = await digest('request 17 failed (HTTP 502)', 'Reader');
+  expect(await digest('request 18 failed (HTTP 502)', 'Reader')).toBe(first);
+  expect(await digest('request 18 failed (HTTP 401)', 'Reader')).not.toBe(first);
+  expect(await digest('request 18 failed (HTTP 502)', 'Reader', 'Analyst')).not.toBe(first);
+});
+
+it('asks again about a problem that was over in between', async () => {
+  await provision();
+  const config = configure(), ant = named(config, 'fleet'), clock = { now: Date.now() }, path = join(agentDir('Reader'), 'supervisor.log'), { exec } = engine([]);
+  let asked = 0;
+  const round = async (line: string) => {
+    appendFileSync(path, line);
+    clock.now += HOUR;
+    await runRound(ant, config, { now: () => clock.now, collect: (_ant: unknown, at: number) => look('fleet', at, config, { exec, ...(readState().ants.fleet?.marks ? { marks: readState().ants.fleet!.marks } : {}) }), launch: async () => { asked++; return { status: 'ok', findings: [], usage: { fiveHour: 1, weekly: 1 } }; } } as never);
+    return asked;
+  };
+  writeFileSync(path, '');
+  await round('');
+  const before = asked;
+  expect([await round('delivery 1 failed\n'), await round('delivery 2 failed\n'), await round('fine\n'), await round('delivery 3 failed\n')].map(count => count - before)).toEqual([1, 1, 1, 2]);
 });

@@ -355,13 +355,15 @@ function waiting(deps: CollectDeps): Collected {
 
 // ── Fleet itself ───────────────────────────────────────────────────────────
 
+/** All agents, and the members of open missions. */
+const everybody = () => [...agents().map(name => ({ name, dir: join(agentsRoot(), name) })), ...missions().filter(isOpen).flatMap(item => missionMembers(item.id))];
 async function fleet(deps: CollectDeps): Promise<Collected> {
   const marks: Record<string, number> = {}, logs = new Problems(), services = new Problems(), notes: string[] = [];
-  const open = missions().filter(isOpen).flatMap(item => missionMembers(item.id));
-  const all = [...agents().map(name => ({ name, dir: join(agentsRoot(), name) })), ...open];
+  const all = everybody();
   const json = (path: string): any => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return undefined; } };
   for (const { name, dir } of all) {
-    logs.add(name, newLines(join(dir, 'supervisor.log'), name, deps, marks));
+    const lines = newLines(join(dir, 'supervisor.log'), name, deps, marks);
+    if (lines) logs.add(name, lines); else notes.push(`- ${name}: its supervisor log cannot be read`);
     const ledger = json(join(dir, '.restart-ledger.json')), recovery = json(join(dir, '.daemon-recovery.json'));
     if (ledger && (ledger.circuit !== 'closed' || ledger.consecutiveImmediateFailures > 0))
       notes.push(`- ${name}: restarts are held back (circuit ${clean(String(ledger.circuit), 40)}, ${Number(ledger.consecutiveImmediateFailures) || 0} failed starts in a row): ${clean(String(ledger.lastReason ?? ''), 200)}`);
@@ -369,11 +371,10 @@ async function fleet(deps: CollectDeps): Promise<Collected> {
   }
   for (const status of statuses()) if (status.answer?.delivery.state === 'not_delivered')
     notes.push(`- the Owner's answer to a question of ${status.author.role} was not delivered (status ${status.status_id})`);
-  await serviceJournal(deps, marks, services);
-  serviceFiles(deps, marks, services);
-  if (!logs.size && !services.size && !notes.length) return { ...QUIET, marks };
+  notes.push(...await serviceJournal(deps, marks, services), ...serviceFiles(deps, marks, services));
+  if (!logs.size && !services.size && !notes.length) return { ...QUIET, marks, over: true };
   return {
-    marks, digest: hash([logs.digest, services.digest, notes]), timeless: true,
+    marks, digest: hash([logs.digest, services.digest, notes]),
     text: [
       section('State of agents', notes), section('New problem lines of the Fleet services and the Codex server', services.lines()),
       section('New problem lines in the agents\' supervisor logs', logs.lines()),
@@ -386,12 +387,12 @@ async function fleet(deps: CollectDeps): Promise<Collected> {
 async function ours(deps: CollectDeps): Promise<Collected> {
   const marks: Record<string, number> = {}, services = new Problems(), clients = new Problems();
   const { notes, versions } = await containers(deps, marks, services);
-  clientLogs(deps, marks, clients);
-  if (!notes.length && !services.size && !clients.size) return { ...QUIET, marks };
+  clientLogs(everybody(), deps, marks, clients);
+  if (!notes.length && !services.size && !clients.size) return { ...QUIET, marks, over: true };
   return {
-    marks, digest: hash([notes, services.digest, clients.digest]), timeless: true,
+    marks, digest: hash([notes, services.digest, clients.digest]),
     text: [
-      section(`State of the ours services${versions.length ? `, installed version ${versions.map(item => clean(item, 40)).join(' and ')}` : ''}`, notes, versions.length || Object.keys(marks).some(mark => mark.startsWith('engine:')) ? '(all run)' : '(no containers of the ours services can be seen here)'),
+      section(`State of the ours services${versions.length ? `, installed version ${versions.map(item => clean(item, 40)).join(' and ')}` : ''}`, notes, Object.keys(marks).some(mark => mark.startsWith('engine:')) ? '(all run)' : '(no containers of the ours services can be seen here)'),
       section('New problem lines in their logs', services.lines()),
       section('New errors of the ours tools in agents', clients.lines()),
     ].join('\n\n'),

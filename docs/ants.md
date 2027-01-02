@@ -68,11 +68,22 @@ raised a week after it first could have been. A card is, until it is closed.
 | `ours` | state, restarts, health and logs of the containers that the ours installer made, in Docker or Podman: daemon, messenger, gateway, cowork, telegram; errors that Claude Code noted about the ours tools of Fleet's agents |
 
 A script picks the lines that look like problems and counts those that differ only
-in numbers. Nothing new means no round. Containers
-can be read only if your user may use Docker or Podman. Other containers and your own Claude
-sessions are not read. Codex keeps no log of the ours tools, so only what reaches
-the supervisor log is seen there. For a log without times, the first look only
-notes where it ends.
+in numbers. Credentials are removed first. Nothing new means no round. The same
+problem is looked at again after a day, or as soon as it returns after a quiet
+look. Containers of other software are never read: a container must carry the
+installer's labels or stand in its record. Of Claude Code's notes only those about
+the ours tools are read, and only for the work folders of Fleet's agents. If you
+run `claude` yourself in such a folder, its notes about the ours tools are included.
+
+What these checks do not see:
+
+- A look goes back to the last one, but never more than a day; the first one 6
+  hours. For a log without times the first look only notes where it ends.
+- At most 3000 lines of each container, 5000 of the journal, 512 KB of each file
+  and the 60 newest of Claude Code's files, 64 KB each. Older lines are left out.
+- Containers, if your user may not use Docker or Podman. If they were readable
+  before, that is reported. If they never were, it is not.
+- Codex keeps no log of the ours tools. Only what reaches the supervisor log is seen.
 
 **Context numbers** are what the agent's harness reports to Fleet. Native Codex
 sessions do not report them, so they are read from the end of the Codex session
