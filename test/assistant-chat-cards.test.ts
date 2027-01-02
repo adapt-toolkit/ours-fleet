@@ -18,7 +18,7 @@ beforeEach(()=>{
 afterEach(()=>{vi.unstubAllEnvs();rmSync(home,{recursive:true,force:true})});
 import { stageBytes, loadFile } from '../src/assistant-chat/files.js';
 import { indexCard } from '../src/assistant-chat/cards.js';
-import { publishStatus, editLinked, recordAnswer, findStatus, markStatusSeen, closeStatus, listAuthorStatuses } from '../src/statuses/status-store.js';
+import { publishStatus, editLinked, recordAnswer, findStatus, markStatusSeen, closeStatus, listAuthorStatuses, deleteTaskStatuses } from '../src/statuses/status-store.js';
 import { statusRequest } from '../src/notifications/status-producer.js';
 import { publicStatus } from '../src/statuses/status-routes.js';
 import { statusLedgerEntries } from '../src/statuses/status-ledger.js';
@@ -104,4 +104,23 @@ it('keeps push with Telegram, resolves an unread closed card once and fences sta
   closeStatus(author,c.status_id,'end');
   expect(findStatus(c.status_id)?.notification_events?.map(e=>e.op)).toEqual(['send','resolve']);
  }finally{send.mockRestore()}
+});
+it('replaces a question Fleet asked outside the chat with one in it, and deletes that with its mission, file included',()=>{
+ const task_id='0mye8z8lc38790421',about={task_id,what:'block',of:'Which one?'} as const;
+ const fleet=publishStatus({...who,about},{kind:'question',title:'Blocked',body:'secret plan',interaction:{mode:'text'}}).status;
+ const a=enable(),s=openChat(stateRoot());
+ try{
+  const file=stageBytes(s,a.personal.scope,'assistant','plan.txt','text/plain',Buffer.from('plan'));
+  const attachments=[{id:file.id,name:file.name,media_type:file.mime,size:file.size,sha256:file.sha256}];
+  const again=publishStatus(a,{...question,request_key:'again',supersedes:fleet.status_id,attachments}).status;
+  expect(again).toMatchObject({about,personal:{scope:a.personal.scope}});
+  const row=()=>s.db.prepare('SELECT seen,text FROM entries WHERE statusId=?').get(again.status_id);
+  expect(row()).toMatchObject({seen:0});
+  const third=publishStatus(a,{...question,request_key:'third',supersedes:again.status_id}).status;
+  expect(row()).toMatchObject({seen:1});
+  expect(deleteTaskStatuses(task_id)).toBe(3);
+  expect([fleet,again,third].map(item=>findStatus(item.status_id))).toEqual([undefined,undefined,undefined]);
+  expect(()=>loadFile(s,a.personal.scope,again.personal!.id,file.id)).toThrow('file_not_found');
+  expect(row()).toMatchObject({seen:1,text:''});
+ }finally{s.close()}
 });

@@ -876,8 +876,8 @@ The LocalCoordinator is the only Progress writer when the room has one; otherwis
 the Developer writes it. To review holds the current result or the long material for
 one decision, never an archive. It asks the Owner nothing by itself. When an agent
 moves a mission to Review (\`task review\`), Fleet publishes the question whether the
-Owner accepts it, in that agent's name; \`--question\` sets its title, and running the
-command again after a new package asks again. A package with another decision is
+Owner accepts this revision, in that agent's name; \`--question\` sets its title. Any change
+of the package closes the question, and running the command again asks about the new one. A package with another decision is
 written with \`fleet_task_review_set\` and \`decision\`, which publishes that question in
 the same call. An agent that blocks a task says who it waits for: with
 \`--waits-for owner\` the reason is published as a question, with \`--waits-for other\`

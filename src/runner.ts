@@ -922,7 +922,7 @@ export async function runOnce(
     const unsubscribeInput = agentSession.subscribeInputRequests?.(request => {
       const author = statusAuthor();
       if (!author) return deps.log(`[${name}] a question could not be passed to the Owner: the agent has no verified identity yet`);
-      publishInputRequest(author, request);
+      publishInputRequest(author, request, error => deps.log(`[${name}] a question of the harness could not be passed to the Owner: ${(error as Error)?.message ?? String(error)}`));
     });
     unsubscribeRecovery = () => { unsubscribeFailure(); unsubscribeStartup?.(); unsubscribeTelemetry?.(); unsubscribeContinuity?.(); unsubscribeInput?.(); permissions.stop(); };
     if (role.owner_channel) {

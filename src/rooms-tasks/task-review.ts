@@ -14,7 +14,6 @@ import { stateRoot } from '../paths.js';
 import { MAX_FILE_BYTES, openDirectory } from '../file-delivery/reader.js';
 import { contributionUnread, getTask, reviewRevision, TaskStateError, updateTaskContribution } from './task-state.js';
 import { assertWorkspacePresent } from './workspace.js';
-import { closeMissionQuestions } from '../statuses/status-store.js';
 import type {
   TaskContributionAuthor, TaskProgressEntry, TaskRecord, TaskReview, TaskReviewArtifact,
 } from './types.js';
@@ -216,9 +215,6 @@ export function clearTaskReview(taskId: string, input: {
       updated_by: input.author, artifacts: [] };
     return { value: { review: task.review, removed }, changed: true };
   });
-  // The request is resolved, so its question is too, when the answer came another way than on the card.
-  try { closeMissionQuestions(taskId, status => status.about?.what === 'decision', 'the request in To review was resolved'); }
-  catch { /* the question stays open and can be closed by its author */ }
   for (const artifact of result.removed)
     try { removeStoredFile(dir, artifact.id); } catch { /* an unreferenced copy is swept later */ }
   return result;

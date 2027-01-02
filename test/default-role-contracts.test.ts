@@ -196,7 +196,7 @@ describe('packaged default role contract', () => {
         }
         expect(persona('Coordinator')).toMatch(/clarifications to the team by direct message/);
         for (const name of ['Developer', 'Engineer'])
-          expect(persona(name), `${source}:${name}`).toMatch(/you do not speak to the Owner for the mission.*asks the Owner with a question status.*publish no status yourself unless/);
+          expect(persona(name), `${source}:${name}`).toMatch(/you do not speak to the Owner for the mission.*asks the Owner: a decision as a question status, a credential as a secret request.*publish no status yourself unless/);
         expect(persona('Critic')).toMatch(/You do not speak to the Owner for the mission: publish no status unless/);
         expect(local).toMatch(/Opening To review does not resolve a request; the Owner's answer does/);
         for (const name of ['LocalCoordinator', 'Developer', 'Engineer'])

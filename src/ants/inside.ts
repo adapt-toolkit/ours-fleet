@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { resolveAgentChat } from '../assistant-chat/agent-scope.js';
 import { agentDir, agentsRoot } from '../paths.js';
 import { findStatus, listAllStatuses, statusAwaitsOwner, type StatusRecord } from '../statuses/status-store.js';
+import { reviewAsked } from '../statuses/mission-questions.js';
 import { readPin } from '../subscriptions/store.js';
 import { getTask } from '../rooms-tasks/task-state.js';
 import { age, chatRows, chatScope, clean, ends, hash, lines, ownerWroteSince, ownStatus, reminders, section, slug, workLog, type CollectDeps, type Collected, type ChatRow } from './collect.js';
@@ -239,7 +240,7 @@ function earlier(recipient: string, deps: CollectDeps) {
 const waitingFor = (deps: CollectDeps) => deps.config.ownerQuestions;
 /** An open question or request, in words that give away nothing of a permission request's command. */
 function openStatus(status: StatusRecord, deps: CollectDeps, own: boolean): unknown {
-  const permission = status.kind === 'permission', who = own ? 'You' : status.author.role;
+  const permission = status.kind === 'permission', secret = status.kind === 'secret', who = own ? 'You' : status.author.role;
   return {
     key: questionKey(hash(status.status_id)), check: `status:${status.status_id}`, waits: true, severity: 'high',
     title: permission ? `${own ? 'Your' : `${who}'s`} permission request has waited ${age(deps.now, status.created_at)} for the Owner`
@@ -248,6 +249,7 @@ function openStatus(status: StatusRecord, deps: CollectDeps, own: boolean): unkn
       : `${who} asked at ${status.created_at}. The card is still open and has no answer.`,
     evidence: permission ? 'the open permission card' : `status ${status.status_id}`, why: 'The Owner probably missed it, and work that depends on it stands still.',
     suggestion: permission ? 'The open request stays the one place to decide it: do not answer it, and do not copy its choices. If it is still needed, publish one alert status that points to it, and close your earlier alert about it.'
+      : secret ? `The open secret request ${status.status_id} stays the only way to hand it over: never ask for the value in a question or a message. If it is still needed, publish one alert status that points to it, and close your earlier alert about it. If not, have it closed.`
       : own ? `If you still need the answer, publish the question again as a question status with supersedes: ${status.status_id}, easy to answer at once and with your recommendation. That replaces the old card, so only one stays open. If not, close it.`
       : `Check with ${who} whether it still needs this. If so, have it publish the question again as a question status with supersedes: ${status.status_id}, so only one stays open. If it cannot, ask the Owner with a question status of your own and have the old one closed. If it is not needed, have it closed.`,
   };
@@ -328,10 +330,8 @@ function mission(ant: AntDefinition, deps: CollectDeps): Collected {
   };
 }
 
-const reviewAsked = (item: Mission): boolean => {
-  const asked = statuses().filter(status => status.kind === 'question' && status.about?.task_id === item.id && status.about.what === 'review').at(-1);
-  return !!asked && (statusAwaitsOwner(asked) || (!!asked.answer && !(item.review && item.review.at > asked.answer.answered_at)));
-};
+/** Asked about exactly the package that is there now. */
+const wasAsked = (item: Mission): boolean => { try { return reviewAsked(item.id, item.review?.revision ?? 0); } catch { return true; } };
 
 /** Everything that stands still because a person has to do something, other than the agents' own questions. */
 function waiting(deps: CollectDeps): Collected {
@@ -351,7 +351,7 @@ function waiting(deps: CollectDeps): Collected {
           suggestion: `Find out whether the blocker still holds. If only the Owner can remove it and no question status asks them, block it again with --waits-for owner and the question as the reason: Fleet then publishes it.`,
         }] : []),
         // The open question is the reminder. After an answer the team has the next step, until there is a new package.
-        ...(item.state === 'review' && late(item.review?.at ?? item.lastChange, afterMs) && !reviewAsked(item) ? [{
+        ...(item.state === 'review' && late(item.review?.at ?? item.lastChange, afterMs) && !wasAsked(item) ? [{
           key: `review:${item.id}`, check: `review:${item.id}`, waits: true, severity: 'medium', title: `Mission ${about(item)} has been in Review for ${age(deps.now, item.review?.at ?? item.lastChange)} and the Owner was not asked to accept it`,
           detail: 'No question status asks for this decision. A To review package alone asks nothing, and the Owner may never open it.', evidence: `mission record, review package of ${item.review?.at ?? item.lastChange}`, why: 'Finished work is not used until it is accepted.',
           suggestion: `Run \`ours-fleet task review ${item.id}\` again, or task.review with fleet_owner: Fleet then publishes the question in your name.`,
@@ -416,7 +416,7 @@ export function stillOpen(check: string, recipient?: string): boolean {
   if (kind === 'chat') return chatScope(rest[0]!) === rest[1] && ownerWroteSince(rest[0]!, Number(rest[2])) === false;
   const item = missions().find(entry => entry.id === rest[0]);
   if (kind === 'blocked') return !!item?.blocked && isOpen(item) && item.blocked.at === rest.slice(1).join(':');
-  return kind === 'review' ? item?.state === 'review' && !reviewAsked(item) : true;
+  return kind === 'review' ? item?.state === 'review' && !wasAsked(item) : true;
 }
 
 export const INSIDE: Record<string, (ant: AntDefinition, deps: CollectDeps) => Collected | Promise<Collected>> = {

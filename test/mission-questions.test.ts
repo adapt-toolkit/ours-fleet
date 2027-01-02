@@ -1,5 +1,8 @@
+import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -8,9 +11,9 @@ import { agentId } from './fixtures/agent-id.mjs';
 import { clearTaskReview, getTaskReview, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
 import { activateTask, blockTask, cancelTask, completeTask, createTask, getTask, reviewTask, unblockTask } from '../src/rooms-tasks/task-state.js';
 import { registerTaskTools } from '../src/rooms-tasks/task-tools.js';
-import { askBlock, askDecision, askingAgent, askReview, blockAsksOwner, publishInputRequest } from '../src/statuses/mission-questions.js';
+import { askBlock, askDecision, askingAgent, askReview, blockAsksOwner, openQuestionNote, publishInputRequest } from '../src/statuses/mission-questions.js';
 import { listFeed } from '../src/statuses/status-feed.js';
-import { closeStatus, findStatus, listAllStatuses, pendingStatusNotifications, publishStatus, recordAnswer, type StatusRecord } from '../src/statuses/status-store.js';
+import { closeStatus, deleteTaskStatuses, findStatus, listAllStatuses, pendingStatusNotifications, publishStatus, recordAnswer, type StatusRecord } from '../src/statuses/status-store.js';
 
 const A = `${agentId('Assistant')}@${'a1'.repeat(32)}`, D = `${agentId('Dev')}@${'a1'.repeat(32)}`;
 const assistant = { role: 'Assistant', identityCid: A };
@@ -29,24 +32,51 @@ beforeEach(() => {
 });
 afterEach(() => { if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous; });
 
-it('asks the Owner to accept a result, with what it is on the card, and asks again only after a new package', () => {
+it('asks the Owner to accept exactly the package that is there, and never counts an answer about another one', () => {
   const id = mission();
   write(id, '# Importer\n\nReads CSV. PR #7 is green.');
   reviewTask(id);
   const first = askReview(assistant, id);
-  expect(first).toMatchObject({ outcome: 'asked', status: { kind: 'question', author: { identity_cid: A }, about: { task_id: id, what: 'review' } } });
+  expect(first).toMatchObject({ outcome: 'asked', status: { kind: 'question', author: { identity_cid: A }, about: { task_id: id, what: 'review', of: '1' } } });
   expect(first.status.body).toContain('Reads CSV. PR #7 is green.');
   expect(listFeed({ kind: 'mission', taskId: id }).open_questions).toEqual([first.status.status_id]);
   expect(askReview(assistant, id)).toMatchObject({ outcome: 'open', status: { status_id: first.status.status_id } });
-  answer(first.status, new Date(Date.now() + 1000));
-  // The Owner answered and nothing changed since: repeating the step brings nothing back.
-  expect(askReview(assistant, id)).toMatchObject({ outcome: 'answered', status: { status_id: first.status.status_id } });
-  expect(open()).toEqual([]);
-  const answered = findStatus(first.status.status_id)!;
-  while (new Date().toISOString() <= answered.answer!.answered_at) { /* the new package is later than the answer */ }
+  // A new version: the old card can no longer be answered, and the new one has to be asked about.
   write(id, '# Importer\n\nReads CSV and XLSX.');
-  expect(askReview(assistant, id, 'Принять импорт?')).toMatchObject({ outcome: 'asked', status: { title: 'Принять импорт?' } });
-  expect(open()).toHaveLength(1);
+  expect(() => answer(first.status, new Date())).toThrow('closed');
+  expect(openQuestionNote(id)).toContain('not asked to accept this version');
+  const second = askReview(assistant, id, 'Принять импорт?');
+  expect(second).toMatchObject({ outcome: 'asked', status: { title: 'Принять импорт?', about: { of: '2' } } });
+  answer(second.status, new Date());
+  expect(askReview(assistant, id)).toMatchObject({ outcome: 'answered', status: { status_id: second.status.status_id } });
+  expect(open()).toEqual([]);
+  write(id, '# Importer\n\nFixed.');
+  expect(askReview(assistant, id).outcome).toBe('asked');
+});
+
+it('leaves only the newest question in what waits for the Owner, and nothing of a deleted mission', () => {
+  const id = mission(), waiting = () => listFeed({ kind: 'mission', taskId: id }, { eligible: true }).items.filter(item => item.kind === 'question').map(item => item.status_id);
+  blockTask(id, 'Which licence?');
+  const first = askBlock(assistant, id, 'Which licence?').status;
+  const again = publishStatus(assistant, { kind: 'question', title: 'Which licence, please?', body: '', interaction: { mode: 'text' }, supersedes: first.status_id }).status;
+  expect(waiting()).toEqual([again.status_id]);
+  unblockTask(id);
+  expect(waiting()).toEqual([]);
+  // One its author closed stays news until it was displayed.
+  const own = publishStatus({ role: 'Dev', identityCid: D, taskId: id }, { kind: 'question', title: 'Which region?', body: '', interaction: { mode: 'text' } }).status;
+  closeStatus({ role: 'Dev', identityCid: D }, own.status_id, 'not needed');
+  expect(waiting()).toEqual([own.status_id]);
+  const unrelated = publishStatus(assistant, { kind: 'update', title: 'Else', body: '' }).status;
+  expect(deleteTaskStatuses(id)).toBe(3);
+  expect(listAllStatuses().map(status => status.status_id)).toEqual([unrelated.status_id]);
+});
+
+it('asks once when two processes do the same step at the same time', async () => {
+  const id = mission();
+  reviewTask(id);
+  const code = `import { askReview } from ${JSON.stringify(pathToFileURL(resolve('dist/statuses/mission-questions.js')).href)}; askReview(${JSON.stringify(assistant)}, ${JSON.stringify(id)});`;
+  await Promise.all(Array.from({ length: 4 }, () => promisify(execFile)(process.execPath, ['--input-type=module', '-e', code], { env: process.env })));
+  expect(listAllStatuses()).toHaveLength(1);
 });
 
 it('is not silenced by another question about the same mission', () => {
@@ -84,7 +114,8 @@ it('closes the question of a block when it is over or has another reason, and wi
 it.each([['accepted in the App', completeTask], ['cancelled', cancelTask]] as const)('leaves no open question behind when the mission is %s', (_name, end) => {
   const id = mission(), other = mission();
   if (end === completeTask) reviewTask(id);
-  askReview(assistant, id); askReview(assistant, other);
+  blockTask(other, 'Which licence?'); askBlock(assistant, other, 'Which licence?');
+  if (end === completeTask) askReview(assistant, id);
   publishStatus({ role: 'Dev', identityCid: D, taskId: id }, { kind: 'question', title: 'Which region?', body: '', interaction: { mode: 'text' } });
   end(id);
   expect(open().map(status => status.about?.task_id)).toEqual([other]);
@@ -134,10 +165,14 @@ it('publishes the decision of a To review package in the same call, once, and cl
   expect(await set({ decision: { ...decision, interaction: { mode: 'single' } } })).toMatchObject({ failed: true, value: { error: 'invalid_request' } });
   expect(getTaskReview(id)).toBeUndefined();
   const first = await set({ decision });
-  expect(first.value.owner_question).toMatchObject({ title: 'CSV or XLSX?', state: 'active' });
+  expect(first.value.owner_question).toMatchObject({ title: 'CSV or XLSX?', outcome: 'asked' });
   expect((await set({ decision })).value.owner_question.status_id).toBe(first.value.owner_question.status_id);
   expect(open()).toMatchObject([{ author: { identity_cid: D }, about: { task_id: id, what: 'decision' } }]);
-  expect((await set({ markdown: 'Result', expected_markdown: 'Long comparison' })).value.note).toContain(first.value.owner_question.status_id);
+  // Another question, or the same one about a new text, replaces it; there is never a second one.
+  const other = await set({ decision: { ...decision, title: 'CSV first?' } });
+  expect(open().map(status => status.status_id)).toEqual([other.value.owner_question.status_id]);
+  const renewed = await set({ markdown: 'Longer comparison', expected_markdown: 'Long comparison', decision });
+  expect(open().map(status => status.status_id)).toEqual([renewed.value.owner_question.status_id]);
   clearTaskReview(id, { expectedRevision: getTaskReview(id)!.revision!, author: operator });
   expect(open()).toEqual([]);
   // Ordinary preparation of a package asks nobody and says so.
@@ -156,4 +191,11 @@ it('turns what a harness asks inside a session into one status each, and a secre
   expect(made.map(status => [status.kind, status.interaction?.mode])).toEqual([['question', 'single'], ['question', 'text'], ['alert', undefined]]);
   expect(publishInputRequest(assistant, request).map(status => status.status_id)).toEqual(made.map(status => status.status_id));
   expect(listAllStatuses()).toHaveLength(3);
+  // One that is too long is shortened by what it takes in bytes, and one that fails does not hold back the next.
+  const failed: unknown[] = [];
+  const mixed = publishInputRequest(assistant, { key: 'second', questions: [
+    { id: 'a', question: '😀'.repeat(70_000), secret: false, options: [] }, { id: 'b', question: null as never, secret: false, options: [] },
+    { id: 'c', question: 'Still asked?', secret: false, options: [] }] }, error => failed.push(error));
+  expect(mixed.map(status => status.title.slice(0, 12))).toEqual(['😀'.repeat(6), 'Still asked?']);
+  expect(failed).toHaveLength(1);
 });

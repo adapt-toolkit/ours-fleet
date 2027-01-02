@@ -7,7 +7,7 @@ import {
 } from './task-review.js';
 import { getTask, TaskStateError } from './task-state.js';
 import { StatusError } from '../statuses/status-store.js';
-import { askDecision, askingAgent, checkDecision, openQuestionNote } from '../statuses/mission-questions.js';
+import { askDecision, askedSummary, askingAgent, checkDecision, openQuestionNote } from '../statuses/mission-questions.js';
 import type { TaskContributionAuthor, TaskProgressEntry } from './types.js';
 
 /** The task this agent belongs to, from supervisor launch records; never from tool arguments. */
@@ -154,8 +154,7 @@ export function registerTaskTools(
           allowOther: z.boolean().optional(),
           placeholder: z.string().optional(),
         }).describe('As for a question in fleet_status_publish.'),
-        supersedes: z.string().optional().describe('ID of your own open question this one replaces.'),
-      }).optional().describe('Required when the package contains a decision for the Owner. Do not publish the same question separately, and do not pass one that the agent speaking to the Owner already asked.'),
+      }).optional().describe('Required when the package contains a decision for the Owner. It replaces the open decision of this package; the same one is not asked twice. Changing the text closes its question, so pass the decision again with the new text. Never for a credential: that needs a secret request. Do not publish the same question separately, and do not pass one that the agent speaking to the Owner already asked.'),
     },
   }, async args => run((bound, author) => {
     // The question is checked first: a package is never written with a decision nobody can be asked.
@@ -169,7 +168,7 @@ export function registerTaskTools(
         `the package was written, but the Owner was not asked: ${error instanceof Error ? error.message : 'the question could not be stored'}. Repeat the call to ask; the package stays as it is.`);
     }
     return { task_id: bound.taskId, review: publicReview(review),
-      ...(question ? { owner_question: { status_id: question.status_id, title: question.title, state: question.state } } : args.markdown.trim() ? { note: openQuestionNote(bound.taskId) } : {}) };
+      ...(question ? { owner_question: askedSummary(question) } : args.markdown.trim() ? { note: openQuestionNote(bound.taskId) } : {}) };
   }));
 
   server.registerTool('fleet_task_review_clear', {

@@ -14,7 +14,7 @@ import { mkdirSync, writeFileSync, existsSync, readdirSync, readFileSync, rmSync
 import { isAbsolute, join } from 'node:path';
 
 import { replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
-import { priorEdit, prepareCard, cardDigest, indexCard, type PersonalCard } from '../assistant-chat/cards.js';
+import { priorEdit, prepareCard, cardDigest, dropCard, indexCard, type PersonalCard } from '../assistant-chat/cards.js';
 import { fenced, type ChatBinding } from '../assistant-chat/binding.js';
 import { digest } from '../assistant-chat/store.js';
 import { canonicalJson } from '../canonical-json.js';
@@ -77,8 +77,11 @@ export interface PermissionResolutionInput {
   decision: 'allowed' | 'denied' | 'cancelled' | 'expired'; decisionSource: 'automatic' | 'manual'; optionId?: string; reason?: string; at: string;
 }
 
-/** What a question settles about a mission: its result, its block (for this very reason), or a decision in its To review package. */
-export interface QuestionAbout { task_id: string; what: 'review' | 'block' | 'decision'; reason?: string }
+/**
+ * What a question settles about a mission, and for which state of it (`of`): accepting its result (the package revision),
+ * removing its block (the reason), or a decision in its To review package (a digest of the package text).
+ */
+export interface QuestionAbout { task_id: string; what: 'review' | 'block' | 'decision'; of: string }
 
 export interface StatusRecord {
   personal?: PersonalCard;
@@ -98,7 +101,8 @@ export interface StatusRecord {
   /** The mission this question is about. Set by Fleet where it asks for an agent, never taken from a publish request. */
   about?: QuestionAbout;
   state: 'active' | 'closed';
-  closed?: { reason: string; at: string; superseded_by?: string };
+  /** `settled`: Fleet closed it because the mission went on, so it is not news for the Owner. */
+  closed?: { reason: string; at: string; superseded_by?: string; settled?: true };
   supersedes?: string;
   request_key?: string;
   /** The Owner's one accepted answer to a question, committed atomically with its delivery state. */
@@ -556,7 +560,7 @@ export function closeMissionQuestions(taskId: string, settled: (status: StatusRe
       const current = readStatus(path);
       if (!statusAwaitsOwner(current)) return;
       const at = now.toISOString();
-      writeStatus(withEvents({ ...current, state: 'closed', closed: { reason, at }, updated_at: at }, resolveEvents(current)));
+      writeStatus(withEvents({ ...current, state: 'closed', closed: { reason, at, settled: true }, updated_at: at }, resolveEvents(current)));
       closed++;
     });
   return closed;
@@ -672,12 +676,15 @@ export function setAnswerDelivery(statusId: string, submissionId: string, delive
 /**
  * Seen state (Owner requirement 12): an informational status is seen once its current revision was displayed. An
  * open question is seen only when the Owner has answered it; displaying it never counts. A question that ended
- * without the Owner's answer (closed or superseded) is informational from then on.
+ * without the Owner's answer because its author closed it is informational from then on; one that was replaced, or that
+ * the mission settled, is done.
  */
 export function statusSeen(status: StatusRecord): boolean {
   // Routing changes the notification channel. Historical Telegram items use
   // the same rule as new ones, without rewriting private status records.
   if (status.telegram_only) return !statusAwaitsOwner(status);
+  // Replaced by a newer question, or settled by the mission itself: nothing is left for the Owner here.
+  if (status.state === 'closed' && (status.closed?.superseded_by || status.closed?.settled)) return true;
   // A personal card has one display marker. A viewed question still requires an answer.
   if (status.personal) return !!status.answer || !!status.seen_revision;
   if ((status.kind === 'question' || status.kind === 'secret') && status.state === 'active') return !!status.answer;
@@ -864,7 +871,7 @@ export function listAllStatuses(): StatusRecord[] {
     .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.status_id.localeCompare(b.status_id));
 }
 
-/** Mission deletion removes only the statuses associated with that mission; the authors' other statuses stay. */
+/** Mission deletion removes only the statuses associated with that mission, also questions others asked about it; the authors' other statuses stay. */
 export function deleteTaskStatuses(taskId: string): number {
   let removed = 0;
   for (const cid of authors()) {
@@ -872,7 +879,10 @@ export function deleteTaskStatuses(taskId: string): number {
       for (const path of authorStatusFiles(cid)) {
         let record: StatusRecord;
         try { record = readStatus(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
-        if (record.task_id === taskId) { rmSync(path, { force: true }); removed++; }
+        if (record.task_id !== taskId && record.about?.task_id !== taskId) continue;
+        // The card's own traces first: an interrupted deletion then finds the record again.
+        dropCard(record);
+        rmSync(path, { force: true }); removed++;
       }
       for (const name of readdirSync(authorDir(cid)).filter(name => name.startsWith('.repeat-')))
         if (readRepeat(join(authorDir(cid), name)).task_id === taskId) rmSync(join(authorDir(cid), name), { force: true });

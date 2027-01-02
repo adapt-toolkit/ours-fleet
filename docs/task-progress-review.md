@@ -50,17 +50,20 @@ is always an open question status, and Fleet publishes it where it can tell:
 
 | Step of an agent | What Fleet does |
 | --- | --- |
-| Moves the mission to Review (`task review`, `task.review`) | Publishes the question whether the Owner accepts the result, with the package text on the card (up to 6,000 characters). `--question` / `question` sets its title. Run again in Review, it returns the open question, or the answered one while the package is unchanged, and asks again once there is a new package. |
+| Moves the mission to Review (`task review`, `task.review`) | Publishes the question whether the Owner accepts the result, with the package text on the card (up to 6,000 characters). `--question` / `question` sets its title. The question is about exactly this revision of the package: any change closes it, and running the command again asks about the new one. Without a change it returns the question that is open or answered. |
 | Blocks the mission (`task block`, `task.block`) | The agent must say who it waits for: `--waits-for owner` / `waitsFor: owner` publishes the reason as a question, `other` asks nobody. Without it the call is refused and nothing changes. |
-| Writes a decision into To review (`fleet_task_review_set` with `decision`) | Checks the question first, then writes the package and publishes the question. Without `decision` the result says whether any question about the mission is open. |
+| Writes a decision into To review (`fleet_task_review_set` with `decision`) | Checks the question first, then writes the package and publishes the question. A package has one open decision: another one replaces it, a new text closes it, and attaching files leaves it. Without `decision` the result says whether any question about the mission is open. |
 
 The question belongs to the agent that took the step, and the answer arrives in
-its session. An agent whose identity is not verified yet is refused. The same
+its session. A member that asks this way says so in the room and posts the answer
+there, so the agent that speaks to the Owner does not ask again. An agent whose identity is not verified yet is refused. The same
 steps taken by the Owner in the App, or by the local operator, ask nothing.
 
 An open question stays in the Feed until it is answered or closed. Fleet closes it
 when the mission settles it another way: it is unblocked or blocked for another
-reason, it ends or is deleted, or the package is cleared (for a `decision`). An
+reason, it ends or is deleted, or the package changes. Such a question, and one that
+was replaced, leaves the list of what waits for the Owner at once. Deleting the
+mission deletes the questions about it. An
 answered question is never touched. A question that was answered or closed can no
 longer be superseded, so a late reminder cannot bring it back.
 
@@ -164,7 +167,7 @@ agent that is a listed task member must match that member's identity CID.
 | `fleet_task_progress_list` | Read the log oldest first, in pages; pass `after` = the previous page's `next_after`. |
 | `fleet_task_progress_append` | Append one entry (`text`, optional `request_key`). |
 | `fleet_task_review_show` | Read the package Markdown and file list. |
-| `fleet_task_review_set` | Replace the Markdown; pass the Markdown you last read as `expected_markdown` (`""` when empty). Attached files are kept. `decision` (`title`, `body`, `interaction`, optional `supersedes`) publishes the question in the package. |
+| `fleet_task_review_set` | Replace the Markdown; pass the Markdown you last read as `expected_markdown` (`""` when empty). Attached files are kept. `decision` (`title`, `body`, `interaction`) publishes the question in the package. |
 | `fleet_task_review_clear` | Clear the resolved request: Markdown and every file, only if `expected_revision` is still current. Optional `markdown` writes the next request in the same change. Returns the package and the removed files. |
 | `fleet_task_review_detach` | Remove one file by `artifact_id`. |
 

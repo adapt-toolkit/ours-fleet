@@ -231,3 +231,15 @@ it('has a question asked again as a status that replaces the old one, then waits
   clock.now += 7 * HOUR; await reader.tick(); await reader.tick();
   expect(reader.texts).toHaveLength(2);
 });
+
+it('never has a secret or a permission asked for as a question', async () => {
+  await provision();
+  const clock = { now: Date.now() };
+  configure(ONLY('questions'));
+  const secret = publishStatus(author('Reader'), { kind: 'secret', title: 'API key', body: 'For the importer', secret_path: '/tmp/never-written' }, new Date(clock.now - 5 * HOUR)).status;
+  const reader = manager('Reader', clock);
+  await reader.tick(); await reader.tick();
+  expect(reader.texts[0]).toContain(`The open secret request ${secret.status_id} stays the only way`);
+  expect(reader.texts[0]).not.toContain('supersedes: ');
+  expect(reader.texts[0]).toContain('permission request or a secret request, never ask for it another way');
+});

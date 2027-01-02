@@ -5,7 +5,7 @@ import { publishFleetResourceCommit } from '../application/resource-observer.js'
 import type { ArchivedMemberAbsence } from './types.js';
 import { existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync, rmSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { fsyncDirectory, replaceFileAtomically, withSynchronousFileLock } from '../atomic-file.js';
 import { incarnationEnded, processIncarnation, type ProcessIncarnation } from '../process-incarnation.js';
 import { stateRoot } from '../paths.js';
@@ -217,16 +217,25 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
   publishFleetResourceCommit(taskPath(record.task_id));
 }
 
-/** A change of the mission that settles its open questions, whoever made it, closes them. The change itself always stands. */
+/** Which text of a To review package a decision is about. Files can be attached after the question was asked. */
+export const packageDigest = (review: { markdown: string } | undefined): string => createHash('sha256').update(review?.markdown ?? '').digest('hex').slice(0, 32);
+
+/**
+ * A change of the mission that settles its open questions, or makes them about something that is no longer there, closes
+ * them, whoever made it. The change itself always stands.
+ */
 function settleQuestions(previous: StoredTaskRecord, record: TaskRecord | StoredTaskRecord): void {
   const gone = record.deletion?.status === 'pending' && previous.deletion?.status !== 'pending';
   const ended = TASK_TERMINAL_STATES.includes(record.state) && !TASK_TERMINAL_STATES.includes(previous.state);
-  // Blocked again for another reason: the earlier question no longer matches.
   const unblocked = !!previous.blocked && previous.blocked.reason !== record.blocked?.reason;
-  if (!gone && !ended && !unblocked) return;
+  const rewritten = reviewRevision(previous.review) !== reviewRevision(record.review);
+  if (!gone && !ended && !unblocked && !rewritten) return;
+  const close = (settled: Parameters<typeof closeMissionQuestions>[1], reason: string) => closeMissionQuestions(record.task_id, settled, reason);
   try {
-    closeMissionQuestions(record.task_id, status => gone || ended || status.about?.what === 'block',
-      gone ? 'the mission was deleted' : ended ? `the mission is ${record.state}` : 'the mission is no longer blocked for this reason');
+    if (gone || ended) close(() => true, gone ? 'the mission was deleted' : `the mission is ${record.state}`);
+    if (unblocked) close(({ about }) => about?.what === 'block' && about.of !== record.blocked?.reason, 'the mission is no longer blocked for this reason');
+    if (rewritten) close(({ about }) => (about?.what === 'review' && about.of !== String(reviewRevision(record.review)))
+      || (about?.what === 'decision' && about.of !== packageDigest(record.review)), 'the To review package changed');
   } catch { /* the question stays open and can be closed by its author */ }
 }
 

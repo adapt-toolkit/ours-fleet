@@ -29,7 +29,7 @@ function brainSummary(choice: MemberPreview) {
 
 const done = { state: 'succeeded' };
 const waitsForOwner = (value: string | undefined): boolean => {
-  try { return blockAsksOwner(value, true); }
+  try { return blockAsksOwner(value, true, 'waitsFor: owner|other'); }
   catch (error) { throw new MemberRequestRejected((error as Error).message, 'invalid_request', undefined, 'waitsFor'); }
 };
 const ownerQuestion = ({ status, outcome }: Asked) => ({ ownerQuestion: status.status_id, ownerQuestionOutcome: outcome });
