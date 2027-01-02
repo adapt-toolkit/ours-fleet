@@ -281,6 +281,13 @@ export function registerNativeParticipationCommands(program: Command,
     .argument('<harness>', 'claude or codex', harness)
     .argument('<session-id>', 'native session UUID', nativeId)
     .action(async (host: NativeHarness, session: string) => (await store()).leave(host, session));
+  participation.command('reset').description('Finish the cleanup an older release left unfinished, so the session can join again')
+    .argument('<harness>', 'codex', harness)
+    .argument('<session-id>', 'native session UUID', nativeId)
+    .action(async (host: NativeHarness, session: string) => {
+      if (host !== 'codex') throw new Error('Only a Codex session can be reset.');
+      await (await store()).resetCleanup(session);
+    });
   participation.command('hooks').description('Print Claude Code user-scope hook configuration')
     .argument('<harness>', 'claude', harness)
     .action((host: NativeHarness) => {

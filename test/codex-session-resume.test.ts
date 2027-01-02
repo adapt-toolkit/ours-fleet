@@ -90,6 +90,7 @@ afterEach(async () => {
 const registry = () => ({
   authorization: () => ({ grant: 'g', codexSocket: socket,codexDesktop:permission }),
   desktopAllowed: () => allowed,
+  unfinishedCleanup: () => undefined,
   list: () => rows,
 }) as unknown as NativeParticipation;
 
@@ -531,4 +532,31 @@ it('uses the saved metadata date for a protected conversation without publishing
 it('gives a usable alternative after leave without promising a reconnect command',async()=>{
  allowed=false;
  expect((await catalogue().session(THREAD)).session.reason).toMatchObject({code:'participation_withdrawn',message:expect.stringContaining('Continue in Codex')});
+});
+
+it('reports an unresolved earlier cleanup at once, without opening the thread in Codex', async () => {
+  const store = registry();
+  store.unfinishedCleanup = id => id === THREAD ? 'unresolved' : undefined;
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => store);
+  try {
+    await expect(service.start(THREAD, 'request-cleanup')).rejects.toMatchObject({
+      message: expect.stringContaining(`ours-fleet participation reset codex ${THREAD}`),
+      details: { reason: 'registration_cleanup_pending' },
+    });
+    expect(calls).not.toContain('thread/resume');
+  } finally { await service.close(); }
+});
+
+it('names a cleanup that did not finish in time instead of suggesting an update', async () => {
+  joinsOnLoad = false;
+  const store = registry();
+  store.unfinishedCleanup = () => 'pending';
+  const service = new CodexSessionResume(join(root, 'resumes'), async () => store, undefined, { readyMs: 200, pollMs: 20 });
+  try {
+    await service.start(THREAD, 'request-pending');
+    await vi.waitFor(() => expect(service.receipt(THREAD, 'request-pending')).toMatchObject({ state: 'failed' }));
+    const { error } = service.receipt(THREAD, 'request-pending');
+    expect(error).toContain('still closing');
+    expect(error).not.toContain('Update Ours');
+  } finally { await service.close(); }
 });
