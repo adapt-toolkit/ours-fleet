@@ -53,11 +53,11 @@ const KEY_LINES = 200;
  * `redactLogLine` for consecutive lines of one log. A key runs over many lines, and a line from its middle
  * cannot always be recognized alone.
  * - Inside a known key, after its first line or a header, everything that can belong to it is hidden.
- * - For a while after that, and for the first `start` lines because they may be from the middle of a key, only
+ * - For a while after that, and at the start because the log may be read from the middle of a key, only
  *   lines that look like key material by themselves are hidden, and a short last line right after them.
  */
-export function logLineRedactor(start = KEY_LINES): typeof redactLogLine {
-  let known = false, suspect = start, prefix: string | undefined, afterMaterial = false;
+export function logLineRedactor(): typeof redactLogLine {
+  let known = false, suspect = KEY_LINES, prefix: string | undefined, afterMaterial = false;
   return (line, patterns) => {
     const rest = afterMaterial;
     afterMaterial = false;
@@ -87,7 +87,7 @@ export function logLineRedactor(start = KEY_LINES): typeof redactLogLine {
 
 /** The same for lines that are all there: the end of a key also tells what came before it. */
 export function redactLogLines(lines: readonly string[]): Array<ReturnType<typeof redactLogLine>> {
-  const redactLine = logLineRedactor(1), result = lines.map(line => redactLine(line));
+  const redactLine = logLineRedactor(), result = lines.map(line => redactLine(line));
   for (const [end, line] of lines.entries()) {
     const marker = [...line.matchAll(PEM_MARKER)][0];
     if (marker?.[1] !== 'END' || !isPrivate(marker[2]!)) continue;

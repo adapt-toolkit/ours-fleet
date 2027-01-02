@@ -82,8 +82,11 @@ describe('private keys in logs', () => {
       const log = wrap(['ready', notice, body[0]!, body[1]!, notice, body[2]!, notice, key('').at(-1)!, 'done']);
       expect(redactLogLines(log).map(item => item.text)).toEqual(log.map((line, at) => [2, 3, 5, 7].includes(at) ? hidden : line));
     }
+    // A page that is cut at both ends of a key has neither its first nor its last line.
+    const cut = prefixed([notice, body[0]!, notice, body[1]!, body[0]!]);
+    expect(redactLogLines(cut).map(item => item.text)).toEqual([cut[0], hidden, cut[2], hidden, hidden]);
     // A public key is a boundary: what comes before it belongs to something else.
-    const other = ['Q'.repeat(64), '-----END PUBLIC KEY-----'];
+    const other = ['-----BEGIN PUBLIC KEY-----', 'Q'.repeat(64), '-----END PUBLIC KEY-----'];
     expect(redactLogLines([notice, ...other, body[0]!, key('').at(-1)!]).map(item => item.text)).toEqual([notice, ...other, hidden, hidden]);
   });
 
@@ -96,9 +99,9 @@ describe('private keys in logs', () => {
   });
 
   it('leaves public keys, certificates and ordinary lines alone', () => {
-    const lines = ['ready', 'x'.repeat(64), '-----BEGIN CERTIFICATE-----', 'Q'.repeat(64), '-----END CERTIFICATE-----', '-----BEGIN PUBLIC KEY-----', 'Q'.repeat(64), '-----END PUBLIC KEY-----', 'the PRIVATE KEY is missing', 'done'];
+    const lines = ['ready', '-----BEGIN CERTIFICATE-----', 'Q'.repeat(64), '-----END CERTIFICATE-----', '-----BEGIN PUBLIC KEY-----', 'Q'.repeat(64), '-----END PUBLIC KEY-----', 'the PRIVATE KEY is missing', 'done'];
     expect(redactLogLines(lines).map(item => item.text)).toEqual(lines);
-    expect(byLine(lines.filter(line => !line.startsWith('xxx')))).toEqual(lines.filter(line => !line.startsWith('xxx')));
+    expect(byLine(lines)).toEqual(lines);
     expect(redactLogLine(lines.join('\n'))).toEqual({ text: lines.join('\n'), redactionApplied: false });
   });
 
