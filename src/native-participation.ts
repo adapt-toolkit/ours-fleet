@@ -4,9 +4,9 @@ import { savedAgentAddress } from './agent-ours/saved-identity.js';
 import { sdkHistoryQuery, type AgentHistoryQuery } from './agent-ours/correspondence.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { OursClient } from '@ours.network/sdk';
-import { ApplicationIdentityStore } from '@ours.network/mcp/application-identities';
+import { applicationIdentityConfigPath, ApplicationIdentityStore } from '@ours.network/mcp/application-identities';
 import type { HostProfile } from '@ours.network/mcp/dist/types/host-profile.d.ts';
 import { atomicPrivateWrite } from './agent-ours/state.js';
 import { withFileLock } from './atomic-file.js';
@@ -71,6 +71,10 @@ type Session = {
   closed?: true;
   /** What an unfinished cleanup of this closed registration is for. Releases up to 3.3.0 did not record it. */
   closing?: 'end' | 'withdraw';
+  /** The Ours session owner that cleanup releases; Codex may attach another one before a retry. */
+  closingOwner?: string;
+  /** That owner and the session's visibility are already released. */
+  released?: true;
   withdrawn?: true;
   activation?: string;
   generation?: string;
@@ -134,6 +138,14 @@ async function nativeEnd(profile: HostProfile, session: string, activation?: str
   await endNativeSession(profile, session, process.env, activation);
 }
 
+/** The owner Ours has on record for a session and has not released yet. */
+async function nativeOwner(profile: HostProfile, session: string): Promise<string | undefined> {
+  const { nativeSessionRecordPath }: typeof import('@ours.network/mcp/dist/types/native-session.d.ts') = await import(nativeModule);
+  const record = read<{ ownerInstanceId?: string; state?: string }>(
+    nativeSessionRecordPath(dirname(applicationIdentityConfigPath()), profile.expectedInstanceId, session));
+  return record?.state === 'ended' ? undefined : record?.ownerInstanceId;
+}
+
 function key(...parts: string[]): string {
   return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
@@ -165,6 +177,7 @@ export class NativeParticipation {
     private readonly visibility = new ApplicationIdentityStore({ instanceId: profile.expectedInstanceId }),
     private readonly managedSessions: () => Set<string> = managedSessionIds,
     private readonly endOwner = nativeEnd,
+    private readonly currentOwner = nativeOwner,
   ) {}
 
   private savedAssistant(): string | undefined {
@@ -263,8 +276,11 @@ export class NativeParticipation {
 
   /** The user's word that an unresolved Codex session ended: finish its cleanup, after which it may join again. */
   async resetCleanup(session: string): Promise<void> {
-    if (this.unfinishedCleanup(session) !== 'unresolved') throw new Error('This session has no unfinished cleanup to reset.');
-    await this.forget('codex', session);
+    const seen = read<Session>(this.sessionPath('codex', session));
+    await this.close('codex', session, 'end', { explicit: true, check: row => {
+      if (!row?.closed || row.withdrawn || row.closing || row.cid !== seen?.cid || row.generation !== seen?.generation)
+        throw new Error('This session has no unfinished cleanup to reset.');
+    } });
   }
 
   async authorize(codexSocket?: string, codexHome?: string, codexDesktop = false): Promise<void> {
@@ -630,7 +646,7 @@ export class NativeParticipation {
       if (harness === 'codex' && previous?.closing) {
         // A cleanup that was interrupted after it closed the registration: finish it before anything can join.
         const withdrawn = previous.closing === 'withdraw';
-        await this.finishLeave(path, previous, withdrawn);
+        await this.finishLeave(path, previous, previous.closing);
         if (withdrawn || this.authorization()?.grant !== grant.grant) return false;
         previous = undefined;
       }
@@ -663,7 +679,8 @@ export class NativeParticipation {
         try { verified = !verify || await verify(identity.address); }
         catch { verified = false; }
         if (this.authorization()?.grant !== grant.grant || !verified) {
-          atomicPrivateWrite(path, { ...joined, closed: true, closing: 'end' });
+          atomicPrivateWrite(path, { ...joined, closed: true, closing: 'end',
+            ...(harness === 'codex' ? { closingOwner: await this.currentOwner(this.profile, session) } : {}) });
           await this.endOwner(this.profile, session, joined.activation);
           await this.visibility.remove(agentIdOf(joined.cid)!);
           rmSync(path, { force: true });
@@ -688,15 +705,28 @@ export class NativeParticipation {
     if (!row) return;
     if(expected && (row.generation!==expected.generation || row.cid!==expected.cid))
       throw new Error('The native registration changed before removal.');
-    await this.leave(harness, session, false, undefined, row.activation, row.generation);
+    await this.close(harness, session, 'end', { explicit: true, activation: row.activation, generation: row.generation });
   }
 
   async leave(harness: NativeHarness, session: string, withdraw = true, grant?: string,
     activation?: string, generation?: string): Promise<void> {
+    await this.close(harness, session, withdraw ? 'withdraw' : 'end', { grant, activation, generation });
+  }
+
+  /**
+   * Close a registration. Only an `explicit` request of the user may end a withdrawn Codex session or one whose intent
+   * is unknown; a watcher, an unloaded thread or a revoked grant leaves both out of Fleet.
+   */
+  private async close(harness: NativeHarness, session: string, intent: 'end' | 'withdraw', options: {
+    grant?: string; activation?: string; generation?: string; explicit?: boolean; check?: (row: Session | undefined) => void;
+  }): Promise<void> {
+    const { grant, activation, generation, explicit } = options;
+    const withdraw = intent === 'withdraw';
     const path = this.sessionPath(harness, session);
     if (!read<Session>(path) && !this.authorization()) return;
     await withFileLock(`${path}.lock`, async () => {
       const row = read<Session>(path);
+      options.check?.(row);
       if (!row && withdraw && harness === 'codex' && this.authorization()?.codexDesktop) {
         atomicPrivateWrite(path,{harness,nativeId:session,grant:this.authorization()?.grant,closed:true,withdrawn:true,cursor:0,name:''});
         return;
@@ -704,23 +734,31 @@ export class NativeParticipation {
       if (!row || (grant && row.grant !== grant) || (generation && row.generation !== generation)
           || (harness === 'claude' && !row.activation)
           || (!withdraw && row.activation !== activation && (row.generation || row.activation))) return;
+      const keep = harness === 'codex' && !explicit;
       if (row.withdrawn) {
-        if (!withdraw) {
+        if (!withdraw && !keep) {
           rmSync(path, { force: true });
           rmSync(path + '.metadata', { force: true });
         }
         return;
       }
-      // An unfinished withdrawal stays one, whoever finishes it.
-      const withdrawing = withdraw || row.closing === 'withdraw';
       await this.preserveLegacyParticipant(row);
-      atomicPrivateWrite(path, { ...row, closed: true, closing: withdrawing ? 'withdraw' : 'end' });
-      await this.finishLeave(path, row, withdrawing);
+      // A retry keeps the owner and progress of the attempt it finishes.
+      const progress = row.closing || harness !== 'codex' ? row
+        : { ...row, closingOwner: await this.currentOwner(this.profile, session) };
+      if (!withdraw && keep && row.closed && !row.closing) {
+        await this.finishLeave(path, progress, 'unresolved');
+        return;
+      }
+      const closing = withdraw || (keep && row.closing === 'withdraw') ? 'withdraw' : 'end';
+      const pending: Session = { ...progress, closed: true, closing };
+      atomicPrivateWrite(path, pending);
+      await this.finishLeave(path, pending, closing);
     });
   }
 
-  /** Release what a closed registration holds, then settle it. Every step can be repeated after an interruption. */
-  private async finishLeave(path: string, row: Session, withdraw: boolean): Promise<void> {
+  /** Release what a closed registration holds, then settle it. Safe to repeat after an interruption at any step. */
+  private async finishLeave(path: string, row: Session, settle: 'end' | 'withdraw' | 'unresolved'): Promise<void> {
     let queueFailure: unknown;
     if (row.harness === 'codex' && row.codexSocket) {
       try {
@@ -728,11 +766,19 @@ export class NativeParticipation {
         await cancelCodexWakes(row.codexSocket, row.nativeId, row.grant);
       } catch (error) { queueFailure = error; }
     }
-    await this.endOwner(this.profile, row.nativeId, row.activation);
-    if (row.cid) await this.visibility.remove(agentIdOf(row.cid)!);
+    if (!row.released) {
+      // A Claude release is bound to its activation; a Codex one would end whichever owner is attached now.
+      if (row.harness === 'claude' || await this.currentOwner(this.profile, row.nativeId) === row.closingOwner)
+        await this.endOwner(this.profile, row.nativeId, row.activation);
+      if (row.cid) await this.visibility.remove(agentIdOf(row.cid)!);
+      if (queueFailure && settle !== 'unresolved') atomicPrivateWrite(path, { ...row, released: true });
+    }
     if (queueFailure) throw queueFailure;
-    if (withdraw) atomicPrivateWrite(path, { ...row, closed: true, closing: undefined, withdrawn: true });
-    else {
+    if (settle === 'unresolved') return;
+    if (settle === 'withdraw') {
+      const { closing: _closing, closingOwner: _owner, released: _released, ...settled } = row;
+      atomicPrivateWrite(path, { ...settled, closed: true, withdrawn: true });
+    } else {
       rmSync(path, { force: true });
       rmSync(path + '.metadata', { force: true });
     }
