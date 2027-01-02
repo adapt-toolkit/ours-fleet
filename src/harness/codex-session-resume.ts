@@ -109,6 +109,11 @@ export class CodexSessionResume {
         await this.checkOwner(registry, id, confirmUnknownOwner);
         verifyAccess();
         joined = participant();
+        // Nothing can join while this stands, so opening the thread in Codex would only wait for the timeout.
+        if (!joined && registry.unfinishedCleanup(id) === 'unresolved')
+          throw new FleetError('capability_unavailable', 'Fleet did not finish closing this session earlier. To let it connect again, '
+            + `run: ours-fleet participation reset codex ${id}. To keep it out of Fleet, run: ours-fleet participation leave codex ${id}`,
+            { details: { reason: 'registration_cleanup_pending' } });
         if (access === 'unavailable' && !joined)
           throw new FleetError('capability_unavailable', 'The session is loaded but its Ours integration is not connected.',
             { retryable: true, details: { reason: 'integration_unavailable' } });
@@ -169,6 +174,8 @@ export class CodexSessionResume {
         if (loadError instanceof FleetError) throw loadError;
         throw new FleetError('capability_unavailable', loadError
           ? `Codex could not open this session: ${(loadError as Error)?.message ?? loadError}`
+          : registry.unfinishedCleanup(id)
+          ? 'Codex opened this session, but Fleet is still closing its earlier connection. Try again in a minute.'
           : 'Codex opened this session, but its Ours integration did not connect. Update Ours and try again.');
       }
       verifyAccess();

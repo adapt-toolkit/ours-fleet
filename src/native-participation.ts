@@ -69,6 +69,8 @@ type Session = {
   pendingCursor?: number;
   lastSeen?: number;
   closed?: true;
+  /** What an unfinished cleanup of this closed registration is for. Releases up to 3.3.0 did not record it. */
+  closing?: 'end' | 'withdraw';
   withdrawn?: true;
   activation?: string;
   generation?: string;
@@ -244,7 +246,25 @@ export class NativeParticipation {
   }
 
   desktopAllowed(id: string) {
-    return !this.managed(id) && !read<Session>(this.sessionPath('codex',id))?.withdrawn;
+    const row = read<Session>(this.sessionPath('codex',id));
+    return !this.managed(id) && !row?.withdrawn && row?.closing !== 'withdraw';
+  }
+
+  /**
+   * Whether a closed Codex registration still waits for its cleanup. `pending` is finished by the next start.
+   * `unresolved` was left by an older release without a word on whether the session ended or was withdrawn: only the
+   * user can tell, so nothing finishes it on its own.
+   */
+  unfinishedCleanup(session: string): 'pending' | 'unresolved' | undefined {
+    const row = read<Session>(this.sessionPath('codex', session));
+    if (!row?.closed || row.withdrawn) return undefined;
+    return row.closing ? 'pending' : 'unresolved';
+  }
+
+  /** The user's word that an unresolved Codex session ended: finish its cleanup, after which it may join again. */
+  async resetCleanup(session: string): Promise<void> {
+    if (this.unfinishedCleanup(session) !== 'unresolved') throw new Error('This session has no unfinished cleanup to reset.');
+    await this.forget('codex', session);
   }
 
   async authorize(codexSocket?: string, codexHome?: string, codexDesktop = false): Promise<void> {
@@ -606,7 +626,14 @@ export class NativeParticipation {
     const path = this.sessionPath(harness, session);
     return withFileLock(`${path}.lock`, async () => {
       if (this.authorization()?.grant !== grant.grant) return false;
-      const previous = read<Session>(path);
+      let previous = read<Session>(path);
+      if (harness === 'codex' && previous?.closing) {
+        // A cleanup that was interrupted after it closed the registration: finish it before anything can join.
+        const withdrawn = previous.closing === 'withdraw';
+        await this.finishLeave(path, previous, withdrawn);
+        if (withdrawn || this.authorization()?.grant !== grant.grant) return false;
+        previous = undefined;
+      }
       if (previous?.closed || (previous && previous.grant !== grant.grant)) return false;
       if (previous?.activation && previous.activation !== activation) return false;
       const client = await this.connect(this.profile, session, { activation });
@@ -636,7 +663,7 @@ export class NativeParticipation {
         try { verified = !verify || await verify(identity.address); }
         catch { verified = false; }
         if (this.authorization()?.grant !== grant.grant || !verified) {
-          atomicPrivateWrite(path, { ...joined, closed: true });
+          atomicPrivateWrite(path, { ...joined, closed: true, closing: 'end' });
           await this.endOwner(this.profile, session, joined.activation);
           await this.visibility.remove(agentIdOf(joined.cid)!);
           rmSync(path, { force: true });
@@ -684,24 +711,31 @@ export class NativeParticipation {
         }
         return;
       }
+      // An unfinished withdrawal stays one, whoever finishes it.
+      const withdrawing = withdraw || row.closing === 'withdraw';
       await this.preserveLegacyParticipant(row);
-      atomicPrivateWrite(path, { ...row, closed: true });
-      let queueFailure: unknown;
-      if (harness === 'codex' && row.codexSocket) {
-        try {
-          const { cancelCodexWakes } = await import('./native-codex-wake.js');
-          await cancelCodexWakes(row.codexSocket, session, row.grant);
-        } catch (error) { queueFailure = error; }
-      }
-      await this.endOwner(this.profile, session, row.activation);
-      if (row.cid) await this.visibility.remove(agentIdOf(row.cid)!);
-      if (queueFailure) throw queueFailure;
-      if (withdraw) atomicPrivateWrite(path, { ...row, closed: true, withdrawn: true });
-      else {
-        rmSync(path, { force: true });
-        rmSync(path + '.metadata', { force: true });
-      }
+      atomicPrivateWrite(path, { ...row, closed: true, closing: withdrawing ? 'withdraw' : 'end' });
+      await this.finishLeave(path, row, withdrawing);
     });
+  }
+
+  /** Release what a closed registration holds, then settle it. Every step can be repeated after an interruption. */
+  private async finishLeave(path: string, row: Session, withdraw: boolean): Promise<void> {
+    let queueFailure: unknown;
+    if (row.harness === 'codex' && row.codexSocket) {
+      try {
+        const { cancelCodexWakes } = await import('./native-codex-wake.js');
+        await cancelCodexWakes(row.codexSocket, row.nativeId, row.grant);
+      } catch (error) { queueFailure = error; }
+    }
+    await this.endOwner(this.profile, row.nativeId, row.activation);
+    if (row.cid) await this.visibility.remove(agentIdOf(row.cid)!);
+    if (queueFailure) throw queueFailure;
+    if (withdraw) atomicPrivateWrite(path, { ...row, closed: true, closing: undefined, withdrawn: true });
+    else {
+      rmSync(path, { force: true });
+      rmSync(path + '.metadata', { force: true });
+    }
   }
 
   private async preserveLegacyParticipant(row: Session) {

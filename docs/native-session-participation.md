@@ -263,6 +263,13 @@ owners. The terminal can keep running after either command. Claude's
 `SessionEnd` and Codex thread unload release the activation. Kept identities,
 contacts and Ours correspondence persist for later rebinds.
 
+If Fleet is interrupted while it closes a Codex session, it finishes the
+cleanup the next time it sees that session, and a withdrawn session stays
+withdrawn. Releases up to 3.3.0 did not record whether an unfinished session
+had ended or was withdrawn. Resuming such a session reports this. Run
+`ours-fleet participation reset codex <thread-uuid>` to let it connect again,
+or `ours-fleet participation leave codex <thread-uuid>` to keep it out.
+
 Only independently launched conversations participate. The user-scope hooks
 and plugin also run inside sessions Fleet launches for its managed agents; those
 are recognized by Fleet's launch marker (`FLEET_OURS_MANAGED=1`) or by the
