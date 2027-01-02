@@ -19,7 +19,7 @@ export interface AuditEvent {
   latencyMs?: number;
   stage?: ReadStage;
   stageMs?: number;
-  /** The longest time busy work in this process, the read's own included, kept everything else waiting. */
+  /** Estimate of the longest time this process could do nothing else. It hints at busy work but does not name a cause. */
   loopDelayMs?: number;
   bytes?: number;
   digest?: string;

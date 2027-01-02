@@ -11,6 +11,7 @@ type Timing = Pick<AuditEvent, 'stage' | 'stageMs' | 'latencyMs' | 'loopDelayMs'
  */
 export class ReadTimings {
   private readonly reads = new WeakMap<FastifyRequest, (ended: 'answered' | 'interrupted') => Timing>();
+  private readonly abandoned = new WeakSet<FastifyRequest>();
   constructor(private readonly record: (event: AuditEvent) => Promise<void>) {}
 
   /** Start timing an authenticated read; the returned function names each following stage. */
@@ -20,7 +21,7 @@ export class ReadTimings {
     let stage = first, stageAt = startedAt, tickAt = startedAt, loopDelay = 0;
     const tick = () => {
       const now = performance.now();
-      // A timer that fires late was held up by busy work in this process.
+      // An estimate: a timer fires late when busy work in this process, or a busy machine, held it up.
       loopDelay = Math.max(loopDelay, now - tickAt - TICK_MS);
       tickAt = now;
     };
@@ -30,8 +31,11 @@ export class ReadTimings {
       spent.set(stage, (spent.get(stage) ?? 0) + now - stageAt);
       stage = next; stageAt = now;
     };
+    // The audit row names this request ID, so a slow read can be matched with the browser's own timing.
+    reply.header('X-Ours-Request-Id', request.id);
     const disconnected = () => {
       if (reply.raw.writableFinished) return;
+      this.abandoned.add(request);
       const timing = this.end(request, 'interrupted');
       if (timing) void this.slow(request, 'aborted', timing);
     };
@@ -47,6 +51,9 @@ export class ReadTimings {
     });
     return enter;
   }
+
+  /** The browser is gone: what the read does now is not another outcome. */
+  gaveUp(request: FastifyRequest): boolean { return this.abandoned.has(request); }
 
   /** The timing of a read that failed, for the audit row of its error. */
   failed(request: FastifyRequest): Timing | undefined { return this.end(request, 'interrupted'); }

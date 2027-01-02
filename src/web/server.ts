@@ -218,7 +218,7 @@ export async function buildWebServer(
       && typeof error.code === 'string' && error.code.startsWith('FST_ERR_CTP_');
     const fleetError = normalizeError(privateToolParseError
       ? new FleetError('invalid_request', 'expected a valid JSON tool request') : error, request.id);
-    await audit.record({
+    if (!timings.gaveUp(request)) await audit.record({
       ...timings.failed(request),
       requestId: request.id, action: `${request.method} ${request.routeOptions.url ?? request.url}`,
       result: fleetError.details?.submitted === true ? 'response_withheld' : 'rejected', errorCode: fleetError.code,
