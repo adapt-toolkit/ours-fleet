@@ -5,7 +5,7 @@ import { stateRoot } from './paths.js';
 
 /**
  * Detached Fleet workers (room provision/settle/delete/close, launched by
- * launchFleetWorker under systemd-run, launchctl or a detached spawn) run outside
+ * launchFleetWorker under systemd-run or a detached spawn) run outside
  * the supervisor's member leases. Each one registers its pid here for its whole
  * run, and a state migration fences new ones out: the worker registers and then
  * checks the fence, while the migration writes the fence and then reads the

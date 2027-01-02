@@ -232,6 +232,22 @@ describe('Fleet parent lifecycle', () => {
       await running;
     }
   });
+  it('removes finished worker jobs of an older release when it starts on macOS', async () => {
+    const label = 'network.ours.fleet.task-settle-0myabc.1a2b3c4d', removed: string[] = [], lines: string[] = [];
+    const exec: typeof realExec = async (_cmd, args) => {
+      if (args[0] === 'remove') removed.push(args[1]);
+      return { code: 0, stderr: '', stdout: args[0] === 'list' ? `-\t0\t${label}\n`
+        : `\tstate = not running\n\t\tOURS_FLEET_HOME=${root}\n\t\tOURS_FLEET_EXTERNAL_WORKER=task-settle-0myabc\n` };
+    };
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    let stop = false;
+    const parent = runFleetManager('/unused', { exec, shouldStop: () => stop, log: line => lines.push(line) });
+    try {
+      await until(() => lines.some(line => line.includes(label)));
+      expect(removed).toEqual([label]);
+    } finally { stop = true; await parent; Object.defineProperty(process, 'platform', platform); }
+  });
   it('honors the existing runner circuit across parent restart and operator reset', async () => {
     const member = await permanent();
     writeRestartLedger(member.dir, { ...readRestartLedger(member.dir), circuit: 'open', consecutiveImmediateFailures: 5, lastReason: 'fixture failure' });

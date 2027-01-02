@@ -764,8 +764,8 @@ that names it `Assistant` moves an existing one, with its data, through
   each member's Ours runtime, plus the web service lock. It refuses with
   `ASSISTANT_MIGRATION_SERVICES_RUNNING` and nothing changed while any of them, a watchdog run
   or the Agent is running.
-- Detached room workers (provision, settle, delete and close, started under `systemd-run`,
-  `launchctl` or a detached process) register under `supervisor/external-workers/` for their
+- Detached room workers (provision, settle, delete and close, started under `systemd-run`
+  or a detached process) register under `supervisor/external-workers/` for their
   whole run. The migration first fences new workers out with
   `supervisor/external-workers.fence`, which they refuse to start under. It then refuses while
   a registered worker is still alive. The fence is removed when the migration ends. A fence

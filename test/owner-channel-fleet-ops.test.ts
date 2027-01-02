@@ -16,9 +16,9 @@ describe('supervisor-independent owner close workers', () => {
     child.spawn.mockReset();
   });
 
-  it.each(['linux', 'darwin'])('launches task settle on %s with only allowlisted environment', async platform => {
+  it('launches task settle on Linux with only allowlisted environment', async () => {
     const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
-    Object.defineProperty(process, 'platform', { value: platform });
+    Object.defineProperty(process, 'platform', { value: 'linux' });
     const previousHome = process.env.OURS_FLEET_HOME;
     const previousSecret = process.env.FLEET_TEST_UNRELATED_SECRET;
     process.env.OURS_FLEET_HOME = '/tmp/fleet-test-home';
@@ -38,11 +38,10 @@ describe('supervisor-independent owner close workers', () => {
 
     expect(child.execFile).toHaveBeenCalledOnce();
     const [executable, args] = child.execFile.mock.calls[0] as [string, string[]];
-    expect(executable).toBe(platform === 'linux' ? 'systemd-run' : 'launchctl');
+    expect(executable).toBe('systemd-run');
     expect(args).toEqual(expect.arrayContaining([
-      ...(platform === 'linux'
-        ? ['--user', '--quiet', '--collect', '--property=Type=exec', '--property=KillMode=control-group', '--setenv=OURS_FLEET_HOME=/tmp/fleet-test-home']
-        : ['submit', '-l', '--', '/usr/bin/env', 'OURS_FLEET_HOME=/tmp/fleet-test-home']),
+      '--user', '--quiet', '--collect', '--property=Type=exec', '--property=KillMode=control-group',
+      '--setenv=OURS_FLEET_HOME=/tmp/fleet-test-home',
       process.execPath, process.argv[1], 'task', '_settle', 'task-123', '-c', '/tmp/fleet.yaml',
     ]));
     expect(args.some(value => value.includes('FLEET_TEST_UNRELATED_SECRET'))).toBe(false);
