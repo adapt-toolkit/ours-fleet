@@ -29,7 +29,7 @@ everything off; `status` and the agent's log say why.
 
 Most checks exist once for each agent or mission. They appear and disappear with
 them; you do not list names anywhere. A host with 4 agents and 1 open mission
-has 26 of them, counting `scout`.
+has 27 of them, counting `scout`.
 
 | Ant | One for each | Looks for | Reports to |
 |---|---|---|---|
@@ -40,7 +40,8 @@ has 26 of them, counting `scout`.
 | `questions` | agent | its questions to you that have no answer, as cards or in the chat | that agent |
 | `mission` | open mission | blockers, standstill, loops, failed checks reported as passed, dropped requirements; each member's session, errors, context and work log | `recipient` |
 | `waiting` | host | members of missions and permission requests that wait for you, blocked missions, reviews older than a day. Script only | `recipient` |
-| `fleet` | host | Fleet's own errors: agents that cannot start, lost deliveries, failing services | `recipient` |
+| `fleet` | host | Fleet's own errors: agents that cannot start, lost deliveries, failing services, bugs | `recipient` |
+| `ours` | host | errors and bugs of the ours services and of the ours tools in agents | `recipient` |
 | `memory` | host | forgotten promises and dropped topics in the recipient's chat with you | `recipient` |
 | `health` | host | failed services, full disks, red CI | `recipient` |
 | `scout` | host | news that matches `interests`; starts only when they are set | `recipient` |
@@ -58,6 +59,20 @@ question is still open and may ask you again, and then every
 question is still open. If the agent says it is no longer needed, it stays quiet
 for the longer of `every` and `repeat_after`. A question in the chat is no longer
 raised a week after it first could have been. A card is, until it is closed.
+
+**Logs.** `fleet` and `ours` read what was written since the last look:
+
+| Check | Reads |
+|---|---|
+| `fleet` | the supervisor logs of agents and of members of open missions; on Linux everything the services `ours-fleet*` print, including the web service and native Codex; on macOS the files in `~/.ours-fleet/logs`; the error logs of the Codex server in `~/.codex/app-server-daemon` |
+| `ours` | state, restarts, health and logs of the containers that the ours installer made, in Docker or Podman: daemon, messenger, gateway, cowork, telegram; errors that Claude Code noted about the ours tools of Fleet's agents |
+
+A script picks the lines that look like problems and counts those that differ only
+in numbers. Nothing new means no round. Containers
+can be read only if your user may use Docker or Podman. Other containers and your own Claude
+sessions are not read. Codex keeps no log of the ours tools, so only what reaches
+the supervisor log is seen there. For a log without times, the first look only
+notes where it ends.
 
 **Context numbers** are what the agent's harness reports to Fleet. Native Codex
 sessions do not report them, so they are read from the end of the Codex session
@@ -149,8 +164,8 @@ discovers this itself ends at once. If the use of one of the windows is unknown,
 and a round does not report it either, the next one waits six hours. After an
 error the wait doubles, up to a day.
 
-**Permissions.** `agent`, `memory-files`, `corrections`, `questions`, `mission`
-and `fleet` have no tools at all: they see what the script collected and can
+**Permissions.** `agent`, `memory-files`, `corrections`, `questions`, `mission`,
+`fleet` and `ours` have no tools at all: they see what the script collected and can
 change nothing. `memory`, `health` and your own ants can run shell commands as
 your user with all permission prompts bypassed. They are told only to look, but
 nothing technical stops a command that changes something. `scout` has web tools
