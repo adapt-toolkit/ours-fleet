@@ -6,7 +6,7 @@ import { doctor } from '../src/doctor.js';
 import type { Exec } from '../src/exec.js';
 import { makeLaunchdBackend } from '../src/supervisor/launchd.js';
 import {
-  describeRegistration, refreshServiceRegistrations, registrationDrift, serviceRestartHint,
+  describeRegistration, refreshServiceRegistrations, registrationDrift, serviceRestartHints,
 } from '../src/supervisor/registration-refresh.js';
 import { WatchdogServiceManager } from '../src/watchdog/service.js';
 import { launchdPlist, WebServiceManager } from '../src/web/service.js';
@@ -94,8 +94,20 @@ describe('the release a launchd service runs', () => {
     expect(check?.detail).toContain('the running release could not be verified');
   });
 
-  it('tells a Mac user to reload the job, because a plain restart keeps the old definition', () => {
-    expect(serviceRestartHint('darwin')).toMatch(/launchctl bootout .*network\.ours\.fleet.* launchctl bootstrap/);
-    expect(serviceRestartHint('linux')).toContain('systemctl --user restart ours-fleet.service');
+  it('names only the services that still run another release', () => {
+    const row = (service: 'supervisor' | 'web', path: string, running: 'stale' | 'current' | 'unknown') =>
+      ({ service, path, state: 'current' as const, running });
+    // A plain restart keeps the definition launchd loaded, so a Mac needs the job reloaded.
+    expect(serviceRestartHints([
+      row('supervisor', '/Users/a b/Library/LaunchAgents/network.ours.fleet.plist', 'unknown'),
+      row('web', '/Users/a b/Library/LaunchAgents/network.ours.fleet.web.plist', 'stale'),
+    ], 'darwin')).toEqual([
+      'launchctl bootout gui/$(id -u)/network.ours.fleet.web; launchctl bootstrap gui/$(id -u) '
+        + '"/Users/a b/Library/LaunchAgents/network.ours.fleet.web.plist"',
+    ]);
+    expect(serviceRestartHints([
+      row('supervisor', '/home/a/.config/systemd/user/ours-fleet.service', 'current'),
+      row('web', '/home/a/.config/systemd/user/ours-fleet-web.service', 'stale'),
+    ], 'linux')).toEqual(['systemctl --user restart ours-fleet-web.service']);
   });
 });

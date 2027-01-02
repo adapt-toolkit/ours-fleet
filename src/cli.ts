@@ -19,7 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { realpathSync } from 'node:fs';
 import {
-  describeRegistration, refreshServiceRegistrations, registrationDrift, serviceRestartHint, type RegistrationReport,
+  describeRegistration, refreshServiceRegistrations, registrationDrift, serviceRestartHints, type RegistrationReport,
 } from './supervisor/registration-refresh.js';
 import { join as joinPath, resolve as resolvePath } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -1466,9 +1466,10 @@ serviceCommand.command('refresh')
   .action(async (opts: { json?: boolean }) => {
     const reports = await refreshServiceRegistrations({ binPath, write: true });
     printRegistrations(reports, opts.json);
-    if (!opts.json && reports.some(report => report.running === 'stale'))
-      console.log('A running service still uses another release. Restart it when convenient, '
-        + `e.g. ${serviceRestartHint(process.platform)}; agents restart through their supervisor.`);
+    const hints = serviceRestartHints(reports, process.platform);
+    if (!opts.json && hints.length)
+      console.log('A running service still uses another release. Restart it when convenient; '
+        + `agents restart through their supervisor.\n${hints.map(hint => `  ${hint}`).join('\n')}`);
   });
 
 cOpt(program.command('init').description('add missing Fleet defaults while preserving existing configuration')

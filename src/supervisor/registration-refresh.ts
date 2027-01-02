@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { basename, join, sep } from 'node:path';
 
 import { replaceFileAtomically } from '../atomic-file.js';
 import { realExec, type Exec } from '../exec.js';
@@ -330,7 +330,11 @@ export const registrationDrift = (reports: RegistrationReport[]): RegistrationRe
   reports.filter(report => report.state === 'stale' || report.state === 'reload-failed' || report.running === 'stale');
 
 
-/** How to move a running supervisor to its refreshed definition. launchd keeps the loaded one across a plain restart. */
-export const serviceRestartHint = (platform: NodeJS.Platform): string => platform === 'darwin'
-  ? `launchctl bootout gui/$(id -u)/${labelFor('fleet')}; launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/${labelFor('fleet')}.plist`
-  : `systemctl --user restart ${UNIT_TEMPLATE}`;
+/**
+ * How to move each service that runs another release to the definition on disk.
+ * launchd keeps the definition it loaded across a plain restart, so a Mac reloads the job.
+ */
+export const serviceRestartHints = (reports: RegistrationReport[], platform: NodeJS.Platform): string[] =>
+  reports.filter(report => report.running === 'stale').map(({ path }) => platform === 'darwin'
+    ? `launchctl bootout gui/$(id -u)/${basename(path, '.plist')}; launchctl bootstrap gui/$(id -u) "${path}"`
+    : `systemctl --user restart ${basename(path)}`);
