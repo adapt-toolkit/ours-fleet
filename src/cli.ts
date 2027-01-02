@@ -19,7 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { realpathSync } from 'node:fs';
 import {
-  describeRegistration, refreshServiceRegistrations, registrationDrift, type RegistrationReport,
+  describeRegistration, refreshServiceRegistrations, registrationDrift, serviceRestartHint, type RegistrationReport,
 } from './supervisor/registration-refresh.js';
 import { join as joinPath, resolve as resolvePath } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -1468,7 +1468,7 @@ serviceCommand.command('refresh')
     printRegistrations(reports, opts.json);
     if (!opts.json && reports.some(report => report.running === 'stale'))
       console.log('A running service still uses another release. Restart it when convenient, '
-        + 'e.g. systemctl --user restart ours-fleet.service; agents restart through their supervisor.');
+        + `e.g. ${serviceRestartHint(process.platform)}; agents restart through their supervisor.`);
   });
 
 cOpt(program.command('init').description('add missing Fleet defaults while preserving existing configuration')

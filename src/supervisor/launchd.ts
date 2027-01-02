@@ -4,47 +4,11 @@ import { existsSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { home, logsRoot } from '../paths.js';
 import { realExec, type Exec } from '../exec.js';
+import { launchdStatus, readLaunchdJob, type LaunchdJob } from './launchd-job.js';
 import type { SupervisorBackend } from './types.js';
 
 export const labelFor = (_name: string) => 'network.ours.fleet';
 
-/**
- * What `launchctl print` said about a job, parsed ONCE so that the two questions
- * asked of it cannot drift apart. They are not the same question:
- *
- * - `liveness` asks "does this role's context still exist" — a loaded job counts,
- *   including one waiting between KeepAlive restarts;
- * - `install` asks "did the job I just bootstrapped actually START" — for which a
- *   job that is loaded, not running, and has already exited once is a failure.
- *
- * On systemd one `ActiveState` answers both. Here the answers differ, so what is
- * shared is the READING of launchd's output, not its classification.
- */
-export interface LaunchdJob {
-  /** `launchctl print` exited 0 — the job is loaded in the domain. */
-  loaded: boolean;
-  /** launchd's own `state = …`, e.g. `running`, `waiting`, `not running`. */
-  state?: string;
-  /**
-   * `last exit code|status|reason = …`. Present only once the program has RUN
-   * and exited — which is what separates "died" from "has not started yet".
-   */
-  lastExit?: string;
-  /** The domain has no such service: a definite negative, not a failed probe. */
-  notFound: boolean;
-  /** Why the probe itself could not be read, when it could not. */
-  failure?: string;
-}
-
-/**
- * The spelling of the last-exit line is not stable across macOS releases
- * (`last exit code`, `last exit status`, `last exit reason`), so match the
- * family rather than one member. This is the load-bearing signal in
- * `classifyStart`, so it errs towards NOT matching: an unrecognised spelling
- * yields `unknown`, never a false failure.
- */
-const LAST_EXIT_RE = /^\s*last exit (?:code|status|reason)\s*=\s*(.+?)\s*$/mi;
-const STATE_RE = /^\s*state\s*=\s*(.+?)\s*$/m;
 const agentsDir = () => join(home(), 'Library', 'LaunchAgents');
 const plistPath = (name: string) => join(agentsDir(), `${labelFor(name)}.plist`);
 
@@ -116,22 +80,10 @@ export function classifyStart(job: LaunchdJob): { started: 'yes' | 'no' | 'unkno
 export function makeLaunchdBackend(exec: Exec = realExec, uid: number = process.getuid?.() ?? 501): SupervisorBackend {
   const domain = `gui/${uid}`;
 
-  /** Read `launchctl print` once; both callers classify it for their own question. */
+  /** Read the job once; each caller classifies it for its own question. */
   const printJob = async (name: string): Promise<LaunchdJob> => {
     assertNativeFleetScope(exec);
-    const r = await exec('launchctl', ['print', `${domain}/${labelFor(name)}`]);
-    const out = `${r.stdout}\n${r.stderr}`;
-    if (r.code !== 0) return {
-      loaded: false,
-      notFound: /could not find service|no such process/i.test(out),
-      failure: `launchctl print ${labelFor(name)} failed: ${r.stderr.trim() || r.stdout.trim() || `exit ${r.code}`}`,
-    };
-    return {
-      loaded: true,
-      notFound: false,
-      state: STATE_RE.exec(r.stdout)?.[1],
-      lastExit: LAST_EXIT_RE.exec(r.stdout)?.[1],
-    };
+    return readLaunchdJob(exec, `${domain}/${labelFor(name)}`);
   };
 
   return {
@@ -213,9 +165,7 @@ export function makeLaunchdBackend(exec: Exec = realExec, uid: number = process.
       if (r.code !== 0) throw new Error(`launchctl kickstart ${labelFor(name)} failed: ${r.stderr.trim()}`);
     },
     async status(name) {
-      const r = await exec('launchctl', ['print', `${domain}/${labelFor(name)}`]);
-      if (r.code !== 0) return `not loaded (${labelFor(name)})`;
-      return r.stdout.split('\n').slice(0, 12).join('\n');
+      return (await launchdStatus(exec, `${domain}/${labelFor(name)}`)).split('\n').slice(0, 12).join('\n');
     },
     async liveness(name) {
       const job = await printJob(name);
