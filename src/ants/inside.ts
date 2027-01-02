@@ -9,7 +9,8 @@ import { getTask } from '../rooms-tasks/task-state.js';
 import { age, chatRows, chatScope, clean, ends, hash, lines, ownerWroteSince, ownStatus, reminders, section, slug, workLog, type CollectDeps, type Collected, type ChatRow } from './collect.js';
 import type { AntDefinition } from './config.js';
 import { agents, isOpen, missionMembers, missions, type Mission } from './instances.js';
-import { compactions, growth, readSession, tailOf, type Session, type Turn } from './ledger.js';
+import { compactions, growth, readSession, tailOf, type Session, type ToolCall, type Turn } from './ledger.js';
+import { redact } from './redact.js';
 import { muted, readState } from './state.js';
 
 /** The checks that look at Fleet's own agents and missions. None of them gets a tool: what is collected here is all they see. */
@@ -33,27 +34,40 @@ const working = (session: Session, now: number): Turn[] => {
 const readable = (turn: Turn) => !!turn.text.trim() || !!turn.prompts.length || !!turn.errors.length || !!failures(turn).length
   || turn.tools.some(tool => tool.said) || (!!turn.endedAt && turn.outcome !== 'completed') || (!turn.endedAt && !!turn.tools.length);
 
-function renderTurn(turn: Turn, ref: string): string {
+function renderTurn(turn: Turn, ref: string, rerun: ReadonlySet<ToolCall>): string {
   const failed = failures(turn), said = turn.tools.filter(tool => tool.said), long = turn.tools.length > 60 ? 2 : 1;
+  const checks = turn.tools.filter(tool => tool.status === 'completed' && !tool.said && CHECK.test(tool.input));
+  const shown = new Set([...failed.slice(-3 * long), ...checks.slice(-3 * long), ...said.slice(-4 * long)]);
   return [
     `[${ref}] ${turn.at.slice(0, 16)}Z from ${turn.sources.map(source => SOURCE[source] ?? 'unknown').join('+')}${turn.prompts.length ? `: ${clean(turn.prompts.join(' | '), 600)}` : ''}`,
     ...(turn.tools.length ? [`  used ${turn.tools.length} tools${failed.length ? `, ${failed.length} failed` : ''}`] : []),
-    ...failed.slice(-3 * long).map(tool => `  FAILED ${clean(tool.input || tool.name, 220)} -> ${clean(tool.output, 260) || '(no output recorded)'}`),
-    ...turn.tools.filter(tool => tool.status === 'completed' && !tool.said && CHECK.test(tool.input)).slice(-3 * long).map(tool => `  RAN ${clean(tool.input, 160)} -> ${clean(tool.output, 300) || '(no output recorded)'}`),
-    ...said.slice(-4 * long).map(tool => `  SENT ${clean(tool.said!, 600)}`),
+    // In the order in which they happened: a check that failed after it passed is not settled.
+    ...turn.tools.filter(tool => shown.has(tool)).map(tool => tool.status === 'failed' ? `  FAILED ${clean(tool.input || tool.name, 220)} -> ${clean(tool.output, 260) || '(no output recorded)'}${rerun.has(tool) ? ' (LATER the same command ended without an error)' : ''}`
+      : tool.said ? `  SENT ${clean(tool.said, 600)}`
+        : `  RAN ${clean(tool.input, 160)} -> ${clean(tool.output, 300) || '(no output recorded)'}`),
     ...turn.errors.slice(-2).map(error => `  ERROR ${clean(error, 300)}`),
-    ...(turn.text.trim() ? [`  SAID ${clean(turn.text.slice(-900 * long), 900 * long)}`] : []),
+    ...(turn.text.trim() ? [`  SAID ${clean(redact(turn.text).slice(-900 * long), 900 * long)}`] : []),
     ...(!turn.endedAt ? ['  still running'] : turn.outcome !== 'completed' ? [`  ended: ${turn.outcome}`] : []),
   ].join('\n');
 }
 /** Commands whose result is a verdict. Without the runs that succeeded, a report of success would look made up. */
 const CHECK = /\b(?:tests?|vitest|jest|pytest|checks?|build|lint|tsc|typecheck|verify|ci)\b/i;
+/** Failed calls after which the very same command succeeded. Decided here, because a model does not reliably keep the order. */
+function reruns(turns: readonly Turn[]): Set<ToolCall> {
+  const succeeded = new Set<string>(), found = new Set<ToolCall>();
+  for (const tool of turns.flatMap(turn => turn.tools).reverse()) {
+    if (tool.command && tool.status === 'completed') succeeded.add(tool.command);
+    else if (tool.command && tool.status === 'failed' && succeeded.has(tool.command)) found.add(tool);
+  }
+  return found;
+}
 /** The newest turns that fit, oldest first. */
 function renderTurns(turns: readonly Turn[], max: number, prefix: string, refs: Set<string>): string[] {
   const shown: string[] = [];
+  const rerun = reruns(turns);
   let size = 0;
   for (const turn of turns.filter(readable).reverse()) {
-    const ref = `${prefix}${turn.id.slice(0, 8)}`, text = renderTurn(turn, ref);
+    const ref = `${prefix}${turn.id.slice(0, 8)}`, text = renderTurn(turn, ref, rerun);
     if ((size += text.length) > max && shown.length) { shown.push('(earlier turns left out)'); break; }
     refs.add(ref);
     shown.push(text);

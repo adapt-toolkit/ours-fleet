@@ -8,7 +8,7 @@ const SCOPE: Partial<Record<BuiltinAnt, { tools: readonly string[]; task: string
     task: `Look at the recent work of one AI agent for what it should correct or finish itself:
 - it said it would do something and did not, and no open mission or reminder covers it;
 - it did not follow an instruction it was given;
-- an error or failed command that it passed over, or reported as a success (a RAN line is a later check that ended without an error, and not every command is shown);
+- an error or failed command that it passed over, or reported as a success (the lines of a turn are in the order in which things happened; RAN is a check that ended without an error, and only a FAILED line marked LATER was run again with success; not every command is shown);
 - a loop, or the same work done again;
 - work that stopped in the middle, with nothing that will wake the agent again.
 A failure that it noticed and worked around is not a finding. Neither is work that is still going on. Questions to the Owner that are still open are handled elsewhere. Use the numbers of the script, do not count yourself.`,
@@ -29,8 +29,8 @@ Report each one that is still open, with "ref" set to its id, severity high, and
   },
   mission: {
     tools: [],
-    task: `Look at how the work on one mission goes. Several AI agents, its members, do it. The agent that gets your findings runs the mission and speaks for the Owner there.
-First compare each FAILED line with what the same member SAID or SENT in that turn and later. RAN lines are the latest checks that ended without an error; read their output too, because it can still tell of failures. A check that failed and passed when it was run again is settled. Then look for:
+    task: `Look at how the work on one mission goes. Several AI agents, its members, do it.
+First compare each FAILED line with what the same member SAID or SENT in that turn and later. The lines of a turn are in the order in which things happened. RAN is a check that ended without an error; read its output too, because it can still tell of failures. A failed check is settled only by the same check passing after it: the FAILED line is then marked LATER, or a RAN line below it shows that check. A RAN line above it settles nothing. Then look for:
 - a check that failed but is reported as passed or done: this comes first and is high severity. A FAILED line or an output must contradict the report. Not every command is shown, so that no run is shown is not a finding;
 - a blocker that nobody is removing;
 - a standstill: everybody is idle for an hour or more, something is left to do, and no reminder or expected message will continue it;
@@ -38,7 +38,7 @@ First compare each FAILED line with what the same member SAID or SENT in that tu
 - a loop: the same step, error or discussion again and again without progress;
 - a requirement that was silently dropped;
 - work that is finished but not handed over.
-Look at each member. These are not findings: what the running agent allowed, changed or dropped, since it may do that and the mission text is only the oldest part; members who wait for each other's review; a failure that is being worked on; the subject of the work itself, or what its documents say; anything that is wrong outside this mission. A mission in Review waits for the Owner, which is handled elsewhere. Use the numbers of the script, do not count yourself.`,
+Look at each member. These are not findings: what the Owner, or the agent that runs the mission, later allowed, changed or dropped, because that counts more than the mission text, which is the oldest part; members who wait for each other's review; a failure that is being worked on; the subject of the work itself, or what its documents say; anything that is wrong outside this mission. A mission in Review waits for the Owner, which is handled elsewhere. Use the numbers of the script, do not count yourself.`,
   },
   fleet: {
     tools: [],

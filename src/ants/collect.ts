@@ -5,7 +5,6 @@ import { createRequire } from 'node:module';
 import { availableParallelism, freemem, homedir, loadavg, totalmem } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { redactLogLine } from '../application/log-service.js';
 import { resolveAgentChat } from '../assistant-chat/agent-scope.js';
 import { agentDir, agentsRoot, stateRoot } from '../paths.js';
 import { SELF_REMINDERS_FILE } from '../reminders/store.js';
@@ -16,6 +15,7 @@ import { parseAntsConfig, type AntDefinition, type AntsConfig } from './config.j
 import { INSIDE, openMissions } from './inside.js';
 import { isOpen, missions } from './instances.js';
 import { tailOf } from './ledger.js';
+import { redact, withoutKeys } from './redact.js';
 
 /**
  * The scripted half of a round: gather what is cheap to gather without a model.
@@ -67,16 +67,16 @@ const DAY = 86_400_000, HOUR = 3_600_000;
 const MEMORY_DAYS = 14, CHAT_CHARS = 80_000, LOG_CHARS = 40_000, MISSION_CHARS = 24_000, UPDATES = 60;
 export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 24);
 export const clean = (text: string, max: number) => {
-  const safe = redactLogLine(text).text.replace(/\s*\n\s*/g, ' / ').trim();
+  const safe = redact(text).replace(/\s*\n\s*/g, ' / ').trim();
   return safe.length > max ? `${safe.slice(0, max - 1)}…` : safe;
 };
 /** Promises and questions tend to stand at the end of a message, its subject at the beginning. */
 export const ends = (text: string, max: number) => {
-  const safe = clean(text, 16_000);
+  const safe = clean(text, Infinity);
   return safe.length > max ? `${safe.slice(0, Math.floor(max * 0.5))} […] ${safe.slice(-Math.floor(max * 0.5))}` : safe;
 };
 export const slug = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 120);
-export const lines = (text: string, max: number) => text.split('\n').map(line => clean(line, max)).filter(Boolean);
+export const lines = (text: string, max: number) => withoutKeys(text).split('\n').map(line => clean(line, max)).filter(Boolean);
 export const section = (title: string, content: string[], none = '(nothing)') => `## ${title}\n${content.length ? content.join('\n') : none}`;
 export const age = (now: number, at: string) => {
   const ms = Math.max(0, now - Date.parse(at));
@@ -140,7 +140,7 @@ export function workLog(dir: string, since: number, max: number, refs?: Set<stri
   const file = tailOf(join(dir, 'WORKLOG.md'), 256 * 1024);
   const entries: Array<{ at?: number; text: string }> = [];
   let at: number | undefined;
-  for (const raw of file.text.split('\n')) {
+  for (const raw of withoutKeys(file.text).split('\n')) {
     const date = /\b(20\d\d-\d\d-\d\d)(?:[T ](\d\d:\d\d))?/.exec(raw.slice(0, 60));
     const parsed = date ? Date.parse(`${date[1]}T${date[2] ?? '00:00'}Z`) : NaN;
     if (Number.isFinite(parsed)) at = parsed;

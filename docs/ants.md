@@ -118,14 +118,15 @@ with you: their chats and the turns that belong to them are left out.
 1. The receiving agent's own Fleet runner starts it. When that agent is
    stopped, its ants do not run. One round runs at a time on the host.
 2. A script collects the input, for Claude, Codex and other agents alike, from
-   the record Fleet keeps of each session. It reads only the recent end. If
+   the record Fleet keeps of each session. It reads only the recent end, and
+   removes text that looks like credentials before it shortens anything. If
    nothing relevant changed, the round ends there. Some checks look again after
    a day even then.
 3. A fresh `claude` session runs without saved history, without your plugins,
    hooks and connectors, and without the agent's tokens. An administrator's
    managed Claude settings still apply. It uses your active subscription, and
    does not start if `claude` is signed in any other way.
-4. Fleet removes text that looks like credentials and applies `min_severity` and
+4. Fleet removes such text from the findings too, and applies `min_severity` and
    the limits. It drops repeats, also when another ant found the same, and
    findings about these checks themselves. It remembers up to 5000 findings. If
    that is ever full, new ones are only journaled until old ones expire.
@@ -142,7 +143,8 @@ What does not fit is cut at the old end, and the chat is then shown only from
 where all parts are complete. If the work log is cut and has no dates, findings
 are only journaled.
 
-Rounds pause while a subscription window is at `pause_at`. A round that
+Rounds that ask a model pause while a subscription window is at `pause_at`;
+those that are script only go on. A round that
 discovers this itself ends at once. If the use of one of the windows is unknown,
 and a round does not report it either, the next one waits six hours. After an
 error the wait doubles, up to a day.

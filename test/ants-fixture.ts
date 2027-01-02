@@ -32,7 +32,7 @@ export function session(dir: string, usage = true) {
     appendFileSync(path, `${JSON.stringify({ schemaVersion: 1, roleId: 'x', eventId: `e${++seq}`, seq, at: new Date(at).toISOString(), kind, sessionGeneration: 'g', acpSessionId: 's', payload, ...over })}\n`);
   return {
     path, event,
-    turn(at: number, over: { id?: string; source?: string; personal?: boolean; prompt?: string; said?: string; tools?: Array<{ command: string; failed?: string; output?: string; bytes?: number }>; used?: number[]; outcome?: string | null } = {}) {
+    turn(at: number, over: { id?: string; source?: string; personal?: boolean; prompt?: string; said?: string; tools?: Array<{ command: string; failed?: string; output?: unknown; bytes?: number }>; used?: number[]; outcome?: string | null } = {}) {
       const id = over.id ?? randomUUID(), ids = { promptId: id, turnId: id };
       event('prompt.admitted', at, { queuedBehind: 0, ...(over.prompt ? { text: { type: 'text', text: over.prompt } } : { external: { digest: 'd', bytes: 9 } }) },
         { ...ids, source: over.source ?? 'fleet_monitor', ...(over.personal ? { personalChat: true } : {}) });

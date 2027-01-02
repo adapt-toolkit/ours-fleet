@@ -76,8 +76,41 @@ it('shows the check that passed in the end, with the end of its output', async (
   const now = Date.now(), log = session(agentDir('Reader'));
   log.turn(now - HOUR, { said: 'All tests pass now.', tools: [{ command: 'npm test', failed: '2 failed' }, { command: 'cat notes' }, { command: 'npm test', output: `start ${'x'.repeat(900)} 16 passed` }] });
   const { text } = await look('agent:Reader', now);
-  expect(text).toMatch(/FAILED npm test -> 2 failed\n  RAN npm test -> start x+ \[…\] x+ 16 passed/);
+  expect(text).toMatch(/FAILED npm test -> 2 failed \(LATER the same command ended without an error\)\n  RAN npm test -> start x+ \[…\] x+ 16 passed/);
   expect(text).not.toContain('RAN cat notes');
+});
+
+it('keeps checks and messages in the order in which they happened', async () => {
+  await provision();
+  const now = Date.now(), log = session(agentDir('Reader'));
+  log.turn(now - HOUR, { said: 'All tests pass.', tools: [{ command: 'npm run lint', failed: '1 problem' }, { command: 'npm test', output: '16 passed' }, { command: 'npm test', failed: '2 failed' }] });
+  const { text } = await look('agent:Reader', now);
+  // The run that passed came first, and another check says nothing about the lint.
+  expect(text).toMatch(/FAILED npm run lint -> 1 problem\n  RAN npm test -> 16 passed\n  FAILED npm test -> 2 failed\n/);
+  expect(text).not.toContain('LATER');
+  log.turn(now - MIN, { said: 'Fixed.', tools: [{ command: 'npm test', output: '18 passed' }] });
+  expect((await look('agent:Reader', now)).text).toContain('FAILED npm test -> 2 failed (LATER the same command ended without an error)');
+});
+
+it('removes credentials before it cuts a text', async () => {
+  await provision();
+  const now = Date.now(), log = session(agentDir('Reader')), x = (count: number) => 'x '.repeat(count / 2), value = `${'a'.repeat(50)}CANARY${'b'.repeat(70)}`;
+  const key = (name: string) => `-----BEGIN ${name}PRIVATE KEY-----\n${'CANARYKEY\n'.repeat(40)}-----END ${name}PRIVATE KEY-----`;
+  const outputs = [
+    `${x(400)} password=${value} 16 passed`,
+    `${x(20_000)} token: ${value} 16 passed`,                       // longer than the redactor reads
+    `password=${'CANARY'.repeat(4_000)}`,                           // the value alone is
+    `${x(400)} ${key('')} 16 passed`, `${key('RSA ')} ${x(400)} 16 passed`,
+  ];
+  for (const [index, output] of outputs.entries()) log.turn(now - (20 - index) * MIN, { said: 'Done.', tools: [{ command: `npm test ${index}`, output }] });
+  log.turn(now - 10 * MIN, { said: 'Done.', tools: [{ command: 'npm test data', output: { stdout: `${x(400)} ${JSON.stringify({ password: value })} 16 passed` } }] });
+  log.turn(now - 9 * MIN, { said: `${x(600)} secret=${'a'.repeat(50)}CANARY${'b'.repeat(880)}` });
+  writeFileSync(join(agentDir('Reader'), 'WORKLOG.md'), `- ${new Date(now - HOUR).toISOString()} Made a key\n${key('OPENSSH ')}\n- Used it\n`);
+  const { text } = await look('agent:Reader', now);
+  expect(text.match(/RAN npm test/g)).toHaveLength(6);
+  expect(text.match(/16 passed/g)).toHaveLength(5);
+  expect(text).toContain('Used it');
+  expect(text).not.toContain('CANARY');
 });
 
 it('counts loops and repeated failures itself', async () => {

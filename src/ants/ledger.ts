@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { closeSync, fstatSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { ConversationEventV1 } from '../session/conversation-types.js';
 import { readPin } from '../subscriptions/store.js';
+import { redactJson } from './redact.js';
 
 /**
  * The recent end of an agent's session, from Fleet's own conversation record.
@@ -12,6 +14,8 @@ import { readPin } from '../subscriptions/store.js';
 const MAX_BYTES = 6 * 1024 * 1024;
 
 export interface ToolCall { name: string; input: string; status: string; output: string; bytes: number; at: string;
+  /** Fingerprint of the whole call, to recognize it when it is run again. */
+  command?: string;
   /** What the agent told somebody with it. */
   said?: string }
 export interface Turn {
@@ -79,10 +83,10 @@ function events(dir: string, since: number): { events: ConversationEventV1[]; cu
   return { events: parts.reverse().flat(), cut };
 }
 
+/** The beginning of a value, with credentials removed before it is cut. */
 const words = (value: unknown, max: number): string => {
   if (value === undefined || value === null) return '';
-  const text = typeof value === 'string' ? value : JSON.stringify(value);
-  return text.replace(/\s+/g, ' ').trim().slice(0, max);
+  return redactJson(value).replace(/\s+/g, ' ').trim().slice(0, max);
 };
 type Payload = Record<string, any>;
 /** What an agent says to others goes through these tools, not through its final text. */
@@ -97,7 +101,7 @@ function spoken(name: string, json: Payload): string | undefined {
 const both = (text: string, max: number) => text.length > max ? `${text.slice(0, Math.floor(max / 2))} […] ${text.slice(-Math.floor(max / 2))}` : text;
 function content(payload: Payload, max: number): string {
   if (payload.rawOutput?.json !== undefined) return both(words(payload.rawOutput.json, 1_000_000), max);
-  return both(words((payload.content as Array<{ content?: { text?: string } }> | undefined)?.map(item => item.content?.text ?? '').join(' '), 1_000_000), max);
+  return both(words((payload.content as Array<{ content?: { text?: string; truncated?: boolean } }> | undefined)?.map(item => `${item.content?.text ?? ''}${item.content?.truncated ? ' […]' : ''}`).join(' '), 1_000_000), max);
 }
 
 /** Turns that were active after `since`, oldest first. */
@@ -153,6 +157,7 @@ export function readSession(dir: string, since: number): Session {
         if (payload.title) call.name = words(payload.title, 200);
         if (payload.rawInput?.json && Object.keys(payload.rawInput.json as object).length) {
           call.input = words(payload.rawInput.json.command ?? payload.rawInput.json, 600);
+          call.command = createHash('sha256').update(JSON.stringify({ ...payload.rawInput.json, description: undefined })).digest('hex');
           const said = spoken(call.name, payload.rawInput.json);
           if (said) call.said = said;
         }
