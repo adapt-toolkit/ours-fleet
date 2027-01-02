@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { agentDir, logsRoot } from '../../src/paths.js';
 import { makeFleetBackend } from '../../src/supervisor/fleet.js';
-import { StructuredLogService, logLineRedactor, readKnownRoleLog, redactLogLine } from '../../src/application/log-service.js';
+import { StructuredLogService, logLineRedactor, readKnownRoleLog, redactLogLine, redactLogLines } from '../../src/application/log-service.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -28,7 +28,7 @@ it('redacts quoted and prefixed credentials and keeps bare secrets free of repla
 });
 
 describe('private keys in logs', () => {
-  const body = ['CANARY'.repeat(10) + 'AAAA', 'CANARY'.repeat(10) + 'BBBB', 'CANARYshort=='];
+  const body = ['CANARY'.repeat(10) + 'AAAA', 'CANARY'.repeat(10) + 'BBBB', 'CANARYshor=='];
   const key = (type: string) => [`-----BEGIN ${type}PRIVATE KEY-----`, ...body, `-----END ${type}PRIVATE KEY-----`];
   const byLine = (lines: string[]) => { const redact = logLineRedactor(); return lines.map(line => redact(line).text); };
 
@@ -47,10 +47,32 @@ describe('private keys in logs', () => {
     expect(byLine([...begin, 'agent started: pid 7', 'ready'])).toEqual([...Array(4).fill('[REDACTED]'), 'agent started: pid 7', 'ready']);
   });
 
-  it('removes lines with a prefix and the headers of an encrypted key', () => {
-    const lines = key('RSA ').flatMap((line, at) => at ? [line] : [line, 'DEK-Info: AES-256-CBC,CANARY', '']);
-    expect(byLine(lines).join()).not.toContain('CANARY');
-    expect(byLine(key('').filter(line => line !== body[2]).map(line => `12:00:01 agent ${line}`)).join()).not.toContain('CANARY');
+  const prefixed = (lines: string[]) => lines.map((line, at) => `Jan 02 08:55:${10 + at} sample app[42]: ${line}`);
+  const encrypted = [key('RSA ')[0]!, 'Proc-Type: 4,ENCRYPTED', 'DEK-Info: AES-256-CBC,CANARY', '', ...key('RSA ').slice(1)];
+  it.each([
+    ['a key after a prefix', prefixed(key(''))],
+    ['an encrypted key', encrypted],
+    ['an encrypted key after a prefix', prefixed(encrypted)],
+    ['an encrypted key after a prefix, its blank line trimmed', prefixed(encrypted).map(line => line.trimEnd())],
+    ['an encrypted key from its header on', encrypted.slice(2)],
+    ['the same after a prefix', prefixed(encrypted.slice(1))],
+    ['a key from its middle on, after a prefix', prefixed(key('').slice(1))],
+    ['a key with a message in between', [...key('').slice(0, 2), 'agent: still here', body[1]!, key('').at(-1)!]],
+  ])('removes %s while following', (_name, lines) => {
+    expect(byLine(lines).join('\n')).not.toContain('CANARY');
+  });
+
+  it('uses the end of a key for the lines before it when all lines are there', () => {
+    for (const lines of [key('').slice(-2), key('').slice(-3), [...key('').slice(0, 2), 'agent: still here', ...key('').slice(-2)]])
+      for (const log of [lines, prefixed(lines)]) expect(redactLogLines(log).map(item => item.text).join('\n')).not.toContain('CANARY');
+  });
+
+  it('hides no ordinary lines after something that only looks like a key', () => {
+    const notices = ['ready', 'stopped', 'restarting'];
+    expect(byLine(['0'.repeat(40), ...notices])).toEqual(['0'.repeat(40), ...notices]);
+    expect(byLine(['Q'.repeat(64), ...notices])).toEqual(['[REDACTED]', ...notices]);
+    expect(byLine([key('')[0]!, 'agent: no key here', ...notices])).toEqual(['[REDACTED]', 'agent: no key here', ...notices]);
+    expect(redactLogLines(['ready', ...key(''), ...notices]).map(item => item.text)).toEqual(['ready', ...Array(5).fill('[REDACTED]'), ...notices]);
   });
 
   it('leaves public keys, certificates and ordinary lines alone', () => {

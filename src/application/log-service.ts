@@ -29,26 +29,73 @@ export function redactLogLine(input: string, patterns: RegExp[] = []): {
   return { text, redactionApplied: text !== before };
 }
 
-/** A line inside a key block: base64, also after a prefix such as a time, or a header of an encrypted key. */
-const KEY_LINE = /^\s*[A-Za-z0-9+/=]*\s*$|\s[A-Za-z0-9+/]{16,}={0,2}\s*$|^\s*(?:Proc-Type|DEK-Info):/;
-/** The first line that is read may already be in the middle of a block. */
-const FIRST_KEY_LINE = /^\s*[A-Za-z0-9+/]{40,}={0,2}\s*$/;
+const PEM_MARKER = /-----(BEGIN|END) ([A-Z0-9 ]*)-----/g;
+const isPrivate = (type: string) => /(?:^| )PRIVATE KEY$/.test(type);
+/** What can stand on a line inside a key, apart from a header. Also single words, so this is used only inside a known key. */
+const KEY_BODY = /^\s*[A-Za-z0-9+/=]*\s*$/;
+const KEY_HEADER = /(?:^|\s)(?:Proc-Type|DEK-Info): /;
+/** Key material that is recognizable alone, also after a prefix. A digest in hexadecimal is not. */
+const KEY_MATERIAL = /(?:^|\s)(?![0-9a-fA-F]+\s*$)[A-Za-z0-9+/]{40,}={0,2}\s*$/;
+/** The short last line of a key, right after its material: whole groups of base64, and not a lower-case word. */
+const KEY_REST = /^\s*(?=.*[A-Z0-9+/=])(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?\s*$/;
+const KEY_HIDDEN = { text: '[REDACTED]', redactionApplied: true };
+
+/** What a log puts before each line, such as a time and a program. Its numbers change from line to line. */
+function withoutPrefix(line: string, prefix: string): string {
+  const shape = prefix.trimEnd().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\d+/g, '\\d+');
+  return shape ? line.replace(new RegExp(`^${shape}(?=\\s|$)`), '') : line;
+}
 
 /**
- * `redactLogLine` for consecutive lines of one log. A key block runs over many lines, and its middle cannot be
- * recognized alone. A block without an end stops at the first line that cannot belong to it.
+ * `redactLogLine` for consecutive lines of one log. A key runs over many lines, and a line from its middle
+ * cannot always be recognized alone.
+ * - `known`: after the first line or a header of a key. Everything that can belong to it is hidden.
+ * - `suspected`: another line came in between, or the log is read from somewhere in the middle. Only lines that
+ *   look like key material by themselves are hidden, and a short last line right after them.
  */
 export function logLineRedactor(): typeof redactLogLine {
-  let inKey: boolean | undefined;
+  let state: 'known' | 'suspected' | 'none' = 'suspected', prefix = '', begun = false, afterMaterial = false;
   return (line, patterns) => {
-    const begins = [...line.matchAll(/-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g)].at(-1)?.[1];
-    if (begins) inKey = begins === 'BEGIN';
-    else {
-      inKey = inKey === undefined ? FIRST_KEY_LINE.test(line) : inKey && KEY_LINE.test(line);
-      if (inKey) return { text: '[REDACTED]', redactionApplied: true };
+    const rest = afterMaterial;
+    afterMaterial = false;
+    const marker = [...line.matchAll(PEM_MARKER)].at(-1);
+    if (marker) {
+      begun = state === 'known' || marker[1] === 'BEGIN';
+      state = marker[1] === 'BEGIN' && isPrivate(marker[2]!) ? 'known' : 'none';
+      prefix = line.slice(0, marker.index).split('\n').at(-1)!;
+      return redactLogLine(line, patterns);
     }
+    if (state === 'none') return redactLogLine(line, patterns);
+    const header = KEY_HEADER.exec(line);
+    if (header) {
+      if (state !== 'known') prefix = line.slice(0, header.index);
+      state = 'known'; begun = true;
+      return KEY_HIDDEN;
+    }
+    if (state === 'known' && KEY_BODY.test(withoutPrefix(line, prefix))) return KEY_HIDDEN;
+    const material = KEY_MATERIAL.exec(line);
+    if (material) {
+      if (!begun) prefix = line.slice(0, material.index);
+      afterMaterial = true;
+      return KEY_HIDDEN;
+    }
+    if (rest && KEY_REST.test(withoutPrefix(line, prefix))) return KEY_HIDDEN;
+    state = begun ? 'suspected' : 'none';
     return redactLogLine(line, patterns);
   };
+}
+
+/** The same for lines that are all there: the end of a key also tells what came before it. */
+export function redactLogLines(lines: readonly string[]): Array<ReturnType<typeof redactLogLine>> {
+  const redactLine = logLineRedactor(), result = lines.map(line => redactLine(line));
+  for (const [end, line] of lines.entries()) {
+    const marker = [...line.matchAll(PEM_MARKER)][0];
+    if (marker?.[1] !== 'END' || !isPrivate(marker[2]!)) continue;
+    const prefix = line.slice(0, marker.index);
+    for (let at = end - 1; at >= 0 && !lines[at]!.includes('-----BEGIN ') && (KEY_BODY.test(withoutPrefix(lines[at]!, prefix)) || result[at]!.text === KEY_HIDDEN.text); at--)
+      result[at] = KEY_HIDDEN;
+  }
+  return result;
 }
 
 export interface RoleLogSource { tail(limit: number, cursor?: string): Promise<LogPage> }
@@ -132,27 +179,23 @@ export class StructuredLogService {
     if (result.code !== 0)
       throw new FleetError('backend_failure', `log query failed with exit ${result.code}`);
     const lines = result.stdout.split(/\r?\n/).filter(Boolean).slice(-limit);
-    const redactLine = logLineRedactor();
-    const parsed = lines.map((line, index): LogRecord => {
-      let text = line;
-      let at: string | undefined;
+    const parsed = lines.map((line): { at?: string; text: string } => {
       if (args.cmd === 'journalctl') {
         try {
           const json = JSON.parse(line) as { MESSAGE?: unknown; __REALTIME_TIMESTAMP?: unknown; __CURSOR?: unknown };
-          text = typeof json.MESSAGE === 'string' ? json.MESSAGE : line;
-          if (typeof json.__REALTIME_TIMESTAMP === 'string') {
-            const micros = Number(json.__REALTIME_TIMESTAMP);
-            if (Number.isFinite(micros)) at = new Date(micros / 1000).toISOString();
-          }
+          const micros = typeof json.__REALTIME_TIMESTAMP === 'string' ? Number(json.__REALTIME_TIMESTAMP) : NaN;
+          return {
+            text: typeof json.MESSAGE === 'string' ? json.MESSAGE : line,
+            at: Number.isFinite(micros) ? new Date(micros / 1000).toISOString() : undefined,
+          };
         } catch { /* preserve the bounded raw line */ }
       }
-      const redacted = redactLine(text);
-      return {
-        at, ...redacted,
-        cursor: this.cursor(`${roleId}:${index}:${line.length}`),
-      };
+      return { text: line };
     });
-    const records = compactMonitorStreamHiccups(parsed);
+    const redacted = redactLogLines(parsed.map(item => item.text));
+    const records = compactMonitorStreamHiccups(parsed.map(({ at }, index): LogRecord => ({
+      at, ...redacted[index]!, cursor: this.cursor(`${roleId}:${index}:${lines[index]!.length}`),
+    })));
     return {
       records, nextCursor: records.at(-1)?.cursor,
       truncated: lines.length >= limit || Boolean(cursor && !this.validCursor(cursor)),
@@ -178,9 +221,7 @@ export function readKnownRoleLog(roleId: string, limit = 200): LogPage {
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 8 * 1024 * 1024)
       throw new Error('unsafe or oversized log file');
-    const redactLine = logLineRedactor();
-    const records = readFileSync(path, 'utf8').split(/\r?\n/).filter(Boolean).slice(-limit)
-      .map(line => ({ ...redactLine(line) }));
+    const records = redactLogLines(readFileSync(path, 'utf8').split(/\r?\n/).filter(Boolean).slice(-limit));
     return { records, truncated: stat.size > 512 * 1024 };
   } catch (error) {
     throw new FleetError('backend_failure', `could not read role log: ${(error as Error).message}`);
