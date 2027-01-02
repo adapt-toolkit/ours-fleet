@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { resolveAgentChat } from '../assistant-chat/agent-scope.js';
 import { agentDir, agentsRoot } from '../paths.js';
 import { findStatus, listAllStatuses, statusAwaitsOwner, type StatusRecord } from '../statuses/status-store.js';
 import { readPin } from '../subscriptions/store.js';
@@ -38,12 +39,15 @@ function renderTurn(turn: Turn, ref: string): string {
     `[${ref}] ${turn.at.slice(0, 16)}Z from ${turn.sources.map(source => SOURCE[source] ?? 'unknown').join('+')}${turn.prompts.length ? `: ${clean(turn.prompts.join(' | '), 600)}` : ''}`,
     ...(turn.tools.length ? [`  used ${turn.tools.length} tools${failed.length ? `, ${failed.length} failed` : ''}`] : []),
     ...failed.slice(-3 * long).map(tool => `  FAILED ${clean(tool.input || tool.name, 220)} -> ${clean(tool.output, 260) || '(no output recorded)'}`),
+    ...turn.tools.filter(tool => tool.status === 'completed' && !tool.said && CHECK.test(tool.input)).slice(-3 * long).map(tool => `  RAN ${clean(tool.input, 160)} -> ${clean(tool.output, 300) || '(no output recorded)'}`),
     ...said.slice(-4 * long).map(tool => `  SENT ${clean(tool.said!, 600)}`),
     ...turn.errors.slice(-2).map(error => `  ERROR ${clean(error, 300)}`),
     ...(turn.text.trim() ? [`  SAID ${clean(turn.text.slice(-900 * long), 900 * long)}`] : []),
     ...(!turn.endedAt ? ['  still running'] : turn.outcome !== 'completed' ? [`  ended: ${turn.outcome}`] : []),
   ].join('\n');
 }
+/** Commands whose result is a verdict. Without the runs that succeeded, a report of success would look made up. */
+const CHECK = /\b(?:tests?|vitest|jest|pytest|checks?|build|lint|tsc|typecheck|verify|ci)\b/i;
 /** The newest turns that fit, oldest first. */
 function renderTurns(turns: readonly Turn[], max: number, prefix: string, refs: Set<string>): string[] {
   const shown: string[] = [];
@@ -209,16 +213,21 @@ function corrections(ant: AntDefinition, deps: CollectDeps): Collected {
 }
 
 const questionKey = (id: string) => `waiting:${id}`;
-/** Raised so recently that the Owner should not be asked again yet. */
-const raised = (recipient: string, key: string, deps: CollectDeps) => readState().pending.some(item => item.finding.recipient === recipient && item.finding.key === slug(key))
-  || readState().known.some(item => item.recipient === recipient && item.key === slug(key) && muted(item, deps.config, deps.now));
-const lastRaised = (recipient: string, key: string) => readState().known.filter(item => item.recipient === recipient && item.key === slug(key)).at(-1)?.at;
+/** When each thing was last raised for this agent, and whether it is too early to do so again. */
+function earlier(recipient: string, deps: CollectDeps) {
+  const state = readState(), waits = new Set(state.pending.filter(item => item.finding.recipient === recipient).map(item => item.finding.key));
+  const known = new Map(state.known.filter(item => item.recipient === recipient).map(item => [item.key, item]));
+  return {
+    at: (key: string) => known.get(slug(key))?.at,
+    quiet: (key: string) => { const item = known.get(slug(key)); return waits.has(slug(key)) || (!!item && muted(item, deps.config, deps.now)); },
+  };
+}
 const waitingFor = (deps: CollectDeps) => deps.config.ownerQuestions;
 /** An open question or request, in words that give away nothing of a permission request's command. */
 function openStatus(status: StatusRecord, deps: CollectDeps, own: boolean): unknown {
   const permission = status.kind === 'permission', who = own ? 'You' : status.author.role;
   return {
-    key: questionKey(status.status_id), check: `status:${status.status_id}`, waits: true, severity: 'high',
+    key: questionKey(hash(status.status_id)), check: `status:${status.status_id}`, waits: true, severity: 'high',
     title: permission ? `${own ? 'Your' : `${who}'s`} permission request has waited ${age(deps.now, status.created_at)} for the Owner`
       : `The Owner has not answered for ${age(deps.now, status.created_at)}: ${clean(status.title, 120)}`,
     detail: permission ? `${who} asked for permission at ${status.created_at} and cannot go on with that step until the Owner decides.`
@@ -232,13 +241,13 @@ const overdue = (status: StatusRecord, deps: CollectDeps) => statusAwaitsOwner(s
 const statuses = () => { try { return listAllStatuses(); } catch { return []; } };
 
 function questions(ant: AntDefinition, deps: CollectDeps): Collected {
-  const name = ant.subject!, self = ant.recipient === name;
-  const cards = statuses().filter(status => !status.task_id && ownStatus(status, name) && (self || !status.personal) && overdue(status, deps));
+  const name = ant.subject!, self = ant.recipient === name, { binding } = resolveAgentChat(name), before = earlier(ant.recipient, deps);
+  const cards = statuses().filter(status => !status.task_id && overdue(status, deps) && (self || !status.personal) && ownStatus(status, name, binding));
   const findings = cards.map(status => openStatus(status, deps, self));
   // A question in plain chat has no state of its own. Whether a later message answers it is for the model to say.
   // One that stayed open for a week after its first note has been raised often enough.
-  const rows = self ? chatRows(name, deps.now - waitingFor(deps).afterMs - 7 * DAY) : [], scope = self ? chatScope(name) : undefined;
-  const asked = rows.filter(row => !row.owner && !row.card && /[?？]/.test(row.text) && deps.now - row.at >= waitingFor(deps).afterMs && !raised(ant.recipient, questionKey(`m${row.seq}`), deps));
+  const rows = self ? chatRows(name, deps.now - waitingFor(deps).afterMs - 7 * DAY) : [], scope = binding?.scope;
+  const asked = rows.filter(row => !row.owner && !row.card && /[?？]/.test(row.text) && deps.now - row.at >= waitingFor(deps).afterMs && !before.quiet(questionKey(`m${row.seq}`)));
   if (!asked.length) return { text: '', findings };
   const candidates = new Set(asked.map(row => `m${row.seq}`)), lastOwner = rows.filter(row => row.owner).at(-1)?.seq ?? 0;
   const from = rows.findIndex(row => row.seq === asked[0]!.seq), shown: string[] = [];
@@ -252,7 +261,7 @@ function questions(ant: AntDefinition, deps: CollectDeps): Collected {
   if (!visible.size) return { text: '', findings };
   return {
     // A question whose time has come again is news, even if nobody wrote anything since.
-    findings, digest: hash([[...visible].map(ref => [ref, lastRaised(ant.recipient, questionKey(ref))]), lastOwner]), timeless: true, refs: visible, refRequired: true,
+    findings, digest: hash([[...visible].map(ref => [ref, before.at(questionKey(ref))]), lastOwner]), timeless: true, refs: visible, refRequired: true,
     // Its identity, timing and last check come from the message it is about, never from the model.
     complete: finding => ({ ...finding, key: questionKey(String(finding.ref)), check: `chat:${name}:${scope}:${lastOwner}`, waits: true }),
     text: [section('Conversation with the Owner', shown.reverse()), section('Reminders the agent already has', reminders(name, deps.now))].join('\n\n'),
@@ -379,11 +388,11 @@ export function stillOpen(check: string, recipient?: string): boolean {
   const [kind, ...rest] = check.split(':'), id = rest.join(':');
   if (kind === 'status') { const status = findStatus(id);
     // A card of a private conversation is only for the agent that still has that conversation.
-    return !!status && statusAwaitsOwner(status) && (!status.personal || (recipient !== undefined && ownStatus(status, recipient)));
+    return !!status && statusAwaitsOwner(status) && (!status.task_id || missions().some(item => item.id === status.task_id && isOpen(item))) && (!status.personal || (recipient !== undefined && ownStatus(status, recipient)));
   }
   if (kind === 'chat') return chatScope(rest[0]!) === rest[1] && ownerWroteSince(rest[0]!, Number(rest[2])) === false;
   const item = missions().find(entry => entry.id === rest[0]);
-  if (kind === 'blocked') return !!item?.blocked && item.blocked.at === rest.slice(1).join(':');
+  if (kind === 'blocked') return !!item?.blocked && isOpen(item) && item.blocked.at === rest.slice(1).join(':');
   return kind === 'review' ? item?.state === 'review' : true;
 }
 

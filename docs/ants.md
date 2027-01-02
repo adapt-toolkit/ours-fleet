@@ -171,8 +171,9 @@ The hand-overs can cost more than the rounds. Each one is a turn of the receivin
 agent, and each call to its model in that turn reads the whole context again,
 mostly from the cache. With a context of 155k tokens and 3 calls that is about
 465k tokens for one hand-over. At most 20 ordinary findings a day are sent to all
-agents together, so the worst case is 20 such turns, about 9 million tokens, plus
-critical ones. In practice several notes share a turn because of
+agents together. If each came alone and none had to be repeated, that is 20 such
+turns or about 9 million tokens, plus critical ones. A turn that breaks off is
+repeated once. In practice several notes share a turn because of
 `handover_interval`. This part is not paused by `pause_at`.
 
 `ours-fleet ants status` shows how many rounds are possible in a day and the

@@ -3,12 +3,13 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { provision } from './agent-chat-fixture.js';
-import { DAY, HOUR, MIN, ONLY, author, configure, manager, question, say, session } from './ants-fixture.js';
+import { DAY, HOUR, MIN, ONLY, author, configure, manager, missionWith, question, say, session } from './ants-fixture.js';
+import { cancelTask } from '../src/rooms-tasks/task-state.js';
 import { antsRoot } from '../src/ants/config.js';
 import { stillOpen } from '../src/ants/inside.js';
 import { readJournal, readState, updateState } from '../src/ants/state.js';
 import { agentDir } from '../src/paths.js';
-import { closeStatus, publishStatus, recordAnswer } from '../src/statuses/status-store.js';
+import { closeStatus, publishStatus, recordAnswer, recordPermissionRequest } from '../src/statuses/status-store.js';
 import { memberKey, readMember, writeMember } from '../src/supervisor/catalog.js';
 
 // They replay days of ticks, each with durable writes.
@@ -140,6 +141,32 @@ it('keeps one note for one question while the agent is busy, and counts the time
   expect(reader.texts).toHaveLength(1);
   for (let i = 0; i < 2; i++) { clock.now += HOUR; await reader.tick(); await reader.tick(); }
   expect(reader.texts).toHaveLength(2);
+});
+
+it('tells two permission requests of one agent apart', async () => {
+  await provision();
+  const clock = { now: Date.now() };
+  configure(ONLY('questions'));
+  for (const permissionId of ['one', 'two']) recordPermissionRequest(author('Reader'), { sessionGeneration: randomUUID(), permissionId, title: 't', options: [], requestedAt: new Date(clock.now - 6 * HOUR).toISOString() });
+  const reader = manager('Reader', clock);
+  reader.busy.on = true;
+  await reader.tick();
+  expect(readState().pending).toHaveLength(2);
+});
+
+it('withdraws the question of a member whose mission was cancelled', async () => {
+  await provision();
+  const clock = { now: Date.now() }, task = await missionWith('M-Dev');
+  configure(ONLY('waiting'));
+  publishStatus(author('M-Dev', task.task_id), question, new Date(clock.now - 6 * HOUR));
+  const assistant = manager('Assistant', clock);
+  assistant.busy.on = true;
+  await assistant.tick();
+  expect(readState().pending).toHaveLength(1);
+  cancelTask(task.task_id);
+  assistant.busy.on = false;
+  await assistant.tick();
+  expect([assistant.texts.length, readState().pending.length]).toEqual([0, 0]);
 });
 
 it('tells the same trouble of two agents apart', async () => {

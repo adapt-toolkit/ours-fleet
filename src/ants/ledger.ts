@@ -93,9 +93,11 @@ function spoken(name: string, json: Payload): string | undefined {
   const tool = [name, json.tool].map(String).find(item => SPEAKS.test(item));
   return tool && text.length ? `${tool.replace(/^.*(?:__|\.)/, '')}: ${words(text.join('. '), 900)}` : undefined;
 }
+/** A result is told at the end of an output as often as at its beginning. */
+const both = (text: string, max: number) => text.length > max ? `${text.slice(0, Math.floor(max / 2))} […] ${text.slice(-Math.floor(max / 2))}` : text;
 function content(payload: Payload, max: number): string {
-  if (payload.rawOutput?.json !== undefined) return words(payload.rawOutput.json, max);
-  return words((payload.content as Array<{ content?: { text?: string } }> | undefined)?.map(item => item.content?.text ?? '').join(' '), max);
+  if (payload.rawOutput?.json !== undefined) return both(words(payload.rawOutput.json, 1_000_000), max);
+  return both(words((payload.content as Array<{ content?: { text?: string } }> | undefined)?.map(item => item.content?.text ?? '').join(' '), 1_000_000), max);
 }
 
 /** Turns that were active after `since`, oldest first. */
@@ -157,7 +159,7 @@ export function readSession(dir: string, since: number): Session {
         if (payload.status) call.status = payload.status;
         if (['completed', 'failed'].includes(payload.status)) {
           const exit = event.adapterMeta?.find(item => item.namespace === 'terminal_exit')?.value as { exit_code?: number } | undefined;
-          call.output = content(payload, 400) || (exit ? `exit code ${exit.exit_code}` : '');
+          call.output = content(payload, 250) || (exit ? `exit code ${exit.exit_code}` : '');
           call.bytes = payload.rawOutput?.bytes ?? 0;
         }
         break;

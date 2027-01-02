@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { agentDir } from '../paths.js';
 import { tasksDir } from '../rooms-tasks/task-state.js';
 import { TASK_TERMINAL_STATES, type TaskRecord } from '../rooms-tasks/types.js';
-import { listMemberKeys, listMembers, memberKey, readMember } from '../supervisor/catalog.js';
+import { listMemberKeys, memberKey, readMember } from '../supervisor/catalog.js';
 import { antScope, ITSELF, type AntDefinition, type AntsConfig } from './config.js';
 
 /**
@@ -66,10 +66,13 @@ export function agents(): string[] {
 }
 /** Members of a mission that still have a session folder on this host. */
 export function missionMembers(taskId: string): Array<{ name: string; dir: string; desired: string }> {
-  try {
-    return listMembers().filter(member => member.kind === 'task' && member.taskOwner?.taskId === taskId && !member.retiring)
-      .map(member => ({ name: member.name, dir: agentDir(member.name, true), desired: member.desired }));
-  } catch { return []; }
+  return listMemberKeys().filter(key => key.startsWith('task-')).sort().flatMap(key => {
+    // One damaged record must not hide everybody else.
+    try {
+      const member = readMember(key);
+      return member?.taskOwner?.taskId === taskId && !member.retiring ? [{ name: member.name, dir: agentDir(member.name, true), desired: member.desired }] : [];
+    } catch { return []; }
+  });
 }
 /** Changes when an agent is deleted and made again under the same name: notes for the earlier one are not for it. */
 export function incarnation(role: string): string | undefined {

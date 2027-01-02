@@ -32,14 +32,14 @@ export function session(dir: string, usage = true) {
     appendFileSync(path, `${JSON.stringify({ schemaVersion: 1, roleId: 'x', eventId: `e${++seq}`, seq, at: new Date(at).toISOString(), kind, sessionGeneration: 'g', acpSessionId: 's', payload, ...over })}\n`);
   return {
     path, event,
-    turn(at: number, over: { id?: string; source?: string; personal?: boolean; prompt?: string; said?: string; tools?: Array<{ command: string; failed?: string; bytes?: number }>; used?: number[]; outcome?: string | null } = {}) {
+    turn(at: number, over: { id?: string; source?: string; personal?: boolean; prompt?: string; said?: string; tools?: Array<{ command: string; failed?: string; output?: string; bytes?: number }>; used?: number[]; outcome?: string | null } = {}) {
       const id = over.id ?? randomUUID(), ids = { promptId: id, turnId: id };
       event('prompt.admitted', at, { queuedBehind: 0, ...(over.prompt ? { text: { type: 'text', text: over.prompt } } : { external: { digest: 'd', bytes: 9 } }) },
         { ...ids, source: over.source ?? 'fleet_monitor', ...(over.personal ? { personalChat: true } : {}) });
       event('prompt.started', at, {}, ids);
       for (const [index, tool] of (over.tools ?? []).entries()) {
         event('tool.upsert', at, { toolCallId: `t${index}`, snapshot: true, title: tool.command, status: 'pending', rawInput: { json: { command: tool.command }, bytes: 9 } }, { ...ids, toolCallId: `t${index}` });
-        event('tool.upsert', at, { toolCallId: `t${index}`, snapshot: false, status: tool.failed ? 'failed' : 'completed', rawOutput: { json: tool.failed ?? 'fine', bytes: tool.bytes ?? 9 } }, { ...ids, toolCallId: `t${index}` });
+        event('tool.upsert', at, { toolCallId: `t${index}`, snapshot: false, status: tool.failed ? 'failed' : 'completed', rawOutput: { json: tool.failed ?? tool.output ?? 'fine', bytes: tool.bytes ?? 9 } }, { ...ids, toolCallId: `t${index}` });
       }
       if (usage) for (const used of over.used ?? []) event('usage.updated', at, { used, size: 200_000 }, ids);
       if (over.said) event('message.chunk', at, { role: 'assistant', content: { type: 'text', text: over.said } }, { ...ids, messageId: 'm' });

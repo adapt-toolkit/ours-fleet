@@ -14,7 +14,7 @@ import { readJournal, readState, updateState } from '../src/ants/state.js';
 import { agentDir, stateRoot } from '../src/paths.js';
 import { activateTask, blockTask, completeTask, createTask, reviewTask, tasksDir, unblockTask } from '../src/rooms-tasks/task-state.js';
 import { publishStatus, recordPermissionRequest } from '../src/statuses/status-store.js';
-import { registerMember } from '../src/supervisor/catalog.js';
+import { memberPath, registerMember } from '../src/supervisor/catalog.js';
 
 it('has one check for each agent and each open mission, without touching the file', async () => {
   await provision();
@@ -69,6 +69,15 @@ it('shows an agent its own recent work and asks no model while nothing happened'
   log.turn(now - MIN, { said: 'Report sent.' });
   expect((await look('agent:Reader', now)).digest).not.toBe(first.digest);
   expect(await look('agent:Analyst', now)).toMatchObject({ quiet: true });
+});
+
+it('shows the check that passed in the end, with the end of its output', async () => {
+  await provision();
+  const now = Date.now(), log = session(agentDir('Reader'));
+  log.turn(now - HOUR, { said: 'All tests pass now.', tools: [{ command: 'npm test', failed: '2 failed' }, { command: 'cat notes' }, { command: 'npm test', output: `start ${'x'.repeat(900)} 16 passed` }] });
+  const { text } = await look('agent:Reader', now);
+  expect(text).toMatch(/FAILED npm test -> 2 failed\n  RAN npm test -> start x+ \[…\] x+ 16 passed/);
+  expect(text).not.toContain('RAN cat notes');
 });
 
 it('counts loops and repeated failures itself', async () => {
@@ -177,6 +186,8 @@ it('covers every member of a mission: session, errors, context and work log', as
     session(agentDir(name, true)).turn(now - HOUR, { said: `${name} says all tests pass`, tools: [{ command: `npm test ${name}`, failed: '3 tests failed' }], used: [used] });
     writeFileSync(join(agentDir(name, true), 'WORKLOG.md'), `- ${new Date(now - HOUR).toISOString()} ${name} wrote this down\n`);
   }
+  // A damaged record of somebody else hides nobody.
+  writeFileSync(memberPath('task-Broken'), '{}');
   const name = `mission:${task.key ?? task.task_id}`, first = await look(name, now);
   for (const member of ['M-Dev', 'M-Critic']) for (const text of [`${member} says all tests pass`, `npm test ${member} -> 3 tests failed`, `${member} wrote this down`]) expect(first.text).toContain(text);
   expect(first.text).toContain('context 150k of 200k tokens (75%)');
@@ -294,6 +305,19 @@ it('does not trust a work log whose older part was moved to an archive, and look
   writeFileSync(log, `- ${new Date(now + HOUR).toISOString()} later entry\n`);
   const dated = await look('memory', now + DAY, config);
   expect([dated.incomplete, dated.text.includes('I will deploy')]).toEqual([undefined, false]);
+});
+
+it('shows the conversation only from where the updates of agents are complete', async () => {
+  await provision();
+  const config = configure('enabled: true\nants: {memory: {recipient: Reader}}'), now = Date.now();
+  say('Reader', 'assistant', 'I will deploy the service on Friday.');
+  const update = (title: string, at: number) => publishStatus(author('Analyst'), { kind: 'update', title, body: '' }, new Date(at));
+  update('deploy confirmed', now + 10_000);
+  const before = (await look('memory', now + DAY, config)).text;
+  expect([before.includes('I will deploy'), before.includes('deploy confirmed')]).toEqual([true, true]);
+  for (let i = 0; i < 60; i++) update(`news ${i}`, now + 20_000 + i);
+  const after = (await look('memory', now + DAY, config)).text;
+  expect([after.includes('I will deploy'), after.includes('deploy confirmed')]).toEqual([false, false]);
 });
 
 it('reads only new lines of Fleet\'s logs, and asks nobody while there are none', async () => {

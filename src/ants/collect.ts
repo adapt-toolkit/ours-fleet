@@ -64,7 +64,7 @@ const execute: CollectExec = (command, args, options) => new Promise(resolve => 
 });
 
 const DAY = 86_400_000, HOUR = 3_600_000;
-const MEMORY_DAYS = 14, CHAT_CHARS = 80_000, LOG_CHARS = 40_000, MISSION_CHARS = 24_000;
+const MEMORY_DAYS = 14, CHAT_CHARS = 80_000, LOG_CHARS = 40_000, MISSION_CHARS = 24_000, UPDATES = 60;
 export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value) ?? '').digest('hex').slice(0, 24);
 export const clean = (text: string, max: number) => {
   const safe = redactLogLine(text).text.replace(/\s*\n\s*/g, ' / ').trim();
@@ -113,9 +113,8 @@ export const ownerWroteSince = (agent: string, seq: number): boolean | undefined
 
 export const chatScope = (agent: string) => { const state = resolveAgentChat(agent); return state.mode === 'personal' ? state.binding.scope : undefined; };
 /** Published by this very agent: an earlier one of the same name had another identity and another conversation. */
-export function ownStatus(status: StatusRecord, role: string): boolean {
+export function ownStatus(status: StatusRecord, role: string, binding = resolveAgentChat(role).binding): boolean {
   if (status.author.role !== role) return false;
-  const { binding } = resolveAgentChat(role);
   if (binding && canonicalAddress(binding.cid) !== canonicalAddress(status.author.identity_cid)) return false;
   return !status.personal || (!!binding && status.personal.scope === binding.scope);
 }
@@ -174,7 +173,8 @@ function finished(since: number): { lines: string[]; from: number } {
   let size = 0;
   for (const item of missions().filter(entry => entry.endedAt && Date.parse(entry.endedAt) >= since).sort((a, b) => b.endedAt!.localeCompare(a.endedAt!))) {
     let task: ReturnType<typeof getTask>;
-    try { task = getTask(item.id); } catch { continue; }
+    // What it delivered is unknown, so nothing from before its end can be judged.
+    try { task = getTask(item.id); } catch { return { lines: out, from: Date.parse(item.endedAt!) + 1 }; }
     const links = [...new Set(JSON.stringify([task.review?.markdown, task.brief]).match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g) ?? [])].slice(0, 8);
     const text = [
       `- ${item.label} [${item.state} ${item.endedAt!.slice(0, 16)}Z] ${clean(item.title, 200)}`,
@@ -196,9 +196,18 @@ function finished(since: number): { lines: string[]; from: number } {
  */
 function memory(ant: AntDefinition, deps: CollectDeps): Collected {
   const { now } = deps, since = now - MEMORY_DAYS * DAY, refs = new Set<string>();
+  const { binding } = resolveAgentChat(ant.recipient);
+  let updates: string[] = [], updatesFrom: number | undefined = since;
+  try {
+    // Cards of another agent's own conversation with the Owner stay out.
+    const all = listAllStatuses().filter(status => status.kind === 'update' && Date.parse(status.created_at) >= since && (!status.personal || ownStatus(status, ant.recipient, binding)));
+    updates = all.slice(-UPDATES).map(status => `- ${status.created_at.slice(0, 16)}Z ${status.author.role}: ${clean(`${status.title}. ${status.body}`, 400)}`);
+    if (all.length > UPDATES) updatesFrom = Date.parse(all.at(-UPDATES - 1)!.created_at) + 1;
+  } catch { updatesFrom = undefined; }
+  const incomplete = updatesFrom === undefined;
   const rows = chat(ant.recipient, since), log = workLog(agentDir(ant.recipient), since, LOG_CHARS, refs), done = finished(since);
   const shown: Array<{ at: number; line: string; ref: string }> = [];
-  let size = 0, start = Math.max(log.from ?? since, done.from);
+  let size = 0, start = Math.max(log.from ?? since, done.from, updatesFrom ?? since);
   for (const row of [...rows ?? []].reverse()) {
     const line = `[m${row.seq}] ${new Date(row.at).toISOString().slice(0, 16)}Z ${row.owner ? 'OWNER' : 'AGENT'}: ${ends(row.text, row.owner ? 700 : 420)}`;
     if ((size += line.length) > CHAT_CHARS) { start = Math.max(start, row.at + 1); break; }
@@ -206,20 +215,14 @@ function memory(ant: AntDefinition, deps: CollectDeps): Collected {
   }
   const conversation = shown.filter(row => row.at >= start).reverse();
   for (const row of conversation) refs.add(row.ref);
-  let updates: string[] = [];
-  try {
-    // Cards of another agent's own conversation with the Owner stay out.
-    updates = listAllStatuses().filter(status => status.kind === 'update' && Date.parse(status.created_at) >= since && (!status.personal || ownStatus(status, ant.recipient)))
-      .slice(-60).map(status => `- ${status.created_at.slice(0, 16)}Z ${status.author.role}: ${clean(`${status.title}. ${status.body}`, 400)}`);
-  } catch { /* none readable */ }
   const due = reminders(ant.recipient, now), open = openMissions(now);
   return {
-    refs, ...(log.from === undefined ? { incomplete: true as const } : {}),
+    refs, ...(log.from === undefined || incomplete ? { incomplete: true as const } : {}),
     digest: hash([rows?.at(-1)?.seq, missions().filter(isOpen).map(item => [item.id, item.state, !!item.blocked, [3 * HOUR, DAY, 3 * DAY, 7 * DAY].filter(limit => now - Date.parse(item.lastChange) > limit).length]), due.length,
       // What may settle a promise counts as much as the promise.
       log.lines, done.lines, updates]),
     text: [
-      `All parts below are complete from ${new Date(start).toISOString().slice(0, 16)}Z on.${log.from === undefined ? ' The work log is not: part of it is missing.' : ''}`,
+      `All parts below are complete from ${new Date(start).toISOString().slice(0, 16)}Z on.${log.from === undefined ? ' The work log is not: part of it is missing.' : ''}${incomplete ? ' The updates of agents could not be read.' : ''}`,
       section('Conversation with the Owner, oldest first', conversation.map(row => row.line), '(not available)'),
       section('Missions that ended, with what they delivered', done.lines),
       section('Missions that are open', open),
