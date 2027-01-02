@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { antsConfigPath, antsRoot, CONFIG_TEMPLATE, parseAntsConfig, type AntsConfig } from '../src/ants/config.js';
+import { antsConfigPath, antsRoot, CONFIG_TEMPLATE, ITSELF, parseAntsConfig, type AntsConfig } from '../src/ants/config.js';
 import { registerAntsCommands } from '../src/ants/cli.js';
 import { launchClaude, roundEnvironment, type Launch, type LaunchRequest, type LaunchResult } from '../src/ants/launch.js';
 import { AntsManager } from '../src/ants/manager.js';
@@ -75,9 +75,23 @@ describe('configuration', () => {
   it('ships switched off and valid, with the documented defaults', () => {
     const config = parseAntsConfig(CONFIG_TEMPLATE);
     expect(config.enabled).toBe(false);
-    expect(config.ants.map(ant => [ant.name, ant.model, ant.effort, ant.recipient])).toEqual(
-      ['memory', 'health', 'scout'].map(name => [name, 'claude-haiku-5-5', 'low', 'Assistant']));
-    expect(parseAntsConfig('')).toEqual(config);
+    expect(config.ants.map(ant => [ant.name, ant.recipient])).toEqual([
+      ...['agent', 'context', 'memory-files', 'corrections', 'questions'].map(name => [name, ITSELF]),
+      ...['mission', 'waiting', 'fleet', 'memory', 'health', 'scout'].map(name => [name, 'Assistant'])]);
+    expect(new Set(config.ants.map(ant => `${ant.model} ${ant.effort}`))).toEqual(new Set(['claude-haiku-5-5 low']));
+    expect(config.limits).toMatchObject({ roundsPerDay: 150, findingsPerDay: 20, handoverIntervalMs: HOUR });
+    expect(parseAntsConfig('enabled: false\nbuilt_in: all\n')).toEqual(config);
+  });
+
+  it('leaves a file written for 3.2 as it was: the same ants, limits and pace, and its own names', () => {
+    const config = parseAntsConfig('enabled: true\n');
+    expect(config.ants.map(ant => [ant.name, ant.intervalMs, ant.recipient])).toEqual([['memory', HOUR, 'Assistant'], ['health', 30 * MIN, 'Assistant'], ['scout', 6 * HOUR, 'Assistant']]);
+    expect(config.limits).toMatchObject({ roundsPerDay: 80, findingsPerDay: 10, handoverIntervalMs: MIN });
+    const own = parseAntsConfig('ants:\n  context: {task: Measure it, interval: 3h}\n  questions: {}\n').ants;
+    expect(own).toMatchObject([{ kind: 'custom', name: 'context', recipient: 'Assistant', task: 'Measure it' }, { kind: 'questions', recipient: ITSELF }]);
+    expect(roundTools(own[0]!)).toContain('Bash');
+    expect(() => parseAntsConfig('built_in: all\nants: {context: {task: x}}')).toThrow(/no model is asked/);
+    expect(() => parseAntsConfig('built_in: some')).toThrow(/all or listed/);
   });
 
   it('lets one ant differ from the defaults and accepts custom ones with a task', () => {
@@ -648,7 +662,7 @@ describe('report and commands', () => {
     now += HOUR; await tick(); now += HOUR; await tick();
     const report = buildReport(START - MIN, now + MIN);
     expect(report.ants).toMatchObject([{ ant: 'memory', rounds: 4, failed: 0, findings: 4, tokens: { output: 80 }, models: ['claude-haiku-5-5'] }]);
-    expect(report.recipients).toEqual([{ recipient: 'Assistant', findings: 2, turns: 2, toldOwner: 1 }]);
+    expect(report.recipients).toEqual([{ recipient: 'Assistant', findings: 2, turns: 2, toldOwner: 1, read: 0, measured: 0 }]);
     expect(report.findings.map(item => item.state)).toEqual(['told_owner', 'dismissed', 'duplicate', 'below_severity']);
     expect(report.usageMoved).toEqual({ fiveHour: { points: 4, rounds: 4 }, weekly: { points: 0, rounds: 4 } });
     const text = renderReport(report);
@@ -666,7 +680,7 @@ describe('report and commands', () => {
       + line(START, { type: 'delivery', findings: ['n-1'], recipient: 'A', attempt: 1 }) + line(START + MIN, { type: 'outcome', finding: 'n-1', recipient: 'A', result: 'told_owner', critical: false })
       + line(START, round('a', { usageAfter: { fiveHour: 10, weekly: 20 } })) + line(START, round('b', { usageBefore: { fiveHour: 10 }, usageAfter: { fiveHour: 12, weekly: 20 } })) + line(START, round('c', { usageBefore: { fiveHour: 60 }, usageAfter: { fiveHour: 1 } })));
     const report = buildReport(START - HOUR, START + HOUR);
-    expect(report.recipients).toEqual([{ recipient: 'A', findings: 1, turns: 1, toldOwner: 1 }]);
+    expect(report.recipients).toEqual([{ recipient: 'A', findings: 1, turns: 1, toldOwner: 1, read: 0, measured: 0 }]);
     expect(report.findings).toMatchObject([{ isNew: false, answered: true }]);
     expect(report.usageMoved).toEqual({ fiveHour: { points: 2, rounds: 1 }, weekly: { points: 0, rounds: 0 } });
     expect(renderReport(report)).toContain('5h window +2 points (seen in 1 of 3 rounds); weekly window not seen');

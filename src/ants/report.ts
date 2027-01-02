@@ -15,7 +15,7 @@ export interface ReportFinding {
   turns: number; answered: boolean;
 }
 export interface AntTotals {
-  ant: string; rounds: number; unchanged: number; failed: number; paused: number; interrupted: number; findings: number;
+  ant: string; rounds: number; /** Ended without a model: nothing new, or found by the script alone. */ unchanged: number; script: number; failed: number; paused: number; interrupted: number; findings: number;
   tokens: Tokens; costUsd: number; durationMs: number; models: string[];
 }
 export interface AntsReport {
@@ -24,7 +24,9 @@ export interface AntsReport {
   skips: Partial<Record<SkipReason, number>>;
   findings: ReportFinding[];
   /** Findings and turns handed to each agent in the period. */
-  recipients: Array<{ recipient: string; findings: number; turns: number; toldOwner: number }>;
+  recipients: Array<{ recipient: string; findings: number; turns: number; toldOwner: number;
+    /** Tokens of context that the agent read in those turns, and for how many turns that is known. */
+    read: number; measured: number }>;
   /** Percentage points each window was seen to move during rounds, and in how many rounds that could be seen. Other agents' work is in it. */
   usageMoved: Record<'fiveHour' | 'weekly', { points: number; rounds: number }>;
   errors: Array<{ at: string; ant: string; error: string }>;
@@ -52,7 +54,7 @@ export function buildReport(from: number, to: number): AntsReport {
   const ants = new Map<string, AntTotals>();
   const totals = (ant: string): AntTotals => {
     const total = ants.get(ant) ?? {
-      ant, rounds: 0, unchanged: 0, failed: 0, paused: 0, interrupted: 0, findings: 0,
+      ant, rounds: 0, unchanged: 0, script: 0, failed: 0, paused: 0, interrupted: 0, findings: 0,
       tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, costUsd: 0, durationMs: 0, models: [],
     };
     ants.set(ant, total);
@@ -63,6 +65,7 @@ export function buildReport(from: number, to: number): AntsReport {
   for (const round of rounds) {
     const total = totals(round.ant);
     if (round.status === 'unchanged') { total.unchanged++; continue; }
+    if (round.status === 'script') { total.script++; total.findings += round.findings; continue; }
     total.rounds++;
     if (round.status === 'error' || round.status === 'timeout') total.failed++;
     if (round.status === 'paused' || round.status === 'stopped') total.paused++;
@@ -107,6 +110,7 @@ export function buildReport(from: number, to: number): AntsReport {
   }
   const all = [...findings.values()].filter(item => item.isNew || item.turns || item.answered);
   const deliveries = inside.filter((entry): entry is Entry<'delivery'> => entry.type === 'delivery');
+  const costs = inside.filter((entry): entry is Entry<'turn'> => entry.type === 'turn');
   const skips: AntsReport['skips'] = {};
   for (const entry of inside) if (entry.type === 'skip') skips[entry.reason] = (skips[entry.reason] ?? 0) + 1;
   return {
@@ -117,6 +121,8 @@ export function buildReport(from: number, to: number): AntsReport {
       return {
         recipient, findings: own.filter(SENT).length, toldOwner: own.filter(reachedOwner).length,
         turns: deliveries.filter(entry => entry.recipient === recipient).length,
+        read: costs.filter(entry => entry.recipient === recipient).reduce((sum, entry) => sum + entry.read, 0),
+        measured: costs.filter(entry => entry.recipient === recipient).length,
       };
     }),
     usageMoved: moved,
@@ -132,6 +138,7 @@ const STATE_TEXT: Record<FindingState, string> = {
   planned: 'agent plans to handle it', dismissed: 'dismissed', unanswered: 'seen, no answer recorded', waiting: 'waiting to be handed over',
   below_severity: 'not sent: below min_severity', duplicate: 'not sent: already raised', expired: 'not sent in time', undelivered: 'not delivered',
   withdrawn: 'not sent: its ant was switched off or reassigned', memory_full: 'not sent: too many findings remembered',
+  settled: 'not sent: answered or settled before the hand-over', about_checks: 'not sent: about these checks themselves', incomplete: 'not sent: the input was incomplete',
   handed_over: 'handed over, no answer yet',
 };
 const SKIP_TEXT: Record<SkipReason, string> = {
@@ -150,25 +157,28 @@ export function renderReport(report: AntsReport, options: { all?: boolean } = {}
     const { points, rounds: seen } = report.usageMoved[key], name = key === 'fiveHour' ? '5h window' : 'weekly window';
     return seen ? `${name} +${points} points (seen in ${seen} of ${rounds} rounds)` : `${name} not seen`;
   });
+  const turns = report.recipients.reduce((total, item) => total + item.turns, 0), measured = report.recipients.reduce((total, item) => total + item.measured, 0);
+  const read = report.recipients.reduce((total, item) => total + item.read, 0);
   const critical = report.findings.filter(item => item.severity === 'critical' || item.criticalConfirmed);
   if (!report.ants.length && !report.findings.length) lines.push('No rounds in this period.');
   else {
     lines.push('Summary',
-      `  Rounds with the model: ${sum(item => item.rounds)} (${sum(item => item.failed)} failed, ${sum(item => item.paused)} cut short, ${sum(item => item.interrupted)} lost when Fleet stopped); ${sum(item => item.unchanged)} more ended after the scripted check: nothing new`,
+      `  Rounds with the model: ${sum(item => item.rounds)} (${sum(item => item.failed)} failed, ${sum(item => item.paused)} cut short, ${sum(item => item.interrupted)} lost when Fleet stopped); ${sum(item => item.unchanged)} more ended after the scripted check: nothing new${sum(item => item.script) ? `; in ${sum(item => item.script)} the script alone found something` : ''}`,
       `  New findings: ${fresh.length}; handed to agents: ${sent.length}; reached the Owner: ${told.length}`,
       `  Useful (handled, told or planned): ${useful.length} of ${answered.length} answered${answered.length ? ` (${Math.round(100 * useful.length / answered.length)}%)` : ''}`,
       `  Critical: ${critical.length} reported, ${critical.filter(item => item.criticalConfirmed).length} confirmed by the agent`,
       `  Tokens: ${count(sum(item => item.tokens.input + item.tokens.cacheWrite))} new input, ${count(sum(item => item.tokens.cacheRead))} from cache, ${count(sum(item => item.tokens.output))} output`,
+      `  Hand-over turns of the agents: ${turns}${measured ? `; ${count(read)} tokens of context read in ${measured} of them, mostly from cache${sent.length ? `, about ${count(Math.round(read / measured * turns / sent.length))} for each finding` : ''}` : '; their tokens were not reported'}`,
       `  Subscription, observed movement during rounds: ${moved.join('; ')}. Work of other agents at the same time is included`, '');
-    lines.push('By ant', '  name | rounds | nothing new | failed | findings | useful | tokens in/cache/out | average time | model');
+    lines.push('By ant', '  name | rounds | without a model | failed | findings | useful | tokens in/cache/out | average time | model');
     for (const item of report.ants) {
       const own = useful.filter(finding => finding.ant === item.ant).length;
-      lines.push(`  ${item.ant} | ${item.rounds} | ${item.unchanged} | ${item.failed} | ${item.findings} | ${own} | `
+      lines.push(`  ${item.ant} | ${item.rounds} | ${item.unchanged + item.script} | ${item.failed} | ${item.findings} | ${own} | `
         + `${count(item.tokens.input + item.tokens.cacheWrite)}/${count(item.tokens.cacheRead)}/${count(item.tokens.output)} | `
         + `${item.rounds > item.interrupted ? formatDuration(item.durationMs / (item.rounds - item.interrupted)) : '-'} | ${item.models.join(', ') || '-'}`);
     }
     lines.push('', 'By recipient', ...(report.recipients.length
-      ? report.recipients.map(item => `  ${item.recipient}: ${item.findings} findings in ${item.turns} turns; ${item.toldOwner} reached the Owner`)
+      ? report.recipients.map(item => `  ${item.recipient}: ${item.findings} findings in ${item.turns} turns; ${item.toldOwner} reached the Owner${item.measured ? `; ${count(item.read)} tokens of context read` : ''}`)
       : ['  nothing was handed over']));
     const results = new Map<string, number>();
     for (const item of report.findings) {

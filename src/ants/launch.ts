@@ -30,7 +30,7 @@ export const FINDINGS_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['key', 'severity', 'title', 'detail', 'evidence', 'why'],
+        required: ['key', 'severity', 'title', 'detail', 'evidence', 'why', 'ref'],
         properties: {
           key: { type: 'string', description: 'Short stable name of the subject and problem, e.g. "ci:acme/app:main-red". No dates, counts or wording that changes between checks.' },
           severity: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
@@ -39,6 +39,7 @@ export const FINDINGS_SCHEMA = {
           evidence: { type: 'string', description: 'Where you saw it: path, command, link, or time of the message.' },
           why: { type: 'string', description: 'Why it matters now.' },
           suggestion: { type: 'string', description: 'A sensible next step.' },
+          ref: { type: 'string', description: 'The id in square brackets of the one input line it is mainly about, without the brackets. Empty if there is none.' },
         },
       },
     },
