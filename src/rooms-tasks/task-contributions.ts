@@ -1,6 +1,6 @@
 import { canonicalAddress } from '../ours-address.js';
 /**
- * Progress entries and To review revisions of every task as one newest-first notification list,
+ * Progress entries of every task as one newest-first notification list (a To review package is not a status),
  * with the canonical read state of each task record. Nothing is copied: the task records stay the
  * only read truth, and the per-task routes and the bulk read below change the same markers.
  *
@@ -10,7 +10,7 @@ import { canonicalAddress } from '../ours-address.js';
  */
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { acknowledgeTaskContributionsThrough, contributionUnread, getTask, reviewRevision, reviewSurfaced, tasksDir, TaskStateError } from './task-state.js';
+import { acknowledgeTaskContributionsThrough, contributionUnread, getTask, reviewRevision, tasksDir, TaskStateError } from './task-state.js';
 import { TaskReviewError } from './task-review.js';
 import type { TaskContributionAuthor, TaskRecord } from './types.js';
 
@@ -20,7 +20,7 @@ export const CONTRIBUTION_PAGE_MAX = 100;
 export const CONTRIBUTION_CUTOFF_MAX = 200;
 
 export interface ContributionItem {
-  /** `p:<task>:<entry>` or `r:<task>:<revision>`. */
+  /** `p:<task>:<entry>` or `r:<task>:<revision>`: a new review revision is a new item. */
   id: string;
   kind: 'progress' | 'review';
   task_id: string;
@@ -69,10 +69,8 @@ function project(task: TaskRecord, stamp: string): Projected {
   const unread = contributionUnread(task);
   if (task.review) {
     const revision = reviewRevision(task.review);
-    // It keeps the place where it first appeared: an edit neither moves it nor brings it back.
-    const at = reviewSurfaced(task.review)?.at ?? task.review.updated_at;
-    items.push({ ...base, id: `r:${task.task_id}:${revision}`, kind: 'review', at,
-      order: time(at), excerpt: reviewExcerpt(task), unread: unread.review, revision, ...agentAuthor(task.review.updated_by),
+    items.push({ ...base, id: `r:${task.task_id}:${revision}`, kind: 'review', at: task.review.updated_at,
+      order: time(task.review.updated_at), excerpt: reviewExcerpt(task), unread: unread.review, revision, ...agentAuthor(task.review.updated_by),
       ...(!task.review.markdown.trim() && !task.review.artifacts.length ? { review_cleared: true } : {}) });
   }
   const progress = task.progress ?? [];
@@ -120,7 +118,7 @@ function refresh(): number {
 }
 
 function index() {
-  return cache!.index ??= [...cache!.tasks.values()].flatMap(task => task.items)
+  return cache!.index ??= [...cache!.tasks.values()].flatMap(task => task.items).filter(item => item.kind !== 'review')
     .sort((a, b) => b.order - a.order || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
 }
 
@@ -182,7 +180,7 @@ export function taskContribution(taskId: string, kind: ContributionItem['kind'],
 }
 
 /**
- * Every projected Progress entry and current To review package, oldest first, with canonical read state.
+ * Every projected Progress entry, oldest first, with canonical read state.
  * `unavailable` counts task records that could not be read: their items are missing from `items`.
  */
 export function allTaskContributions(): { items: ContributionItem[]; unavailable: number } {

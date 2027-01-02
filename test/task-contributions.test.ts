@@ -50,10 +50,9 @@ it('lists Progress and the current To review revision of every task newest first
   expect(listTaskContributions().unread_total).toBe(contributionUnread(getTask(a.task_id)).progress + 1);
   // The unread filter covers every page and task; a read row leaves it.
   expect(all(true).map(item => item.id)).toEqual([`p:${a.task_id}:${second.id}`, `r:${b.task_id}:1`]);
-  // An edited package shows its current text and keeps its place; the older revision is gone.
+  // A new revision is a new item at the top; the older revision is gone.
   review(b.task_id, 'Second package');
-  expect(all().map(item => item.id)).toEqual([`p:${a.task_id}:${second.id}`, `r:${b.task_id}:2`, `p:${a.task_id}:${first.id}`]);
-  expect(all()[1]).toMatchObject({ excerpt: 'Second package', unread: true });
+  expect(all()[0]).toMatchObject({ id: `r:${b.task_id}:2`, excerpt: 'Second package' });
   expect(all().filter(item => item.kind === 'review')).toHaveLength(1);
 });
 
@@ -69,7 +68,7 @@ it('a cursor is a position: it survives its own item being read or filtered out'
   expect(() => listTaskContributions({ limit: 101 })).toThrow();
 });
 
-it('the bulk read acknowledges exactly the captured cutoff: later appends stay unread, a later edit of the same package does not', () => {
+it('the bulk read acknowledges exactly the captured cutoff: later appends and review revisions stay unread', () => {
   const a = create('Alpha'), b = create('Beta'), quiet = create('Quiet');
   progress(a.task_id, 'one'); progress(a.task_id, 'two');
   review(b.task_id, 'v1');
@@ -82,11 +81,11 @@ it('the bulk read acknowledges exactly the captured cutoff: later appends stay u
   const results = readTaskContributions(cutoff);
   expect(results).toEqual(expect.arrayContaining([
     { task_id: a.task_id, status: 'read', read: 2 },
-    // The package was read at revision 1; the edit made meanwhile is quiet.
-    { task_id: b.task_id, status: 'read', read: 1 },
+    // The captured revision 1 is acknowledged, but revision 2 is current and stays unread: nothing counted.
+    { task_id: b.task_id, status: 'read', read: 0 },
   ]));
-  expect(getTask(b.task_id).contribution_reads?.review_revision).toBe(2);
-  expect(all(true).map(item => item.id)).toEqual([`p:${a.task_id}:${late.id}`]);
+  expect(getTask(b.task_id).contribution_reads?.review_revision).toBe(1);
+  expect(all(true).map(item => item.id).sort()).toEqual([`p:${a.task_id}:${late.id}`, `r:${b.task_id}:2`].sort());
   // Repeating the same cutoff changes nothing more.
   expect(readTaskContributions(cutoff).every(result => result.status === 'read' && result.read === 0)).toBe(true);
 });
@@ -103,13 +102,11 @@ it('a cutoff that no longer matches its task, or names a revision it never had, 
   expect(contributionUnread(getTask(a.task_id))).toEqual({ progress: 1, review: false });
   expect(contributionUnread(getTask(b.task_id))).toEqual({ progress: 0, review: true });
   expect(readTaskContributions([{ task_id: a.task_id, progress: 1, progress_last: entry.id, review: 0 }])).toEqual([{ task_id: a.task_id, status: 'read', read: 1 }]);
-  // A package is read once: reading it while an edit arrives reads the package, and a later edit does not bring it back.
+  // An older acknowledgement never clears a newer revision, through either route.
   review(b.task_id, 'v2');
-  expect(readTaskContributions([{ task_id: b.task_id, progress: 0, progress_last: null, review: 1 }])).toEqual([{ task_id: b.task_id, status: 'read', read: 1 }]);
-  expect(contributionUnread(getTask(b.task_id)).review).toBe(false);
-  review(b.task_id, 'v3');
-  expect(contributionUnread(getTask(b.task_id)).review).toBe(false);
-  expect(acknowledgeTaskReview(b.task_id, 3).review).toBe(false);
+  expect(readTaskContributions([{ task_id: b.task_id, progress: 0, progress_last: null, review: 1 }])).toEqual([{ task_id: b.task_id, status: 'read', read: 0 }]);
+  expect(contributionUnread(getTask(b.task_id)).review).toBe(true);
+  expect(acknowledgeTaskReview(b.task_id, 2).review).toBe(false);
 });
 
 it('a task pending deletion or deleted lists nothing, counts nothing and is reported, without blocking other tasks', () => {

@@ -568,7 +568,7 @@ describe('review clear', () => {
     expect(getTaskReview(t.task_id)).toMatchObject({ revision: revision + 2, markdown: 'Final acceptance', artifacts: [] });
   });
 
-  it('keeps a read package read whatever changes in it, and does not announce it again', async () => {
+  it('keeps a read package read while files change around the same text; new text makes it new again', async () => {
     const t = task(), ws = t.workspace!.path;
     writeFileSync(join(ws, 'a.md'), 'a');
     const unread = () => taskContributionSummary(getTask(t.task_id)).review_unread;
@@ -583,8 +583,7 @@ describe('review clear', () => {
     expect(unread()).toBe(false);
     expect(revisionOf(t.task_id)).toBe(4);
     setTaskReviewMarkdown(t.task_id, { markdown: 'Review this and the new file', expectedMarkdown: 'Review this', author: developer });
-    expect(unread()).toBe(false);
-    expect(getTask(t.task_id).notification_events!.filter(event => event.eventId.includes(':review:'))).toHaveLength(1);
+    expect(unread()).toBe(true);
   });
 
   it('refuses a stale revision after any change, including an edit back to the same Markdown, and changes nothing', async () => {

@@ -901,8 +901,8 @@ ${OWNER_ATTENTION_RULES.join('\n')}
 Fleet shows each new Progress entry in the Feed and notifies once. It also enforces
 what it can: moving a mission to Review and blocking it on the Owner publish the
 question, a question that was answered or closed cannot be superseded, questions a
-Codex app-server session asks its user become statuses, a To review package appears
-once per mission and its later edits are quiet, and an identical
+Codex app-server session asks its user become statuses, a To review package stays in
+its mission and is never a status itself, and an identical
 update or alert still waiting unseen is not published again.
 
 ### ours app help

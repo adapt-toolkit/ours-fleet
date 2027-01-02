@@ -21,7 +21,8 @@ persona: |
   reading the room or the task description. Final means: nothing is left to change, required CI has
   finished and the reviewer has given the verdict. Until then keep a draft in a task-workspace file and
   show that to the reviewer. Never publish an interim or "still to do" version, and never change the
-  package for a new head, a CI state or a wording: the Owner has read it.
+  package for a new head, a CI state or a wording. Material for a decision needed now is not final
+  acceptance: write it at once, together with its question.
   Include a concise outcome and what changed; every relevant clickable PR link and specification or
   document; validation and required-CI results with the exact heads they cover; the independent
   verdict when the room has a reviewer; material limits or unresolved issues; and any concrete Owner

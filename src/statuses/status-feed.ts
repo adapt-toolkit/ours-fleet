@@ -6,7 +6,7 @@ import { canonicalAddress } from '../ours-address.js';
  * - global: every status;
  * - agent: the statuses of one author identity CID;
  * - mission: every status whose mission (taken from the author's task binding) is the task, of every kind,
- *   including questions; mission Progress and To Review are added by the task projection.
+ *   including questions; mission Progress is added by the task projection. A To review package is not a status.
  *
  * Items are summaries; the full status is read by ID. The listing reports where the feed opens: the oldest unseen
  * status, else the newest (caught up).
@@ -190,7 +190,7 @@ export function listFeed(scope: FeedScope, options: { after?: string; limit?: nu
    * count news per agent. Projected mission items (the missions' own counts) and the product's cards are not in it.
    */
   unseen_from: { identity_cid: string; kind: string; count: number }[];
-  /** Task records that could not be read: their Progress / To Review items are missing, so the feed is incomplete. */
+  /** Task records that could not be read: their Progress items are missing, so the feed is incomplete. */
   unavailable_tasks: number;
   /**
    * Changes whenever any item in the scope changes, on this page or not. A live view of the first page therefore still

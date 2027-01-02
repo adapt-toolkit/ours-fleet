@@ -65,23 +65,6 @@ it('routes new items exactly once, keeps prior history and preserves pending act
   expect(listFeed({kind:'global'}).total).toBe(6);
   expect(eligible()).toHaveLength(2);
 });
-it('sends a To review package to one channel once, also when the channel changes or the package does', async () => {
-  const by = { kind: 'local_control', surface: 'cli' } as const;
-  const write = (id: string, from: string, markdown: string) => setTaskReviewMarkdown(id, { expectedMarkdown: from, markdown, author: by });
-  const pushes = (id: string) => getTask(id).notification_events?.filter(event => event.eventId.includes(':review:')).length ?? 0;
-  const inApp = createTask({ title: 'App', origin: { type: 'cli' }, start: false }).task_id;
-  write(inApp, '', 'first');
-  setStatusChannel(channel);
-  write(inApp, 'first', 'second');
-  const inTelegram = createTask({ title: 'Telegram', origin: { type: 'cli' }, start: false }).task_id;
-  write(inTelegram, '', 'one'); write(inTelegram, 'one', 'two');
-  await vi.waitFor(() => expect(sent).toHaveLength(1));
-  setStatusChannel();
-  write(inTelegram, 'two', 'three');
-  expect([pushes(inApp), pushes(inTelegram), sent.length]).toEqual([1, 0, 1]);
-  // Never opened in the App, it still waits there; the one sent to Telegram does not appear as new.
-  expect([contributionUnread(getTask(inApp)).review, contributionUnread(getTask(inTelegram)).review]).toEqual([true, false]);
-});
 it('fails without fallback', async () => {
   setStatusChannel(channel);
   vi.stubGlobal('fetch', async () => Response.json({}, {status:409}));

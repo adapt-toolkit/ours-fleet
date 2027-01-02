@@ -76,10 +76,9 @@ request for a secret becomes an alert, never a text question.
 
 1. **Request.** The responsible agent writes the package
    (`fleet_task_review_set`, with `decision` for an interim decision; attachments
-   with the CLI). Fleet shows it in the Feed and notifies the Owner once. Final acceptance also uses the Review
+   with the CLI). The question is what the Owner sees. Final acceptance also uses the Review
    lifecycle; an interim decision never marks unfinished work done.
-2. **Answer.** Opening To review marks it read but does not resolve it. The
-   Owner's answer does, on the question or in the room.
+2. **Answer.** Opening To review does not resolve it. The Owner's answer does, on the question or in the room.
 3. **Clear.** The agent that owns the request reads the package `revision` with `fleet_task_review_show`, and
    calls `fleet_task_review_clear` with that `expected_revision` (CLI:
    `ours-fleet task review-package TASK --clear --expected-revision N`). The next
@@ -92,20 +91,16 @@ or detach since then, including an edit back to the same Markdown, makes it a
 conflict and nothing is removed. A file attached after the clear committed is
 kept. Clearing an empty package at its current revision changes nothing. Like
 every package change, a clear gets the next revision, so read markers stay valid.
-A cleared package asks nothing: it does not count as unread and does not notify.
 
-A package appears to the Owner once per mission: when it first holds text or a file,
-as one Feed card, one unread item and one notification (or one Telegram message).
-Everything later is quiet: edits, files, a clear, and a package written after a
-clear. It keeps its place in the Feed. A package the Owner has read stays read, and
-reading it while an edit arrives counts for the edited one too. One they have not
-opened yet stays unread and shows the current text. Changing the channel for
-statuses does not show it again. What needs the Owner after that is a question, and
-each question is its own status; reading the package never answers or hides it.
+A package is not a status. It stays on the mission's page with its files: no Feed card,
+no unread item, no notification and no Telegram message, whenever it is written or
+changed. What needs the Owner is a question, and each question is its own status with
+its own card: the acceptance question carries the package text.
 
-So write the package once, when the result is final: nothing left to change,
-required CI finished and the verdict given. Keep drafts in a task-workspace file,
-and CI states and verdict rounds in the room.
+So write a package for final acceptance once, when the result is final: nothing left to
+change, required CI finished and the verdict given. Keep drafts in a task-workspace file,
+and CI states and verdict rounds in the room. Material for a decision that is needed now
+is written at once, together with its question.
 
 The web App shows both as compact **Progress** and **To review** buttons with
 counts on the task screen, each opening its own view. Review links use the same
@@ -216,8 +211,8 @@ workspace-device bearer. `GET /api/v1/meta` reports API minor version 1.
 | `GET /tasks/:id/review` | `{review: {revision, markdown, updated_at, updated_by, artifacts: [{id, name, mime, size, sha256, added_at, added_by}]}}` or `{review: null}`. |
 | `PUT /tasks/:id/review` | `{markdown, expectedMarkdown}`; 409 when the Markdown changed meanwhile. |
 | `GET /tasks/:id/review/artifacts/:artifactId` | The retained bytes as `application/octet-stream` attachment with `Content-Security-Policy: default-src 'none'; sandbox`, `nosniff` and `no-store`. Another task's artifact ID is 404. |
-| `GET /contributions?limit=1-100&before=&unread=true` | Every task's Progress entries and current To review revision for the notification list, newest first: `{items: [{id, kind, task_id, mission_key?, task_title, task_state, at, excerpt, unread, entry_id? \| revision?}], next_cursor, unread_total, unavailable}`. The cursor is a position, valid after its item is read or deleted. Tasks pending deletion are left out; `unavailable` counts unreadable task records. The first page also has `cutoff: [{task_id, progress, progress_last, review}]` for every task with unread items, each captured from that task's own read (per task, not one instant across tasks). |
-| `POST /contributions/read` | `{cutoff}` with at most 200 distinct tasks from a first page: reads each task's first `progress` entries and review revision `review`, never later ones, one task change each. `{results: [{task_id, status}]}` in request order, `status` `read` (with `read`: items that were unread and are read now), `changed` (the task no longer matches its cutoff; nothing written), `gone`, `deleting` or `failed`. |
+| `GET /contributions?limit=1-100&before=&unread=true` | Every task's Progress entries for the notification list, newest first (To review packages are not in it): `{items: [{id, kind, task_id, mission_key?, task_title, task_state, at, excerpt, unread, entry_id}], next_cursor, unread_total, unavailable}`. The cursor is a position, valid after its item is read or deleted. Tasks pending deletion are left out; `unavailable` counts unreadable task records. The first page also has `cutoff: [{task_id, progress, progress_last, review}]` for every task with unread items, each captured from that task's own read (per task, not one instant across tasks). |
+| `POST /contributions/read` | `{cutoff}` with at most 200 distinct tasks from a first page: reads each task's first `progress` entries, never later ones, one task change each. `{results: [{task_id, status}]}` in request order, `status` `read` (with `read`: items that were unread and are read now), `changed` (the task no longer matches its cutoff; nothing written), `gone`, `deleting` or `failed`. |
 
 The HTTP API has no upload route: the browser never submits a file path.
 
