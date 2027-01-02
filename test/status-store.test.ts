@@ -221,7 +221,7 @@ describe('retention', () => {
 
 describe('kind registry', () => {
   it('lists the initial kinds with answerability and push templates; unknown kinds have no spec', () => {
-    expect(Object.keys(STATUS_KINDS)).toEqual(['update', 'secret', 'question', 'alert', 'progress', 'review', 'permission']);
+    expect(Object.keys(STATUS_KINDS)).toEqual(['update', 'secret', 'question', 'alert', 'progress', 'permission']);
     expect(statusKind('secret')).toMatchObject({ publishable: true, answerable: true });
     expect(statusKind('question')).toMatchObject({ publishable: true, answerable: true, push: '<Agent> asks: <title>' });
     expect(statusKind('permission')).toMatchObject({ publishable: false, answerable: true });
