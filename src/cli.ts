@@ -113,7 +113,7 @@ import { NativeConversations } from './application/native-conversations.js';
 import { RoleCreationService } from './application/role-creation-service.js';
 import { RoleRepository } from './application/role-repository.js';
 import { FleetQueryService, observeManagedSession } from './application/fleet-query-service.js';
-import { redactLogLine, roleLogArgs, StructuredLogService } from './application/log-service.js';
+import { logLineRedactor, redactLogLine, roleLogArgs, StructuredLogService } from './application/log-service.js';
 import type { LifecycleAction } from './application/role-command-service.js';
 import { localLifecycle, localRemoval } from './application/local-lifecycle.js';
 
@@ -712,8 +712,9 @@ program.command('logs <name>').description('show the role log').option('-f, --fo
     const code = await new Promise<number>((resolve, reject) => {
       const child = spawnChild(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
       for (const [stream, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]] as const) {
+        const redactLine = logLineRedactor();
         createInterface({ input: stream, crlfDelay: Infinity })
-          .on('line', line => output.write(redactLogLine(line).text + '\n'));
+          .on('line', line => output.write(redactLine(line).text + '\n'));
       }
       child.once('error', reject);
       child.once('close', code => resolve(code ?? 1));
