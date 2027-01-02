@@ -30,10 +30,10 @@ complete internal worktree registries, including dirty and stale owned entries.
 | Operation | Workspace and execution artifacts | Member runtime evidence |
 | --- | --- | --- |
 | Complete, fail, cancel | Retained while Task is recorded | Retained in Fleet recovery archives |
-| Explicit working-files removal (Done Task only) | Task workspace removed; Task, Progress and To review files retained | Retained in Fleet recovery archives |
+| Explicit working-files removal (Done Task only) | Task workspace removed; Task and Progress with its files retained | Retained in Fleet recovery archives |
 | Linked Room retirement or deletion | Task workspace retained | Retained |
 | Internal standalone Room retirement | Room workspace retained | Retained |
-| Explicit Task deletion | Removed after member retirement, with the task's retained To review files | All proven owned retired launches removed |
+| Explicit Task deletion | Removed after member retirement, with the task's stored Progress files | All proven owned retired launches removed |
 | Explicit standalone Room deletion | Removed after member retirement | All proven owned retired launches removed |
 
 Internal room close means retirement, not destructive Task deletion.
@@ -241,7 +241,7 @@ honor Safari's user-visible push requirement.
 frees disk space without deleting the Task. It removes only the recorded owned
 workspace through the same guarded deletion as Task deletion (marker, Git
 registration, symlink and mount checks, token tombstone). It never collects or
-erases recovery archives, member artifacts or the To review store, and never
+erases recovery archives, member artifacts or the Progress file store, and never
 closes rooms or stops agents. It runs under the task operation lock and refuses
 with the reason unless all of these hold:
 
@@ -280,5 +280,5 @@ The Task records `workspace_removal` (started, completed, error), shown as
 `working_files` in API payloads. A retry resumes an unfinished tombstone, and
 repeating a finished removal changes nothing. A folder already missing on the
 first run is recorded as such. A create replay never recreates the folder, and
-To review files can no longer be attached from it. Explicit Task deletion
+Progress files can no longer be attached from it. Explicit Task deletion
 still works and first finishes an interrupted removal.

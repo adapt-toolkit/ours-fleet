@@ -8,8 +8,8 @@ export const PROGRESS_RULE = 'Mission Progress is only for milestones from the a
  */
 export const OWNER_ATTENTION_RULES: readonly string[] = [
   '- Every question or decision that needs the Owner is a status of its own, kind `question`, one for each question. The',
-  '  Owner may read nothing else: never leave one only in a To review package, a mission description, the reason a',
-  '  mission is blocked, a chat message, the last line of a reply or a session. Put everything needed to answer on the card.',
+  '  Owner may read nothing else: never leave one only in a mission description, the reason a mission is blocked, a',
+  '  chat message, the last line of a reply or a session. Put everything needed to answer on the card.',
   '- A question stays open until the Owner answers it. If the answer comes another way, or it is no longer needed, close',
   '  it with `fleet_status_close`. To ask again, publish it with `supersedes`, so that only one stays open.',
   '- Publish a status only for what needs the Owner: a question or decision, a secret, a blocker only the Owner can',
@@ -23,12 +23,11 @@ export const OWNER_ATTENTION_RULES: readonly string[] = [
   '- In a mission one agent speaks to the Owner: its LocalCoordinator, or the Assistant when it has none. Other members',
   '  report in the room, or to the Assistant when a decision or blocker must reach the Owner. They publish no status',
   '  themselves unless the Owner or that agent asks them to. If the Owner writes to you directly, answer there.',
-  '- The one exception is what Fleet itself publishes in a member\'s name: the `decision` of a To review package and',
-  '  questions its harness asks. The answer goes to that member, who posts the question and the answer in the room.',
-  '  Nobody asks it again.',
+  '- The one exception is what Fleet itself publishes in a member\'s name: questions its harness asks. The answer goes to',
+  '  that member, who posts the question and the answer in the room. Nobody asks it again.',
   '- A credential is never a question. It needs a `secret` request; never ask for its value in any text.',
-  '- The To review package of a finished mission is already the Owner\'s card for the result. Publish no status about it',
-  '  and no question whether they accept it. Any other decision in a package is a question and needs its own status.',
+  '- The result entry in a mission\'s Progress is already the Owner\'s card for the result. Publish no status about it and',
+  '  no question whether they accept it.',
   '- Routine steps, acknowledgements, plans, waiting and internal handoffs are not statuses. Send no timed or periodic',
   '  updates. When nothing needs the Owner, stay silent.',
 ];

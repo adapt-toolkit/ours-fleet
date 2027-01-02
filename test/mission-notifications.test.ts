@@ -3,11 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import {
-  acknowledgeTaskProgress, acknowledgeTaskReview, beginTaskDeletionIntent, cancelTask, contributionUnread,
+  acknowledgeTaskProgress, beginTaskDeletionIntent, cancelTask, contributionUnread,
   convertRetiredTaskNotifications, createTask, getTask, pendingTaskNotifications, tasksDir, unlinkDeletedTask,
   updateTaskRoom,
 } from '../src/rooms-tasks/task-state.js';
-import { appendTaskProgress, setTaskReviewMarkdown, taskContributionSummary } from '../src/rooms-tasks/task-review.js';
+import { appendTaskProgress, taskContributionSummary } from '../src/rooms-tasks/task-progress.js';
+import { storeLegacyReview } from './fixtures/legacy-review.js';
 import { missionCleanupDir, pendingMissionCleanups } from '../src/rooms-tasks/notification-manifest.js';
 
 const ROOM = agentId('cowork:one') + '@' + 'a'.repeat(64), LAYOUT = agentId('cowork:two') + '@' + 'a'.repeat(64);
@@ -78,11 +79,11 @@ it('the manifest keeps every room it ever recorded', () => {
 it('pre-upgrade contributions stay read; the first later change snapshots them read and only new items are unread', () => {
   const task = create();
   appendTaskProgress(task.task_id, { text: 'old milestone', author });
-  setTaskReviewMarkdown(task.task_id, { markdown: '# old', expectedMarkdown: '', author });
+  storeLegacyReview(task.task_id, '# old');
   legacy(task.task_id, record => { delete record.contribution_reads; delete record.review.revision; });
   // A read before any change records nothing and creates no unread.
   expect(acknowledgeTaskProgress(task.task_id, ['unknown'])).toEqual({ progress: 0, review: false });
-  expect(taskContributionSummary(getTask(task.task_id))).toMatchObject({ progress_unread: 0, review_unread: false, review: { revision: 1 } });
+  expect(taskContributionSummary(getTask(task.task_id))).toMatchObject({ progress_unread: 0, review_unread: false, review: { revision: 0 } });
   const fresh = appendTaskProgress(task.task_id, { text: 'new milestone', author }).entry;
   const concurrent = appendTaskProgress(task.task_id, { text: 'concurrent', author }).entry;
   expect(contributionUnread(getTask(task.task_id))).toEqual({ progress: 2, review: false });
@@ -90,48 +91,22 @@ it('pre-upgrade contributions stay read; the first later change snapshots them r
   expect(acknowledgeTaskProgress(task.task_id, [fresh.id, 'unknown'])).toEqual({ progress: 1, review: false });
   expect(acknowledgeTaskProgress(task.task_id, [fresh.id])).toEqual({ progress: 1, review: false });
   expect(acknowledgeTaskProgress(task.task_id, [concurrent.id]).progress).toBe(0);
-  // The legacy package presented as revision 1; its next change is 2 and becomes unread.
-  setTaskReviewMarkdown(task.task_id, { markdown: '# changed', expectedMarkdown: '# old', author });
-  expect(getTask(task.task_id).review?.revision).toBe(2);
-  expect(contributionUnread(getTask(task.task_id)).review).toBe(true);
-  expect(() => acknowledgeTaskReview(task.task_id, 3)).toThrow();
-  expect(acknowledgeTaskReview(task.task_id, 1).review).toBe(true);    // a stale render never acknowledges a newer revision
-  expect(acknowledgeTaskReview(task.task_id, 2).review).toBe(false);
-  expect(acknowledgeTaskReview(task.task_id, 1).review).toBe(false);   // never moves backwards
+  // The stored package is untouched by all of it.
+  expect(getTask(task.task_id).review).toMatchObject({ markdown: '# old' });
 });
 
-it('removing everything is a new review revision that asks nothing; a pristine task is never unread', () => {
-  const pristine = create();
-  expect(contributionUnread(getTask(pristine.task_id))).toEqual({ progress: 0, review: false });
-  const task = create();
-  appendTaskProgress(task.task_id, { text: 'start', author });
-  setTaskReviewMarkdown(task.task_id, { markdown: 'package', expectedMarkdown: '', author });
-  acknowledgeTaskReview(task.task_id, getTask(task.task_id).review!.revision!);
-  const before = events(task.task_id).length;
-  setTaskReviewMarkdown(task.task_id, { markdown: '', expectedMarkdown: 'package', author });
-  expect(getTask(task.task_id).review!.revision).toBe(2);
-  expect(events(task.task_id)).toHaveLength(before);
-  expect(contributionUnread(getTask(task.task_id)).review).toBe(false);
+it('a pristine task is never unread', () => {
+  expect(contributionUnread(getTask(create().task_id))).toEqual({ progress: 0, review: false });
 });
 
-it('each Progress entry pushes once; a waiting To review request pushes once, and again only after the Owner opened it', () => {
+it('each Progress entry pushes once, and reading it pushes nothing', () => {
   const task = create();
   const before = events(task.task_id).length;
   const entry = appendTaskProgress(task.task_id, { text: 'milestone **one**', author, requestKey: 'k1' }).entry;
   appendTaskProgress(task.task_id, { text: 'milestone **one**', author, requestKey: 'k1' });
-  setTaskReviewMarkdown(task.task_id, { markdown: 'r', expectedMarkdown: '', author });
-  setTaskReviewMarkdown(task.task_id, { markdown: 'r', expectedMarkdown: '', author });
   const added = events(task.task_id).slice(before);
-  const progress = `task:${task.task_id}:progress:${entry.id}`;
-  expect(added.map(e => e.eventId)).toEqual([progress, `task:${task.task_id}:review:1`]);
-  expect(added[0].body).toBe('milestone **one**');
-  expect(added.every(e => e.delivery === 'push-only' && e.target.kind === 'task')).toBe(true);
-  // Edits of a request the Owner has not opened yet are the same news.
-  setTaskReviewMarkdown(task.task_id, { markdown: 'r with the verdict', expectedMarkdown: 'r', author });
-  expect(events(task.task_id).slice(before)).toEqual(added);
+  expect(added.map(e => e.eventId)).toEqual([`task:${task.task_id}:progress:${entry.id}`]);
+  expect(added[0]).toMatchObject({ body: 'milestone **one**', delivery: 'push-only', target: { kind: 'task' } });
   acknowledgeTaskProgress(task.task_id, [entry.id]);
-  acknowledgeTaskReview(task.task_id, 2);
   expect(events(task.task_id).slice(before)).toEqual(added);
-  setTaskReviewMarkdown(task.task_id, { markdown: 'next request', expectedMarkdown: 'r with the verdict', author });
-  expect(events(task.task_id).slice(before).map(e => e.eventId)).toEqual([progress, `task:${task.task_id}:review:1`, `task:${task.task_id}:review:3`]);
 });

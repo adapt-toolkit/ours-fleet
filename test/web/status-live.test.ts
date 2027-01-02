@@ -6,7 +6,7 @@ import { buildWebServer } from '../../src/web/server.js';
 import { RoleRepository } from '../../src/application/role-repository.js';
 import { FleetQueryService } from '../../src/application/fleet-query-service.js';
 import { createTask, listTasks } from '../../src/rooms-tasks/task-state.js';
-import { appendTaskProgress } from '../../src/rooms-tasks/task-review.js';
+import { appendTaskProgress } from '../../src/rooms-tasks/task-progress.js';
 import { publishStatus, recordAnswer, setAnswerDelivery } from '../../src/statuses/status-store.js';
 import { writeV2Fixture } from '../v2-fixture.js';
 

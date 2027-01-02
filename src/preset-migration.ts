@@ -268,6 +268,16 @@ const HIDDEN_QUESTION_FINGERPRINTS: Readonly<Record<string, readonly string[]>> 
   'roles/LocalCoordinator.yaml': ['b5fcf6c2846a33a07b51d7961704074374908da7fb386f1902250ee4ccdf45e5'],
 });
 
+// The packaged revision-20 charters. They delivered a mission's result in a To review package, which no longer exists.
+// Untouched copies adopt the current text; edited ones stay.
+const PACKAGE_RESULT_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'roles/Coordinator.yaml': ['bfc693e6a66e32186a784b23371a594c76fb077b6f349c2db85a470d1cbdaa84'],
+  'roles/Critic.yaml': ['57e7ef9861b86d027236f2e0e92881a5578f04fd6fa57ad993eee0b129df424c'],
+  'roles/Developer.yaml': ['29a6de4f66f4b4dd2b46d76c30e8af4273a2a2f860e5a64772388146e5a55104'],
+  'roles/Engineer.yaml': ['db74eaa00e23cc08bd5f170e879535e1d5400189745fce389311389a82fe4c3f'],
+  'roles/LocalCoordinator.yaml': ['0deb05e1bcb18319dd9427b687e5eb707a212ae72f32c8bc7cbabaf8f9c96d26'],
+});
+
 const CURRENT_ROLE_DEFAULTS = new Set([
   'roles/Coordinator.yaml', 'roles/LocalCoordinator.yaml', 'roles/Developer.yaml', 'roles/Critic.yaml',
   'roles/Engineer.yaml',
@@ -452,6 +462,7 @@ export function migratePackagedRoleDefaults(
       ...Object.keys(TIMED_UPDATES_FINGERPRINTS),
       ...Object.keys(SILENT_PROGRESS_FINGERPRINTS),
       ...Object.keys(HIDDEN_QUESTION_FINGERPRINTS),
+      ...Object.keys(PACKAGE_RESULT_FINGERPRINTS),
       ...Object.keys(ASSISTANT_NAMING_ROLE_DEFAULTS),
     ]);
     for (const relative of known) {
@@ -479,6 +490,7 @@ export function migratePackagedRoleDefaults(
         ...(TIMED_UPDATES_FINGERPRINTS[relative] ?? []),
         ...(SILENT_PROGRESS_FINGERPRINTS[relative] ?? []),
         ...(HIDDEN_QUESTION_FINGERPRINTS[relative] ?? []),
+        ...(PACKAGE_RESULT_FINGERPRINTS[relative] ?? []),
         ...(ASSISTANT_NAMING_ROLE_DEFAULTS[relative] ?? []),
       ].some(expected => expected !== undefined && actual.includes(expected));
       if (recognized)

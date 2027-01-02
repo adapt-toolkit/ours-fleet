@@ -100,7 +100,7 @@ The integration registers all 105 App actions. The remaining name, `binding.cont
 | `task.layout` | Yes | Handler and service refusal | — | — |
 | `task.move` | Yes | Task service, key retained | Isolated MCP to task store | — |
 | `task.progress` | Yes | Task service, Assistant attribution | — | — |
-| `task.report` | Yes | Handler and service refusal | — | — |
+| `task.ask` | Yes | Handler and service refusal | — | — |
 | `task.review` | Yes | Handler and service refusal | — | — |
 | `task.rooms` | Yes | Handler and service refusal | — | — |
 | `task.start` | Yes | Handler and service refusal | — | — |

@@ -177,11 +177,12 @@ function finished(since: number): { lines: string[]; from: number } {
     let task: ReturnType<typeof getTask>;
     // What it delivered is unknown, so nothing from before its end can be judged.
     try { task = getTask(item.id); } catch { return { lines: out, from: Date.parse(item.endedAt!) + 1 }; }
-    const links = [...new Set(JSON.stringify([task.review?.markdown, task.brief]).match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g) ?? [])].slice(0, 8);
+    const progress = task.progress ?? [], shown = progress.filter((entry, index) => entry.result || index >= progress.length - 3);
+    const links = [...new Set(JSON.stringify([shown.filter(entry => entry.result).map(entry => entry.text), task.review?.markdown, task.brief]).match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g) ?? [])].slice(0, 8);
     const text = [
       `- ${item.label} [${item.state} ${item.endedAt!.slice(0, 16)}Z] ${clean(item.title, 200)}`,
       ...(task.outcome?.summary ? [`  outcome: ${clean(task.outcome.summary, 400)}`] : []),
-      ...(task.progress ?? []).slice(-3).map(entry => `  ${entry.at.slice(0, 16)}Z ${clean(entry.text, 400)}`),
+      ...shown.slice(-8).map(entry => `  ${entry.at.slice(0, 16)}Z ${entry.result ? 'result: ' : ''}${clean(entry.text, 400)}`),
       ...(task.review ? [`  review card: ${clean(task.review.markdown, 1_400)}`] : []),
       ...(links.length ? [`  links: ${links.join(' ')}`] : []),
     ].join('\n');

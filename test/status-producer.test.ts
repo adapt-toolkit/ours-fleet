@@ -56,6 +56,10 @@ describe('committed status notification events', () => {
     expect(statusRequest(q, q.notification_events![0]!)).toEqual({ path: '/api/v1/send', body: {
       eventId: `status:${q.status_id}:1`, title: 'Researcher asks: Deploy now?', body: 'Context',
       target: { kind: 'status', author: CID, statusId: q.status_id }, taskId: 'task_T', delivery: 'until-resolved' } });
+    // The coordinator is no member, but its question is about the mission and counts there.
+    const about = publishStatus({ identityCid: CID, role: 'Assistant', about: { task_id: 'task_T', what: 'question', of: '' } }, question('Which region?')).status;
+    expect(about).not.toHaveProperty('task_id');
+    expect(statusRequest(about, about.notification_events![0]!).body).toMatchObject({ target: { kind: 'status', statusId: about.status_id }, taskId: 'task_T' });
     const alert = publishStatus({ identityCid: CID, role: 'helper' }, { kind: 'alert', title: 'Blocked', body: '' }).status;
     expect(statusPush(alert)).toEqual({ title: 'helper needs attention: Blocked', body: 'Open the feed' });
     expect(statusRequest(alert, alert.notification_events![0]!).body).not.toHaveProperty('taskId');

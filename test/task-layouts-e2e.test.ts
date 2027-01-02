@@ -328,7 +328,7 @@ import { agentDir } from '../src/paths.js';
 import { activateChat, verifiedChatBinding } from '../src/assistant-chat/binding.js';
 import { openChat } from '../src/assistant-chat/store.js';
 import { AssistantIntents } from '../src/application/assistant-intents.js';
-import { setTaskReviewMarkdown, getTaskReview } from '../src/rooms-tasks/task-review.js';
+import { appendTaskProgress } from '../src/rooms-tasks/task-progress.js';
 
 it('recovers the same request across an Assistant restart and two concurrent launches, up to one review', async () => {
   vi.stubEnv('OURS_FLEET_ASSISTANT_CHAT','1');
@@ -416,8 +416,7 @@ it('recovers the same request across an Assistant restart and two concurrent lau
     await expect(replace()).rejects.toThrow('intent_team_locked');
     expect(f.events.filter(e=>e.startsWith('assign '))).toHaveLength(2);
     expect(check).toHaveBeenCalledTimes(2);
-    setTaskReviewMarkdown(taskId,{markdown:'Verified',expectedMarkdown:'',author:{kind:'agent',role:'Developer',surface:'mcp'}});
-    expect(getTaskReview(taskId)?.revision).toBe(1);
+    appendTaskProgress(taskId,{text:'Verified',result:true,author:{kind:'agent',role:'Developer',surface:'mcp'}});
     expect(getTask(taskId).state).toBe('active');
   } finally { vi.unstubAllEnvs(); }
 }, 45000);

@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
 import { verifiedTaskAuthor, type TaskToolBinding } from '../rooms-tasks/task-tools.js';
-import { TaskReviewError } from '../rooms-tasks/task-review.js';
+import { TaskProgressError } from '../rooms-tasks/task-progress.js';
 import { TaskStateError } from '../rooms-tasks/task-state.js';
 import { PUBLISHABLE_STATUS_KINDS } from './status-kinds.js';
 import {
@@ -83,7 +83,7 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
       try { return result(await (fenced.commit ? fenced.commit(async () => operation(fenced)) : operation(fenced))); }
       catch (error) {
         if (error instanceof StatusError) return failure(error.code, error.message);
-        if (error instanceof TaskReviewError) return failure(error.code, error.message);
+        if (error instanceof TaskProgressError) return failure(error.code, error.message);
         if (error instanceof TaskStateError) return failure('task_unavailable', error.message);
         return failure('status_store_failed', storeFailure);
       }
@@ -97,10 +97,10 @@ export function registerStatusTools(server: McpServer, binding: StatusBindingRes
         + 'Keep ordinary progress, answers and decisions in this native conversation; do not proactively replace chat with statuses or assume the App is watched. '
         + 'Uses this session own verified identity; no author/task overrides or attachments. Questions need interaction; read answers with fleet_status_get. '
         + 'Confirm the returned status ID in conversation. Repeating identical content with the same request_key returns the original card.'
-      : 'Publish ONE self-contained status to the Owner\'s selected channel: a "question" (you need the Owner\'s answer or decision: always publish it, one status for each question, also when a chat message or the text of a To review package contains it), a "secret" '
+      : 'Publish ONE self-contained status to the Owner\'s selected channel: a "question" (you need the Owner\'s answer or decision: always publish it, one status for each question, also when a chat message contains it), a "secret" '
       + '(save a credential to secret_path), an "alert" (only the Owner can unblock it or must look) or an "update" (a finished result '
       + 'they want to know about). Works with or without a mission. Every status interrupts the Owner: never use it for '
-      + 'routine steps, acknowledgements, timed updates, the Owner\'s own words, or news already in chat or To review. The To review package is already the Owner\'s card for a finished result: do not also ask whether they accept it. A mission Progress entry is already shown to the Owner as a status: never publish one that repeats it. In a '
+      + 'routine steps, acknowledgements, timed updates, the Owner\'s own words, or news already in chat. A mission Progress entry is already shown to the Owner as a status: never publish one that repeats it. In a '
       + 'mission only the agent that speaks to the Owner publishes (its LocalCoordinator, or the Assistant without one). An identical '
       + 'update or alert the Owner has not seen yet is not published again; the result then has duplicate: true. A question waits for the Owner\'s answer, which is '
       + 'delivered to your session as a message and is readable with fleet_status_get. To replace your own open question, '

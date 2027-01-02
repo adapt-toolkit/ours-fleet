@@ -9,7 +9,7 @@ import { listFeed } from '../src/statuses/status-feed.js';
 import { StatusAnswerService } from '../src/statuses/status-answers.js';
 import { findStatus, pendingStatusNotifications, publishStatus, recordAnswer, recordPermissionRequest, recordPermissionResolution, statusAwaitsOwner } from '../src/statuses/status-store.js';
 import { createTask, getTask, contributionUnread } from '../src/rooms-tasks/task-state.js';
-import { appendTaskProgress, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
+import { appendTaskProgress } from '../src/rooms-tasks/task-progress.js';
 import { listTaskContributions } from '../src/rooms-tasks/task-contributions.js';
 
 const author = { identityCid: agentId('dev') + '@' + 'a'.repeat(64), role: 'Developer' };
@@ -34,7 +34,6 @@ it('routes new items exactly once, keeps prior history and preserves pending act
   const task = createTask({ title: 'Test', origin: { type: 'cli' }, start: false });
   const by = { kind: 'local_control', surface: 'cli' } as const;
   appendTaskProgress(task.task_id, { text: 'Milestone', author: by });
-  setTaskReviewMarkdown(task.task_id, { expectedMarkdown: '', markdown: 'Review', author: by });
   const q = publishStatus(author, question).status;
   expect(publishStatus(author, question).replayed).toBe(true);
   const request = { sessionGeneration: 'live', permissionId: 'perm1', title:'private shell command', requestedAt: new Date().toISOString(),
@@ -43,17 +42,16 @@ it('routes new items exactly once, keeps prior history and preserves pending act
   recordPermissionRequest(author, request);
   expect(statusAwaitsOwner(findStatus(permission.status_id)!)).toBe(true);
   expect(findStatus(permission.status_id)?.permission?.options[0].option_id).toBe('deny');
-  expect(listTaskContributions({}).items.map(i=>i.unread)).toEqual([false,false]);
+  expect(listTaskContributions({}).items.map(i=>i.unread)).toEqual([false]);
   expect(publicStatus(permission)).not.toHaveProperty('telegram_only');
   const stored = getTask(task.task_id);
   expect(stored.progress).toHaveLength(1);
-  expect(stored.review?.markdown).toBe('Review');
   expect(contributionUnread(stored)).toEqual({ progress: 0, review: false });
   expect(stored.notification_events?.some(e => /:progress:|:review:/.test(e.eventId))).toBe(false);
   const eligible = () => listFeed({kind:'global'},{eligible:true}).items.map(i=>i.status_id).sort();
   expect(eligible()).toEqual([prior.status_id,q.status_id,permission.status_id].sort());
-  expect(listFeed({kind:'global'}).total).toBe(5);
-  await vi.waitFor(() => expect(sent).toHaveLength(4));
+  expect(listFeed({kind:'global'}).total).toBe(4);
+  await vi.waitFor(() => expect(sent).toHaveLength(3));
   expect(sent.join(' ')).toContain('Open Ours App to answer\n' + channel.workspace + '/feed/agents/' + encodeURIComponent(q.author.identity_cid) + '/' + q.status_id);
   expect(sent.join(' ')).toContain('Choose\ndetails\n• Deploy (recommended)\n• Wait');
   expect(sent.join(' ')).not.toContain('private shell command');
@@ -62,7 +60,7 @@ it('routes new items exactly once, keeps prior history and preserves pending act
   recordPermissionResolution(author.identityCid, { ...request, decision: 'denied', decisionSource: 'manual', at: new Date().toISOString() });
   expect(pendingStatusNotifications().map(i => i.status_id)).toEqual([prior.status_id]);
   publishStatus(author, { kind: 'alert', title: 'After', body: '' });
-  expect(listFeed({kind:'global'}).total).toBe(6);
+  expect(listFeed({kind:'global'}).total).toBe(5);
   expect(eligible()).toHaveLength(2);
 });
 it('fails without fallback', async () => {

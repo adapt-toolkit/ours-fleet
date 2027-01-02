@@ -156,8 +156,8 @@ export const groups = {
     'task.cancel': 'Use the mission key or ID. Check task.get for pending settlement.',
     'task.delete': 'Target the mission. Deletes the mission and files.',
     'task.files': 'Target a Done mission to remove its working directory.',
-    'task.progress': 'One milestone from the agents\' side in text, never the Owner\'s input. The Owner is shown it as a status, so do not repeat it.',
-    'task.report': 'Use markdown and expectedMarkdown. Publish a decision in it also as a question status.',
+    'task.progress': 'One milestone from the agents\' side in text, never the Owner\'s input. The Owner is shown it as a status, so do not repeat it. Set result: true for the mission\'s outcome.',
+    'task.ask': 'Ask the Owner one question about this mission. Use title, body and interaction as for a question in fleet_status_publish. It appears in the mission\'s room and the answer arrives in your session. A member of the mission uses fleet_status_publish instead.',
     'member.preview':
       'Optional inspection of a participant choice. Target the mission. Use slot, role, agentTemplate and optional brain in the member.add shape. The choices action lists templateRoles and configurationRevision. Apply established preferences. Ask only about a new decision.',
     'member.add':

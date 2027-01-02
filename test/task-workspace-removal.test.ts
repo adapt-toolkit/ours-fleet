@@ -19,8 +19,8 @@ import { assertCwdNotInRemovedTaskFolder, processesUsing, reaches, userManagerUs
 import { spawnTemp } from '../src/spawn.js';
 import { writeV2Fixture } from './v2-fixture.js';
 import {
-  appendTaskProgress, attachTaskReviewArtifact, openTaskWorkspaceFile, readTaskReviewArtifact, setTaskReviewMarkdown,
-} from '../src/rooms-tasks/task-review.js';
+  appendTaskProgress, appendTaskProgressWithFiles, openTaskWorkspaceFile, readTaskFile,
+} from '../src/rooms-tasks/task-progress.js';
 import { registerMember } from '../src/supervisor/catalog.js';
 import { TaskRoomApplicationService } from '../src/application/task-room-service.js';
 import { buildWebServer } from '../src/web/server.js';
@@ -97,7 +97,7 @@ const refused = (taskId: string, pattern: RegExp, extra = deps) =>
   expect(removeTaskWorkspace(taskId, actor, extra)).rejects.toThrow(pattern);
 
 describe('removing a Done task working folder', () => {
-  it('removes only the folder and keeps the card, Progress, To review bytes and agent archives', async () => {
+  it('removes only the folder and keeps the card, Progress with its files and agent archives', async () => {
     const t = createTask({ title: 'deliver', brief: 'original requirements', origin: { type: 'cli' } });
     const w = t.workspace!;
     repo(join(w.path, 'checkout'));
@@ -105,10 +105,8 @@ describe('removing a Done task working folder', () => {
     writeFileSync(join(w.path, 'report.md'), 'retained bytes');
     activateTask(t.task_id);
     appendTaskProgress(t.task_id, { text: 'milestone', author });
-    setTaskReviewMarkdown(t.task_id, { markdown: `See ${w.path}/report.md`, expectedMarkdown: '', author });
-    const { artifact } = await attachTaskReviewArtifact(t.task_id, {
-      name: 'report.md', source: await openTaskWorkspaceFile(getTask(t.task_id), join(w.path, 'report.md')), author,
-    });
+    const { entry } = await appendTaskProgressWithFiles(t.task_id, { text: `See ${w.path}/report.md`, result: true, author, files: [
+      { name: 'report.md', source: await openTaskWorkspaceFile(getTask(t.task_id), join(w.path, 'report.md')) }] });
     reviewTask(t.task_id); completeTask(t.task_id);
     const evidence = archive(w, 'retired-worker');
     const outside = join(root, 'outside'); mkdirSync(outside); writeFileSync(join(outside, 'keep'), 'x');
@@ -116,7 +114,7 @@ describe('removing a Done task working folder', () => {
 
     const outcome = await removeTaskWorkspace(t.task_id, actor, deps);
     expect(outcome.result).toBe('removed');
-    expect(outcome.mentions).toEqual(['to_review']);
+    expect(outcome.mentions).toEqual([`progress:${entry.id}`]);
     expect(existsSync(w.path)).toBe(false);
     expect(readdirNames(join(stateRoot(), 'workspaces', 'tasks'))).toEqual([]);
 
@@ -125,9 +123,8 @@ describe('removing a Done task working folder', () => {
       state: 'done', title: 'deliver', brief: 'original requirements', key: before.key,
       created_at: before.created_at, ended_at: before.ended_at, workspace: w,
     });
-    expect(after.progress?.map(entry => entry.text)).toEqual(['milestone']);
-    expect(after.review?.markdown).toBe(before.review?.markdown);
-    expect((await readTaskReviewArtifact(t.task_id, artifact.id)).bytes.toString()).toBe('retained bytes');
+    expect(after.progress).toEqual(before.progress);
+    expect((await readTaskFile(t.task_id, entry.files![0]!.id)).bytes.toString()).toBe('retained bytes');
     expect(readFileSync(join(evidence, 'WORKLOG.md'), 'utf8')).toBe('retain my evidence');
     expect(readFileSync(join(outside, 'keep'), 'utf8')).toBe('x');
     expect(workingFilesSummary(after)).toMatchObject({ state: 'removed', removed_at: expect.any(String) });

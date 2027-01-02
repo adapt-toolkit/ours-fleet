@@ -1,4 +1,4 @@
-import { appendTaskProgress, setTaskReviewMarkdown } from '../rooms-tasks/task-review.js';
+import { appendTaskProgress } from '../rooms-tasks/task-progress.js';
 import { z } from 'zod';
 import { FleetError } from '../application/errors.js';
 import { SessionManagement } from '../application/session-management.js';
@@ -15,7 +15,7 @@ import { listAssociations, sessionLookupFrom } from '../application/session-miss
 import type { WebServices } from './server.js';
 import { SessionCatalog } from '../application/session-catalog.js';
 import { createMission, transitionTask } from './owner-shared.js';
-import { askBlock, askingAgent, blockAsksOwner, type Asked } from '../statuses/mission-questions.js';
+import { askAboutMission, askBlock, askedSummary, askingAgent, blockAsksOwner, type Asked } from '../statuses/mission-questions.js';
 import { requireBoundOwner } from './owner-agents.js';
 import { checkTarget } from './owner-consent.js';
 import type { TaskRoomActor } from '../application/task-room-service.js';
@@ -108,7 +108,7 @@ export async function missionAction(
   // does not transfer control of archives, deletion or the parent's lifecycle.
   const accessible = (task: TaskRecord) => owns(task) || (
     a.actor?.assignedTaskId === task.task_id &&
-    ['tasks', 'task.get', 'task.rooms', 'task.progress', 'task.report',
+    ['tasks', 'task.get', 'task.rooms', 'task.progress', 'task.ask',
       'room.open', 'member.preview', 'member.add', 'member.get'].includes(action)
   );
   const deny = (): never => { throw new FleetError('forbidden', 'This operation is outside the agent’s mission.'); };
@@ -195,15 +195,14 @@ export async function missionAction(
       return { ...done, task: { ...summary(task), brief: task.brief, layout: task.layout?.name } };
     }
     case 'task.progress':
-      await appendTaskProgress(taskId, { author, requestKey: key, text: z.string().parse(p.text) });
+      await appendTaskProgress(taskId, { author, requestKey: key, text: z.string().parse(p.text), result: z.boolean().optional().parse(p.result) });
       return { ...done, taskId };
-    case 'task.report':
-      await setTaskReviewMarkdown(taskId, {
-        author,
-        markdown: z.string().parse(p.markdown),
-        expectedMarkdown: z.string().parse(p.expectedMarkdown),
-      });
-      return { ...done, taskId };
+    case 'task.ask': {
+      // The mission comes from this checked target, never from a publish request.
+      const asked = askAboutMission(askingAgent(author, taskId), taskId,
+        { title: z.string().parse(p.title), body: z.string().parse(p.body), interaction: p.interaction }, key!);
+      return { ...done, taskId, ownerQuestion: askedSummary(asked) };
+    }
     case 'task.move':
       await api.moveTask({ ...input, list: str.parse(p.list) });
       return { ...done, taskId };

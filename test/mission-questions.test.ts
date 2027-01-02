@@ -3,25 +3,19 @@ import { mkdirSync, mkdtempSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { agentId } from './fixtures/agent-id.mjs';
-import { attachTaskReviewArtifact, clearTaskReview, detachTaskReviewArtifact, getTaskReview, setTaskReviewMarkdown } from '../src/rooms-tasks/task-review.js';
-import { activateTask, blockTask, cancelTask, completeTask, createTask, getTask, reviewRequest, reviewTask, unblockTask } from '../src/rooms-tasks/task-state.js';
-import { registerTaskTools } from '../src/rooms-tasks/task-tools.js';
-import { askBlock, askDecision, askingAgent, blockAsksOwner, openQuestionNote, publishInputRequest } from '../src/statuses/mission-questions.js';
+import { storeLegacyReview } from './fixtures/legacy-review.js';
+import { activateTask, blockTask, cancelTask, completeTask, createTask, reviewTask, unblockTask } from '../src/rooms-tasks/task-state.js';
+import { askAboutMission, askBlock, askingAgent, blockAsksOwner, publishInputRequest } from '../src/statuses/mission-questions.js';
 import { listFeed } from '../src/statuses/status-feed.js';
 import { closeStatus, deleteTaskStatuses, findStatus, listAllStatuses, pendingStatusNotifications, publishStatus, recordAnswer, type StatusRecord } from '../src/statuses/status-store.js';
 
 const A = `${agentId('Assistant')}@${'a1'.repeat(32)}`, D = `${agentId('Dev')}@${'a1'.repeat(32)}`;
 const assistant = { role: 'Assistant', identityCid: A };
-const operator = { kind: 'local_control', surface: 'cli' } as const;
 const open = () => listAllStatuses().filter(status => status.kind === 'question' && status.state === 'active' && !status.answer);
 const answer = (status: StatusRecord, at: Date, input = { selection: ['yes'] } as { selection?: string[]; text?: string }) =>
   recordAnswer(status.status_id, { expectedRevision: status.revision, submissionId: `submission-${status.status_id.slice(-8)}`, ...input }, at);
-const write = (id: string, markdown: string) => setTaskReviewMarkdown(id, { markdown, expectedMarkdown: getTaskReview(id)?.markdown ?? '', author: operator });
 const mission = () => { const { task_id } = createTask({ title: 'Ship the importer', origin: { type: 'cli' } }); activateTask(task_id); return task_id; };
 
 let previous: string | undefined;
@@ -32,12 +26,11 @@ beforeEach(() => {
 });
 afterEach(() => { if (previous === undefined) delete process.env.OURS_FLEET_HOME; else process.env.OURS_FLEET_HOME = previous; });
 
-it('asks nothing by itself when a mission moves to Review: the To review card is unchanged', () => {
+it('asks nothing by itself when a mission moves to Review, and shows no package of an earlier Fleet', () => {
   const id = mission();
-  write(id, '# Importer\n\nReads CSV. PR #7 is green.');
+  storeLegacyReview(id, '# Importer\n\nReads CSV. PR #7 is green.');
   reviewTask(id);
-  const items = () => listFeed({ kind: 'mission', taskId: id }).items.map(({ kind, revision, seen }) => ({ kind, revision, seen }));
-  expect(items()).toEqual([{ kind: 'review', revision: 1, seen: false }]);
+  expect(listFeed({ kind: 'mission', taskId: id }).items).toEqual([]);
   expect(listAllStatuses()).toEqual([]);
 });
 
@@ -68,14 +61,14 @@ it('asks once when two processes do the same step at the same time', async () =>
 
 it('is not silenced by another question about the same mission', () => {
   const id = mission();
-  askDecision(assistant, id, { title: 'CSV or XLSX?', body: 'Pick one.', interaction: { mode: 'text' } }, reviewRequest(write(id, 'Comparison')));
+  askAboutMission(assistant, id, { title: 'CSV or XLSX?', body: 'Pick one.', interaction: { mode: 'text' } }, 'format');
   publishStatus({ role: 'Dev', identityCid: D, taskId: id }, { kind: 'question', title: 'Which region?', body: '', interaction: { mode: 'text' } });
   blockTask(id, 'Which licence?');
   expect(askBlock(assistant, id, 'Which licence?').outcome).toBe('asked');
-  expect(open().map(status => status.about?.what ?? 'own').sort()).toEqual(['block', 'decision', 'own']);
+  expect(open().map(status => status.about?.what ?? 'own').sort()).toEqual(['block', 'own', 'question']);
   // Review ends the block, so its question goes with it; the others still wait.
   reviewTask(id);
-  expect(open().map(status => status.about?.what ?? 'own').sort()).toEqual(['decision', 'own']);
+  expect(open().map(status => status.about?.what ?? 'own').sort()).toEqual(['own', 'question']);
 });
 
 it('closes the question of a block when it is over or has another reason, and withdraws its notification', () => {
@@ -136,71 +129,26 @@ it('refuses an agent without a verified identity and a block that does not say w
   expect([blockAsksOwner('owner', true), blockAsksOwner('other', true), blockAsksOwner(undefined, false)]).toEqual([true, false, false]);
 });
 
-it('publishes the decision of a To review package in the same call, once, and closes it with the package', async () => {
-  const id = mission();
-  const server = new McpServer({ name: 'test', version: '1' }), client = new Client({ name: 'test', version: '1' });
-  registerTaskTools(server, () => ({ taskId: id, role: 'Dev', identityCid: D, taskOwned: true }), async () => () => {});
-  const [left, right] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(left), client.connect(right)]);
-  const set = async (over: object) => {
-    const result = await client.callTool({ name: 'fleet_task_review_set', arguments: { markdown: 'Long comparison', expected_markdown: '', ...over } });
-    return { failed: !!result.isError, value: JSON.parse((result.content as Array<{ text: string }>)[0]!.text) };
-  };
-  const decision = { title: 'CSV or XLSX?', body: 'CSV is ready today, XLSX needs a day. I suggest CSV.', interaction: { mode: 'single', options: [{ id: 'csv', label: 'CSV' }, { id: 'xlsx', label: 'XLSX' }] } };
-  // An unusable question leaves the package alone.
-  expect(await set({ decision: { ...decision, interaction: { mode: 'single' } } })).toMatchObject({ failed: true, value: { error: 'invalid_request' } });
-  expect(await set({ markdown: '', decision })).toMatchObject({ failed: true, value: { error: 'invalid_request' } });
-  expect(getTaskReview(id)).toBeUndefined();
-  const first = await set({ decision });
-  expect(first.value.owner_question).toMatchObject({ title: 'CSV or XLSX?', outcome: 'asked' });
-  expect((await set({ decision })).value.owner_question.status_id).toBe(first.value.owner_question.status_id);
-  expect(open()).toMatchObject([{ author: { identity_cid: D }, about: { task_id: id, what: 'decision' } }]);
-  // Another question, or the same one about a new text, replaces it; there is never a second one.
-  const other = await set({ decision: { ...decision, title: 'CSV first?' } });
-  expect(open().map(status => status.status_id)).toEqual([other.value.owner_question.status_id]);
-  const renewed = await set({ markdown: 'Longer comparison', expected_markdown: 'Long comparison', decision });
-  expect(open().map(status => status.status_id)).toEqual([renewed.value.owner_question.status_id]);
-  clearTaskReview(id, { expectedRevision: getTaskReview(id)!.revision!, author: operator });
-  expect(open()).toEqual([]);
-  // Ordinary preparation of a package asks nobody and says so.
-  expect((await set({ markdown: 'Result' })).value).toMatchObject({ note: expect.stringContaining('No question to the Owner') });
-  expect([open().length, getTask(id).state]).toEqual([0, 'active']);
-  await client.close();
-});
-
-it('ties a decision to the request its writer wrote, whatever its words or files', async () => {
-  const id = mission(), ask = (title: string, request: number) => askDecision(assistant, id, { title, body: 'Details', interaction: { mode: 'text' } }, request);
-  const attach = (name: string) => attachTaskReviewArtifact(id, { name, author: operator, source: { size: 1, body: new Blob(['x']).stream(), close: async () => {} } });
-  const clear = () => clearTaskReview(id, { expectedRevision: getTaskReview(id)!.revision!, author: operator });
-  const current = () => reviewRequest(getTaskReview(id));
-  // Two writers: the first one's question must not be put to the second one's package.
-  const a = reviewRequest(write(id, 'A')), b = reviewRequest(write(id, 'B'));
-  ask('Approve B?', b);
-  expect(() => ask('Approve A?', a)).toThrow('changed elsewhere');
-  expect(open().map(status => status.title)).toEqual(['Approve B?']);
-  await attach('details.txt');
-  expect(ask('Approve B?', b).outcome).toBe('open');
-  answer(open()[0]!, new Date(), { text: 'yes' });
-  expect(ask('Approve B?', b).outcome).toBe('answered');
-  // The same words after a clear are a new request.
-  clear();
-  write(id, 'B');
-  expect(ask('Approve B?', current()).outcome).toBe('asked');
-  clear();
-  expect(open()).toEqual([]);
-  // Only files: the request begins with the first one and ends with a clear, or with the last one.
-  const file = (await attach('plan.txt')).artifact, only = current();
-  ask('Approve the plan?', only);
-  await attach('more.txt');
-  expect([current(), open().length]).toEqual([only, 1]);
-  clear();
-  expect(open()).toEqual([]);
-  const last = (await attach('plan.txt')).artifact;
-  expect(last.id).not.toBe(file.id);
-  ask('Approve the plan?', current());
-  detachTaskReviewArtifact(id, last.id, { author: operator });
-  expect(open()).toEqual([]);
-  expect(() => ask('Approve nothing?', current())).toThrow('needs the material');
+it('asks about a mission in the name of the agent, once per request, and closes the question when the mission ends', () => {
+  const id = mission(), other = mission();
+  const question = { title: 'CSV or XLSX?', body: 'CSV is ready today. I suggest CSV.', interaction: { mode: 'single', options: [{ id: 'yes', label: 'CSV' }, { id: 'no', label: 'XLSX' }] } };
+  expect(() => askAboutMission(assistant, id, { ...question, interaction: { mode: 'single' } }, 'r1')).toThrow();
+  expect(listAllStatuses()).toEqual([]);
+  const first = askAboutMission(assistant, id, question, 'r1');
+  expect(first).toMatchObject({ outcome: 'asked', status: { author: { identity_cid: A }, about: { task_id: id, what: 'question' } } });
+  expect(first.status).not.toHaveProperty('task_id');
+  expect(askAboutMission(assistant, id, question, 'r1')).toMatchObject({ outcome: 'open', status: { status_id: first.status.status_id } });
+  // The same request ID never turns into another question; the same one about another mission is its own.
+  expect(() => askAboutMission(assistant, id, { ...question, title: 'PDF?' }, 'r1')).toThrow(/request_key/);
+  expect(askAboutMission(assistant, other, question, 'r1').outcome).toBe('asked');
+  answer(first.status, new Date());
+  expect(askAboutMission(assistant, id, question, 'r1').outcome).toBe('answered');
+  const second = askAboutMission(assistant, id, question, 'r2').status;
+  reviewTask(id); completeTask(id);
+  expect(findStatus(second.status_id)).toMatchObject({ state: 'closed' });
+  expect(open().map(status => status.about?.task_id)).toEqual([other]);
+  // An ended mission still exists, but a deleted or unknown one cannot be asked about.
+  expect(() => askAboutMission(assistant, '0mmissing00000000', question, 'r3')).toThrow();
 });
 
 it('turns what a harness asks inside a session into one status each, and a secret never into a text question', () => {

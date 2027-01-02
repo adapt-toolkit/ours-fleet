@@ -1,5 +1,5 @@
 /**
- * Task Progress and To review through the surfaces agents and browsers use:
+ * Task Progress through the surfaces agents and browsers use:
  * the real managed MCP endpoint and bridge, the real built CLI under a real
  * supervisor audit socket, and the authenticated HTTP API.
  */
@@ -21,6 +21,7 @@ import { FleetCommandAuditStore } from '../src/fleet-command-audit.js';
 import { RoleControlServer } from '../src/session/control.js';
 import { buildWebServer } from '../src/web/server.js';
 import { TASK_TOOL_NAMES } from '../src/rooms-tasks/task-tools.js';
+import { storeLegacyReview } from './fixtures/legacy-review.js';
 import { WebAuth } from '../src/web/auth.js';
 import { TrustedDeviceStore } from '../src/web/device-store.js';
 import { TaskRoomApplicationService } from '../src/application/task-room-service.js';
@@ -94,7 +95,7 @@ describe('agent MCP tools', { timeout: 60_000 }, () => {
     try {
       const names = (await mcp.client.listTools()).tools.map(tool => tool.name);
       expect(names).toEqual(expect.arrayContaining([...TASK_TOOL_NAMES]));
-      expect(TASK_TOOL_NAMES).toContain('fleet_task_review_clear');
+      expect(names.filter(name => name.includes('review'))).toEqual([]);
       expect(error(await mcp.call('fleet_task_progress_append', { text: 'x' }))).toBe('task_unavailable');
 
       role = { name: 'dev-1', roomMemberStartup: { task_id: task.task_id } };
@@ -112,19 +113,8 @@ describe('agent MCP tools', { timeout: 60_000 }, () => {
       expect((await mcp.call('fleet_task_progress_list')).structuredContent.progress).toHaveLength(1);
       expect(getTask(other.task_id).progress).toBeUndefined();
 
-      expect((await mcp.call('fleet_task_review_set', { markdown: '## Outcome', expected_markdown: '' })).structuredContent.review.markdown).toBe('## Outcome');
-      expect(error(await mcp.call('fleet_task_review_set', { markdown: 'stale', expected_markdown: '' }))).toBe('conflict');
-      expect((await mcp.call('fleet_task_review_show')).structuredContent.review).toMatchObject({ markdown: '## Outcome', artifacts: [] });
-      expect(error(await mcp.call('fleet_task_review_detach', { artifact_id: '00000000-0000-0000-0000-000000000000' }))).toBe('not_found');
-      const revision = (await mcp.call('fleet_task_review_show')).structuredContent.review.revision;
-      expect(error(await mcp.call('fleet_task_review_clear', { expected_revision: revision - 1 }))).toBe('conflict');
-      expect((await mcp.call('fleet_task_review_show')).structuredContent.review.markdown).toBe('## Outcome');
-      expect((await mcp.call('fleet_task_review_clear', { expected_revision: revision })).structuredContent)
-        .toMatchObject({ task_id: task.task_id, removed: [], review: { revision: revision + 1, markdown: '', artifacts: [],
-          updated_by: { kind: 'agent', role: 'dev-1', identity_cid: CID, surface: 'mcp' } } });
-      expect(getTask(other.task_id).review).toBeUndefined();
-      expect((await mcp.call('fleet_task_review_clear', { expected_revision: revision + 1, markdown: 'Next request' })).structuredContent.review)
-        .toMatchObject({ revision: revision + 2, markdown: 'Next request', artifacts: [] });
+      const result = await mcp.call('fleet_task_progress_append', { text: 'Delivered', result: true });
+      expect(result.structuredContent.entry).toMatchObject({ text: 'Delivered', result: true });
 
       // A listed member with another identity, or an unlisted non-task launch, is refused.
       withMembers(task.task_id, [{ name: 'dev-1', identity_cid: 'E'.repeat(64) }]);
@@ -139,7 +129,7 @@ describe('agent MCP tools', { timeout: 60_000 }, () => {
       fenced.value = true;
       expect(error(await mcp.call('fleet_task_progress_append', { text: 'fenced' }))).toBe('runtime_not_ready');
       fenced.value = false;
-      expect(getTask(task.task_id).progress!.map(entry => entry.text)).toEqual(['PR opened: https://example.test/pr/7', 'layout milestone']);
+      expect(getTask(task.task_id).progress!.map(entry => entry.text)).toEqual(['PR opened: https://example.test/pr/7', 'Delivered', 'layout milestone']);
     } finally { await mcp.close(); }
   });
 });
@@ -148,7 +138,7 @@ describe('agent MCP progress paging', { timeout: 60_000 }, () => {
   it('returns every entry of a maximal log in order through the real bridge, in bounded pages', async () => {
     const task = createTask({ title: 'paging', origin: { type: 'cli' } });
     withMembers(task.task_id, [{ name: 'dev-1', identity_cid: CID }]);
-    const { appendTaskProgress, PROGRESS_MAX_ENTRIES, PROGRESS_TEXT_MAX } = await import('../src/rooms-tasks/task-review.js');
+    const { appendTaskProgress, PROGRESS_MAX_ENTRIES, PROGRESS_TEXT_MAX } = await import('../src/rooms-tasks/task-progress.js');
     // Worst cases for serialized size: astral characters and control characters that JSON escapes.
     const texts = Array.from({ length: PROGRESS_MAX_ENTRIES }, (_, index) => index % 2
       ? '😀'.repeat(PROGRESS_TEXT_MAX)
@@ -172,10 +162,6 @@ describe('agent MCP progress paging', { timeout: 60_000 }, () => {
       expect(error(await mcp.call('fleet_task_progress_list', { limit: 0 }))).toBe('invalid_request');
       const two = await mcp.call('fleet_task_progress_list', { limit: 2 });
       expect(two.structuredContent.progress).toHaveLength(2);
-      // The largest review Markdown also fits one response.
-      const markdown = '\u0001'.repeat(50_000);
-      expect((await mcp.call('fleet_task_review_set', { markdown, expected_markdown: '' })).isError).toBe(false);
-      expect((await mcp.call('fleet_task_review_show')).structuredContent.review.markdown).toBe(markdown);
     } finally { await mcp.close(); }
   });
 });
@@ -211,44 +197,36 @@ describe('task CLI', { timeout: 120_000 }, () => {
       expect(getTask(task.task_id).progress).toHaveLength(2);
 
       writeFileSync(join(task.workspace!.path, 'spec.md'), '# Spec');
-      writeFileSync(join(root, 'review.md'), '## Outcome\n\n[PR](https://example.test/pr/9)');
-      const prepared = await runCli(['task', 'review-package', task.task_id, '--markdown-file', join(root, 'review.md'),
-        '--attach', join(task.workspace!.path, 'spec.md'), '--request-key', 'spec', '--json'], managed);
-      expect(prepared.stderr).toBe('');
-      const review = JSON.parse(prepared.stdout).review;
-      expect(review).toMatchObject({ markdown: '## Outcome\n\n[PR](https://example.test/pr/9)', updated_by: { kind: 'agent', role: 'Fixture' },
-        artifacts: [{ name: 'spec.md', mime: 'text/markdown', size: 6, added_by: { kind: 'agent', role: 'Fixture', surface: 'cli' } }] });
-      const outside = await runCli(['task', 'review-package', task.task_id, '--attach', join(root, 'review.md')], managed);
+      const report = ['task', 'progress', task.task_id, '--result', '--text', 'Delivered, see the spec', '--attach', join(task.workspace!.path, 'spec.md'), '--request-key', 'result'];
+      const reported = await runCli([...report, '--json'], managed);
+      expect(reported.stderr).toBe('');
+      expect(JSON.parse(reported.stdout)).toMatchObject({ replayed: false, entry: { text: 'Delivered, see the spec', result: true, author: { kind: 'agent', role: 'Fixture', identity_cid: CID },
+        files: [{ name: 'spec.md', mime: 'text/markdown', size: 6, added_by: { kind: 'agent', role: 'Fixture', surface: 'cli' } }] } });
+      expect((await runCli(report, managed)).stdout).toMatch(/was already recorded/);
+      expect((await runCli(['task', 'progress', task.task_id])).stdout).toMatch(/Fixture \(agent, cli\) — result\n\nDelivered, see the spec\n\nFile: spec\.md \(6 bytes\)/);
+      const outside = await runCli(['task', 'progress', task.task_id, '--text', 'x', '--attach', join(root, 'long.txt')], managed);
       expect(outside.status).not.toBe(0);
       expect(outside.stderr).toMatch(/inside the task workspace/);
-      expect(getTask(task.task_id).review!.artifacts).toHaveLength(1);
+      expect((await runCli(['task', 'progress', task.task_id, '--attach', 'spec.md'])).stderr).toMatch(/apply only when appending/);
+      expect(getTask(task.task_id).progress).toHaveLength(3);
 
-      // Clear the resolved request and write the next one in a single fenced call.
-      const shown = await runCli(['task', 'review-package', task.task_id]);
-      const revision = Number(/\(revision (\d+)\)/.exec(shown.stdout)![1]);
-      expect(revision).toBe(getTask(task.task_id).review!.revision);
-      const stale = await runCli(['task', 'review-package', task.task_id, '--clear', '--expected-revision', String(revision - 1)], managed);
-      expect(stale.status).not.toBe(0);
-      expect(stale.stderr).toMatch(/changed elsewhere/);
-      expect(getTask(task.task_id).review!.artifacts).toHaveLength(1);
-      expect((await runCli(['task', 'review-package', task.task_id, '--clear'], managed)).stderr).toMatch(/go together/);
-      writeFileSync(join(root, 'next.md'), 'Owner decision: choose the rollout window.');
-      const replaced = await runCli(['task', 'review-package', task.task_id, '--clear', '--expected-revision', String(revision),
-        '--markdown-file', join(root, 'next.md'), '--json'], managed);
-      expect(replaced.stderr).toBe('');
-      // One change: the clear and the next request share a single new revision.
-      expect(JSON.parse(replaced.stdout).review).toMatchObject({ revision: revision + 1, markdown: 'Owner decision: choose the rollout window.', artifacts: [] });
-      // Another writer's request published after that read is never overwritten by a stale replace.
-      const { setTaskReviewMarkdown } = await import('../src/rooms-tasks/task-review.js');
-      setTaskReviewMarkdown(task.task_id, { markdown: 'B', expectedMarkdown: 'Owner decision: choose the rollout window.', author: { kind: 'local_control', surface: 'cli' } });
-      const stale2 = await runCli(['task', 'review-package', task.task_id, '--clear', '--expected-revision', String(revision + 1),
-        '--markdown-file', join(root, 'next.md')], managed);
-      expect(stale2.stderr).toMatch(/changed elsewhere/);
-      expect(getTask(task.task_id).review).toMatchObject({ revision: revision + 2, markdown: 'B' });
-      const combined = await runCli(['task', 'review-package', task.task_id, '--clear', '--expected-revision', String(revision + 2),
-        '--attach', join(task.workspace!.path, 'spec.md')], managed);
-      expect(combined.stderr).toMatch(/cannot attach in the same call/);
-      expect(getTask(task.task_id).review).toMatchObject({ revision: revision + 2, markdown: 'B' });
+      // To review: the old way to write is refused with its replacement and changes nothing; the old content is readable.
+      storeLegacyReview(task.task_id, 'Choose the rollout window.', { 'plan.md': 'plan' });
+      const before = readFileSync(join(tasksDir(), `${task.task_id}.json`), 'utf8');
+      for (const old of [['--markdown', 'new'], ['--markdown-file', join(root, 'long.txt')], ['--attach', join(task.workspace!.path, 'spec.md')],
+        ['--clear', '--expected-revision', '3'], ['--clear'], ['--detach', 'x']]) {
+        const refused = await runCli(['task', 'review-package', task.task_id, ...old], managed);
+        expect([refused.status, refused.stdout], old.join(' ')).toEqual([1, '']);
+        expect(refused.stderr).toMatch(/no longer exist; nothing was changed\..*--result.*question status/s);
+      }
+      expect(readFileSync(join(tasksDir(), `${task.task_id}.json`), 'utf8')).toBe(before);
+      expect((await runCli(['task', 'review-package', task.task_id], managed)).stdout).toMatch(/read only\).*Choose the rollout window\..*plan\.md/s);
+      expect(JSON.parse((await runCli(['task', 'review-package', '--open', '--json'])).stdout).tasks)
+        .toEqual([expect.objectContaining({ task_id: task.task_id, markdown: 'Choose the rollout window.', files: ['plan.md'] })]);
+      const out = join(root, 'out'); mkdirSync(out);
+      expect((await runCli(['task', 'review-package', task.task_id, '--save', out])).stdout).toMatch(/Saved 2 files/);
+      expect(readFileSync(join(out, 'plan.md'), 'utf8')).toBe('plan');
+      expect((await runCli(['task', 'review-package'])).stderr).toMatch(/give a task ID, or --open/);
     } finally { await control.close(); }
   });
 });
@@ -257,13 +235,13 @@ describe('HTTP API', () => {
   it('serves counts in task payloads, bodies on their own routes and retained bytes only to authenticated callers', async () => {
     const task = createTask({ title: 'http', origin: { type: 'cli' } });
     const other = createTask({ title: 'other', origin: { type: 'cli' } });
-    const { appendTaskProgress, attachTaskReviewArtifact, openTaskWorkspaceFile, setTaskReviewMarkdown } = await import('../src/rooms-tasks/task-review.js');
+    const { appendTaskProgress, appendTaskProgressWithFiles, openTaskWorkspaceFile } = await import('../src/rooms-tasks/task-progress.js');
     appendTaskProgress(task.task_id, { text: 'milestone', author: { kind: 'agent', role: 'dev-1', surface: 'mcp' } });
-    setTaskReviewMarkdown(task.task_id, { markdown: '[Spec](https://example.test/spec)', expectedMarkdown: '', author: { kind: 'local_control', surface: 'cli' } });
+    storeLegacyReview(task.task_id, 'Old package', { 'old.md': 'old' });
     const bytes = Buffer.from([0, 1, 2, 255, 10, 13]);
     writeFileSync(join(task.workspace!.path, 'data.bin'), bytes);
     const source = await openTaskWorkspaceFile(getTask(task.task_id), join(task.workspace!.path, 'data.bin'));
-    const { artifact } = await attachTaskReviewArtifact(task.task_id, { name: 'my "data".bin', source, author: { kind: 'local_control', surface: 'cli' } });
+    const file = (await appendTaskProgressWithFiles(task.task_id, { text: 'Result', result: true, author: { kind: 'local_control', surface: 'cli' }, files: [{ name: 'my "data".bin', source }] })).entry.files![0]!;
 
     const boundary = { origin: 'http://127.0.0.1:49272', host: '127.0.0.1:49272' };
     const auth = new WebAuth(boundary.origin, boundary.host, Date.now, new TrustedDeviceStore(join(root, 'auth')));
@@ -276,19 +254,20 @@ describe('HTTP API', () => {
       const get = (url: string, h: Record<string, string> = headers) => server.app.inject({ method: 'GET', url, headers: h });
 
       const listed = (await get('/api/v1/tasks')).json().tasks.find((item: any) => item.task_id === task.task_id);
-      expect(listed).toMatchObject({ progress_count: 1, review: { has_markdown: true, artifact_count: 1 } });
+      expect(listed).toMatchObject({ progress_count: 2, review_unread: false, review: { has_markdown: false, artifact_count: 0, revision: 0 } });
       expect(listed.progress).toBeUndefined();
       const detail = (await get(`/api/v1/tasks/${task.task_id}`)).json().task;
-      expect(detail).toMatchObject({ progress_count: 1, review: { artifact_count: 1 } });
+      expect(detail).toMatchObject({ progress_count: 2, review: { artifact_count: 0 } });
       expect(detail.review.markdown).toBeUndefined();
       expect((await get(`/api/v1/tasks/${other.task_id}`)).json().task).toMatchObject({ progress_count: 0, review: { has_markdown: false, artifact_count: 0 } });
 
       expect((await get(`/api/v1/tasks/${task.task_id}/progress`, anonymous)).statusCode).toBe(401);
-      expect((await get(`/api/v1/tasks/${task.task_id}/progress`)).json().progress).toEqual([expect.objectContaining({ text: 'milestone', unread: true, author: { kind: 'agent', role: 'dev-1', surface: 'mcp' } })]);
-      expect((await get(`/api/v1/tasks/${task.task_id}/review`)).json().review).toMatchObject({ markdown: '[Spec](https://example.test/spec)', artifacts: [{ id: artifact.id, name: 'my "data".bin' }] });
-      expect((await get(`/api/v1/tasks/${other.task_id}/review`)).json()).toEqual({ review: null });
+      expect((await get(`/api/v1/tasks/${task.task_id}/progress`)).json().progress).toEqual([expect.objectContaining({ text: 'milestone', unread: true, author: { kind: 'agent', role: 'dev-1', surface: 'mcp' } }),
+        expect.objectContaining({ text: 'Result', result: true, files: [expect.objectContaining({ id: file.id, name: 'my "data".bin', size: 6 })] })]);
+      // An App from before the change finds no package, whatever an earlier Fleet stored.
+      expect((await get(`/api/v1/tasks/${task.task_id}/review`)).json()).toEqual({ review: null });
 
-      const url = `/api/v1/tasks/${task.task_id}/review/artifacts/${artifact.id}`;
+      const url = `/api/v1/tasks/${task.task_id}/progress/files/${file.id}`;
       expect((await get(url, anonymous)).statusCode).toBe(401);
       const download = await get(url);
       expect(download.statusCode).toBe(200);
@@ -296,9 +275,9 @@ describe('HTTP API', () => {
       expect(download.headers).toMatchObject({ 'content-type': 'application/octet-stream', 'x-content-type-options': 'nosniff',
         'cache-control': 'private, no-store', 'content-security-policy': "default-src 'none'; sandbox",
         'content-disposition': `attachment; filename*=UTF-8''my%20%22data%22.bin` });
-      expect((await get(`/api/v1/tasks/${other.task_id}/review/artifacts/${artifact.id}`)).statusCode).toBe(404);
-      expect((await get(`/api/v1/tasks/..%2F${task.task_id}/review/artifacts/${artifact.id}`)).statusCode).toBe(404);
-      expect((await get(`/api/v1/tasks/${task.task_id}/review/artifacts/..%2Fx`)).statusCode).toBe(404);
+      expect((await get(`/api/v1/tasks/${other.task_id}/progress/files/${file.id}`)).statusCode).toBe(404);
+      expect((await get(`/api/v1/tasks/..%2F${task.task_id}/progress/files/${file.id}`)).statusCode).toBe(404);
+      expect((await get(`/api/v1/tasks/${task.task_id}/progress/files/..%2Fx`)).statusCode).toBe(404);
 
       const post = (payload: unknown, h: Record<string, string> = headers) => server.app.inject({ method: 'POST', url: `/api/v1/tasks/${task.task_id}/progress`, headers: h, payload: payload as any });
       expect((await post({ text: 'no csrf' }, { host: boundary.host, origin: boundary.origin, cookie })).statusCode).toBe(403);
@@ -315,9 +294,9 @@ describe('HTTP API', () => {
       expect(replay.json()).toMatchObject({ replayed: true, entry: { id: created.json().entry.id } });
       expect((await post({ text: 'changed', requestKey: 'w1' })).statusCode).toBe(409);
 
-      const put = (payload: unknown) => server.app.inject({ method: 'PUT', url: `/api/v1/tasks/${task.task_id}/review`, headers, payload: payload as any });
-      expect((await put({ markdown: 'lost', expectedMarkdown: '' })).statusCode).toBe(409);
-      expect((await put({ markdown: 'v2', expectedMarkdown: '[Spec](https://example.test/spec)' })).json().review.markdown).toBe('v2');
+      expect((await server.app.inject({ method: 'PUT', url: `/api/v1/tasks/${task.task_id}/review`, headers, payload: { markdown: 'x', expectedMarkdown: '' } })).statusCode).toBe(404);
+      const seen = await server.app.inject({ method: 'POST', url: `/api/v1/tasks/${task.task_id}/review/read`, headers, payload: { revision: 3 } });
+      expect(seen.json()).toEqual({ unread: { progress: 4, review: false } });
       expect((await server.app.inject({ method: 'GET', url: '/api/v1/meta', headers })).json().api).toEqual({ major: 1, minor: 1 });
     } finally { await server.app.close(); }
   });

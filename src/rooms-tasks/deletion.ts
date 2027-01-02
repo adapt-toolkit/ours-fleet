@@ -30,7 +30,7 @@ import type {
   RoomMemberSeat, TaskDeletionActor, TaskDeletionMemberCursor, TaskRecord,
 } from './types.js';
 
-import { deleteTaskReviewStore } from './task-review.js';
+import { deleteTaskFileStore } from './task-progress.js';
 export { DELETION_MEMBER_ABSENT_VERIFIED } from './task-state.js';
 import { DELETION_MEMBER_ABSENT_VERIFIED } from './task-state.js';
 
@@ -341,8 +341,8 @@ export async function settleTaskDeletion(input: {
         collectWorkspaceArchives(task.workspace);
         deleteWorkspace(task.workspace, 'task', taskId);
       }
-      // Retained To review files go with the task; the pending deletion already refuses new attachments.
-      deleteTaskReviewStore(taskId);
+      // Stored Progress files (and those of an earlier To review package) go with the task; the pending deletion already refuses new attachments.
+      deleteTaskFileStore(taskId);
       // Statuses associated with the mission go with it; the authors' other statuses stay.
       deleteTaskStatuses(taskId);
       unlinkDeletedTask(taskId);

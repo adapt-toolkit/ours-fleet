@@ -315,7 +315,7 @@ describe('packaged role-default adoption', () => {
       const current = readFileSync(join(root, 'roles', `${role}.yaml`), 'utf8');
       expect(current).toBe(readFileSync(join(packagedPresetRoot(), 'fleet', 'roles', `${role}.yaml`), 'utf8'));
     }
-    expect(readFileSync(join(root, 'roles', 'LocalCoordinator.yaml'), 'utf8')).toContain('fleet_task_review_clear');
+    expect(readFileSync(join(root, 'roles', 'LocalCoordinator.yaml'), 'utf8')).toContain('add one result entry to Progress');
     expect(readFileSync(join(root, 'roles', 'Critic.yaml'), 'utf8')).toBe(edited);
     expect(migratePackagedRoleDefaults(config, { write: true }, { nonce: 'current-request-12-again' }).replacements).toEqual([]);
   });
@@ -752,7 +752,7 @@ it('gives untouched revision-18 defaults the Progress rules and preserves an edi
   for (const [path] of files) expect(read(path), path).toBe(path === edited ? custom : current.get(path));
 });
 
-it('gives untouched revision-19 charters the question rules and preserves an edited one', () => {
+it.each([19, 20])('gives untouched revision-%i charters the current rules and preserves an edited one', revision => {
   const config = join(dir, 'hidden-question-upgrade.yaml');
   bootstrapPresets(config);
   const root = splitRootFor(config), names = ['Coordinator', 'Critic', 'Developer', 'Engineer', 'LocalCoordinator'];
@@ -761,7 +761,7 @@ it('gives untouched revision-19 charters the question rules and preserves an edi
   for (const [name, text] of current) {
     expect(text.replace(/\s+/g, ' '), name).toMatch(/question` status|question status/);
   }
-  for (const name of names) writeFileSync(join(root, `roles/${name}.yaml`), readFileSync(new URL(`./fixtures/presets/${name}.revision-19.yaml`, import.meta.url)));
+  for (const name of names) writeFileSync(join(root, `roles/${name}.yaml`), readFileSync(new URL(`./fixtures/presets/${name}.revision-${revision}.yaml`, import.meta.url)));
   const custom = read('Engineer').replace('stable `request_key`', 'stable `request_key` of mine');
   writeFileSync(join(root, 'roles/Engineer.yaml'), custom);
   const result = migratePackagedRoleDefaults(config, { write: true });

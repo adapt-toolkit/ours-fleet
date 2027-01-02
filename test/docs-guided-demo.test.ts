@@ -67,10 +67,9 @@ describe('ours-fleet docs: app help and guided demo task', () => {
     expect(b).toMatch(/Nobody substitutes for the helper or the newcomer/);
     expect(b).toMatch(/resume it now or stop the demo/);
     expect(b).toContain('DEMO STOPPED (INCOMPLETE)');
-    expect(b).toMatch(/attaches only the files that really exist/);
+    expect(b).toMatch(/has only the files that really exist/);
     expect(b).toMatch(/Never present work as done by a participant who did not do it/);
     expect(demo()).toMatch(/completion criteria were not met/);
-    expect(demo()).toMatch(/link text names only the files\s+that really exist/);
   });
 
   it('explains real external collaboration and requires the temporary-agent join exercise', () => {
@@ -92,9 +91,9 @@ describe('ours-fleet docs: app help and guided demo task', () => {
     expect(b).toContain(APP_GUIDE_URL);
     expect(b).toContain('demo-s1..demo-s5');
     expect(b).toMatch(/only after its artifact or the\s+user's action exists/);
-    expect(b).toMatch(/original-description\.md/);
-    expect(b).toMatch(/all four files/);
-    expect(b).toContain('/api/v1/tasks/<task-id>/review/artifacts/<artifact-id>');
+    expect(b).toMatch(/all three files/);
+    expect(b.replace(/\s+/g, ' ')).toContain('ours-fleet task progress <task-id> --result --request-key demo-s5');
+    expect(demo()).not.toMatch(/To review|review-package/);
     expect(b).toMatch(/Never run task review, finish, cancel or delete/);
     expect(b).not.toMatch(/\$\{/);
   });
@@ -104,11 +103,10 @@ describe('ours-fleet docs: app help and guided demo task', () => {
     expect(text).toMatch(/Room posts do not wake you/);
     expect(text).toContain('say "check the demo"');
     expect(text).toMatch(/Never busy-poll/);
-    expect(text).toMatch(/lists all four\s+files/);
-    expect(text).toMatch(/Never guess a host or workspace/);
-    expect(text).toMatch(/Wait until the save succeeds, then run `ours-fleet task review TASK`/);
+    expect(text).toMatch(/lists\s+all three files/);
+    expect(text).toMatch(/Then run\s+`ours-fleet task review TASK`/);
     expect(text).toMatch(/Let the user click\s+"Finish task" themselves/);
-    expect(text).toMatch(/keeps the task folder\s+and To review files/);
+    expect(text).toMatch(/keeps the task folder\s+and Progress with its files/);
     expect(text).toMatch(/permanently deletes the\s+task folder/);
   });
 });

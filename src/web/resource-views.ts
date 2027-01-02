@@ -191,7 +191,7 @@ export interface ResourceDescriptor {
   /** Previews: each agent's newest assistant message time only, without its text. */
   activityOnly?: boolean;
   /** Statuses: the feed scope; `entityId` is the agent's identity CID or the mission's task ID. */
-  scope?: 'global' | 'agent' | 'mission';
+  scope?: 'global' | 'agent' | 'mission' | 'room';
 }
 export function canonicalResourceDescriptor(input: unknown): ResourceDescriptor {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('invalid resource descriptor');
@@ -199,7 +199,7 @@ export function canonicalResourceDescriptor(input: unknown): ResourceDescriptor 
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(value.viewId) || !['runtime-activity','directory','roles','tasks','task-lists','configuration','previews','task-layout','creation-action','action','member-addition','login','onboarding-health','subscriptions','statuses','assistant-chat','agent-chats','channel-access'].includes(value.resource)
     || Object.keys(value).some(key => !['viewId','resource','includeTemporary','includeDefinitions','ids','state','list','groupByList','includeDeleting','entityId','receiptId','provider','activityOnly','scope'].includes(key))) throw Error('invalid resource descriptor');
   if (value.scope !== undefined && value.resource !== 'statuses') throw Error('invalid resource descriptor');
-  if (value.resource === 'statuses' && ((value.scope ?? 'global') === 'global' ? value.entityId !== undefined : !['agent','mission'].includes(value.scope!) || !value.entityId)) throw Error('invalid statuses scope');
+  if (value.resource === 'statuses' && ((value.scope ?? 'global') === 'global' ? value.entityId !== undefined : !['agent','mission','room'].includes(value.scope!) || !value.entityId)) throw Error('invalid statuses scope');
   if (value.activityOnly !== undefined && value.resource !== 'previews') throw Error('invalid resource descriptor');
   for (const key of ['includeTemporary','includeDefinitions','groupByList','includeDeleting','activityOnly'] as const) if (value[key] !== undefined && typeof value[key] !== 'boolean') throw Error('invalid resource descriptor');
   if (value.ids !== undefined && (!Array.isArray(value.ids) || value.ids.length > 500 || value.ids.some(id => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/.test(id)))) throw Error('invalid resource ids');

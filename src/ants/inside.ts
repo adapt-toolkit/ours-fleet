@@ -321,8 +321,8 @@ function mission(ant: AntDefinition, deps: CollectDeps): Collected {
         ...open.map(status => `- ${status.author.role} waits for the Owner since ${status.created_at} (${status.kind})`),
       ]),
       section('What was asked', lines(task.brief ?? '', 800).slice(0, 40)),
-      section('Progress entries', (task.progress ?? []).slice(-6).map(entry => `- ${entry.at.slice(0, 16)}Z ${clean(entry.text, 400)}`)),
-      section('Review package', review ? [`(revision ${known.review!.revision}, ${age(deps.now, review.updated_at)} ago)`, ...lines(review.markdown, 500).slice(0, 40)] : []),
+      section('Progress entries', (task.progress ?? []).slice(-6).map(entry => `- ${entry.at.slice(0, 16)}Z ${entry.result ? 'result: ' : ''}${clean(entry.text, 400)}`)),
+      section('Review package of an earlier Fleet', review ? [`(revision ${known.review!.revision}, ${age(deps.now, review.updated_at)} ago)`, ...lines(review.markdown, 500).slice(0, 40)] : []),
       section(`Members, since ${new Date(since).toISOString().slice(0, 16)}Z`, parts),
       // The agent that gets this may already have planned to look after it.
       section(`Reminders ${ant.recipient} already has`, reminders(ant.recipient, deps.now)),
@@ -347,9 +347,9 @@ function waiting(deps: CollectDeps): Collected {
           detail: `Reason on record: ${clean(item.blocked.reason, 400)}`, evidence: `mission record, blocked at ${item.blocked.at}`, why: 'Nobody continues it until the blocker is gone.',
           suggestion: `Find out whether the blocker still holds. If only the Owner can remove it and no question status asks them, block it again with --waits-for owner and the question as the reason: Fleet then publishes it.`,
         }] : []),
-        ...(item.state === 'review' && late(item.review?.at ?? item.lastChange, Math.max(DAY, afterMs)) ? [{
-          key: `review:${item.id}`, check: `review:${item.id}`, waits: true, severity: 'medium', title: `Mission ${about(item)} has waited ${age(deps.now, item.review?.at ?? item.lastChange)} for the Owner's review`,
-          detail: 'It is in Review and the Owner has neither accepted it nor sent it back.', evidence: `mission record, review package of ${item.review?.at ?? item.lastChange}`, why: 'Finished work is not used until it is accepted.',
+        ...(item.state === 'review' && late(item.lastChange, Math.max(DAY, afterMs)) ? [{
+          key: `review:${item.id}`, check: `review:${item.id}`, waits: true, severity: 'medium', title: `Mission ${about(item)} has waited ${age(deps.now, item.lastChange)} for the Owner's review`,
+          detail: 'It is in Review and the Owner has neither accepted it nor sent it back.', evidence: `mission record, last change ${item.lastChange}`, why: 'Finished work is not used until it is accepted.',
           suggestion: 'If nothing else covers it, remind the Owner in one short message with the decision that is needed.',
         }] : []),
       ]),

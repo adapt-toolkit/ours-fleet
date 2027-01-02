@@ -301,13 +301,16 @@ it('shows the memory check all of the work log, finished missions and updates, a
   const task = createTask({ title: 'Usage ring', origin: { type: 'cli' } });
   activateTask(task.task_id);
   const path = join(tasksDir(), `${task.task_id}.json`);
-  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), state: 'done', ended_at: stamp(2), review: { markdown: 'Merged as https://github.com/acme/app/pull/247', updated_at: stamp(3), updated_by: { kind: 'local_control', surface: 'cli' }, artifacts: [] } }));
+  writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, 'utf8')), state: 'done', ended_at: stamp(2),
+    // The result is not among the last entries, and an earlier Fleet left a package.
+    progress: [{ seq: 1, at: stamp(4), text: 'Merged as https://github.com/acme/app/pull/247', result: true, actor: { kind: 'local_control', surface: 'cli' } }, ...[2, 3, 4].map(seq => ({ seq, at: stamp(3), text: `Later entry ${seq}`, actor: { kind: 'local_control', surface: 'cli' } }))],
+    review: { markdown: 'Kept from before: https://github.com/acme/app/pull/12', updated_at: stamp(3), updated_by: { kind: 'local_control', surface: 'cli' }, artifacts: [] } }));
   publishStatus(author('M-Dev'), { kind: 'update', title: 'Deployed the ring', body: 'Live.' }, new Date(now - 2 * HOUR));
   const write = (lines: string[]) => writeFileSync(join(agentDir('Analyst'), 'WORKLOG.md'), `${lines.join('\n')}\n`);
   // The entry that settles it is far from the end: more than the 8 KB that used to be read.
   write([`- ${stamp(5)} screenshots approved, deployed`, ...Array.from({ length: 200 }, (_, i) => `- ${stamp(4)} entry ${i} ${'x'.repeat(60)}`), `- ${stamp(1)} dismissed n-0123abcd as wrong`]);
   const full = await look('memory', now + MIN, config);
-  for (const text of ['I will send the screenshots', 'screenshots approved, deployed', 'pull/247', 'Deployed the ring']) expect(full.text).toContain(text);
+  for (const text of ['I will send the screenshots', 'screenshots approved, deployed', 'result: Merged as https://github.com/acme/app/pull/247', 'pull/12', 'Deployed the ring']) expect(full.text).toContain(text);
   expect(full.text).not.toContain('n-0123abcd');
   expect(full.incomplete).toBeUndefined();
   // Too long to show: the conversation is then shown only from where the log is complete.

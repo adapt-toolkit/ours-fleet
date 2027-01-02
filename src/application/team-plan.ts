@@ -103,7 +103,7 @@ export function teamLayout(raw: unknown, limit = 4) {
     seats.push({
       key: 'developer',
       purpose: 'development',
-      work: 'Implement and verify the requested outcome. Prepare one review package.',
+      work: 'Implement and verify the requested outcome. Record the result as a Progress entry.',
       after: [],
     });
     if (kind !== 'single')
@@ -130,7 +130,7 @@ export function teamLayout(raw: unknown, limit = 4) {
     ),
     rooms: {
       task: {
-        goal: 'Deliver the assigned task and one review package for the Owner.',
+        goal: 'Deliver the assigned task and record its result as a Progress entry for the Owner.',
         members: seats.map((s) => s.key),
         roles: Object.fromEntries(seats.map((s) => [s.key, roles[s.purpose]])),
         contract: [

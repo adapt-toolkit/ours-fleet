@@ -15,7 +15,7 @@ import {
 import { allocateName, chooseStem, freezeLegacyMemberNaming } from '../src/rooms-tasks/member-naming.js';
 import { createTaskListLocked, deleteTaskListRecordLocked, readTaskLists, resolveTaskList, setTaskListPrefixLocked } from '../src/rooms-tasks/task-lists.js';
 import { layoutOwnedMemberName, legacyLayoutMemberName, allocateLayoutMemberName } from '../src/rooms-tasks/layout-member-retirement.js';
-import { appendTaskProgress } from '../src/rooms-tasks/task-review.js';
+import { appendTaskProgress } from '../src/rooms-tasks/task-progress.js';
 import { createRoomRecord } from '../src/rooms-tasks/room-state.js';
 import { writeV2Fixture } from './v2-fixture.js';
 

@@ -24,23 +24,27 @@ const plainLines = (text: string) => text.split('\n')
 /** The beginning of a chat message on one line; empty when nothing in it can be shown. */
 export const messagePreview = (text: string) => clip(plainLines(text).join(' '), PUSH_BODY_MAX);
 
+/** The mission a card belongs to: its author's, or the one a question of an agent outside the mission is about. */
+const missionOf = (status: StatusRecord) => status.task_id ?? status.about?.task_id;
+
 /** Push text from the kind's template: the agent's name and the status title; the body's first line as a preview. */
 export function statusPush(status: StatusRecord): { title: string; body: string } {
   const agent = status.author.display_name ?? status.author.role;
   if(status.kind==='permission' && notificationBinding(status.author.role,true)?.cid===status.author.identity_cid)
     return {title:agent,body:'Permission requested'};
   const template = statusKind(status.kind)?.push ?? '<Agent>: <title>';
-  const title = clip(template.replace('<Agent>', agent).replace('<title>', status.title).replace('<Mission>', status.task_id ?? ''), PUSH_TITLE_MAX);
+  const title = clip(template.replace('<Agent>', agent).replace('<title>', status.title).replace('<Mission>', missionOf(status) ?? ''), PUSH_TITLE_MAX);
   return { title, body: clip(plainLines(status.body)[0] ?? 'Open the feed', PUSH_BODY_MAX) };
 }
 
 /** The `/api/v1/send` or `/api/v1/resolve` request for one pending event. */
 export function statusRequest(status: StatusRecord, event: StatusNotificationEvent): { path: string; body: Record<string, unknown> } {
   if (event.op === 'resolve') return { path: '/api/v1/resolve', body: { eventId: event.eventId } };
+  const taskId = missionOf(status);
   return { path: '/api/v1/send', body: {
     eventId: event.eventId, ...(status.personal?.push ?? statusPush(status)),
     target: { kind: 'status', author: status.author.identity_cid, statusId: status.status_id },
-    ...(status.task_id ? { taskId: status.task_id } : {}), delivery: event.delivery,
+    ...(taskId ? { taskId } : {}), delivery: event.delivery,
   } };
 }
 
