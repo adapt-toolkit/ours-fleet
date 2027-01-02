@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, renameSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { provision } from './agent-chat-fixture.js';
@@ -170,6 +170,17 @@ it.runIf(process.platform === 'linux' && process.getuid?.() !== 0)('loses no not
   for (const file of [path, other]) chmodSync(file, 0o600);
   const both = await next();
   expect([both.includes('second failed'), both.includes('third failed'), both.includes('first failed')]).toEqual([true, true, false]);
+});
+
+it('reads a new file whose time lags behind the clock', async () => {
+  await provision();
+  const { exec } = engine([]), last = 1_800_000_000_000, note = (at: number) => ({ error: `note of ${at - last} failed`, timestamp: iso(at) });
+  const path = client('Reader', 'ours', [note(last - HOUR), note(last + 1)]);
+  utimesSync(path, new Date(last - 1), new Date(last - 1));
+  const first = await look('ours', last + MIN, configure(), { exec, marks: { 'client:': last } });
+  expect(first.text).toContain('note of 1 failed');
+  expect(first.text).not.toContain(`note of -${HOUR}`);
+  expect(await look('ours', last + 2 * MIN, configure(), { exec, marks: first.marks })).toMatchObject({ quiet: true });
 });
 
 it('does not follow a link in place of Claude Code\'s folder', async () => {

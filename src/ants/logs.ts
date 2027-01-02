@@ -197,7 +197,9 @@ const CLIENT_FILES = 60;
 const TOOLS = ['ours', 'ours-fleet', 'plugin-ours-network-ours'];
 /** Errors that Claude Code noted about the ours tools in the work folders of these agents. Codex keeps no such file. */
 export function clientLogs(agents: ReadonlyArray<{ name: string; dir: string }>, deps: CollectDeps, marks: Record<string, number>, problems: Problems): string[] {
-  const since = logSince(deps, 'client:'), seen = new Set<string>(), notes = new Set<string>();
+  // A file's time can lag a little behind the clock, and a note is stamped before it is written. This is only for files
+  // that were not read before, so nothing comes twice.
+  const since = logSince(deps, 'client:') - 60_000, seen = new Set<string>(), notes = new Set<string>();
   marks['client:'] = deps.now;
   const root = join(process.platform === 'darwin' ? join(homedir(), 'Library', 'Caches') : process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'claude-cli-nodejs');
   if (!plain(root, true)) return [];
