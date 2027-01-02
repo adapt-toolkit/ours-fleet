@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FleetError } from '../src/application/errors.js';
 import { answerPrompt, StatusAnswerService, type AnswerDeliveryPort } from '../src/statuses/status-answers.js';
 import {
-  AlreadyAnsweredError, ANSWER_PROMPT_MAX_BYTES, answerCommandId, closeStatus, findStatus, publishStatus, recordAnswer, setAnswerDelivery, StatusError,
+  AlreadyAnsweredError, ANSWER_PROMPT_MAX_BYTES, answerCommandId, closeStatus, findStatus, listAuthorStatuses, publishStatus, recordAnswer, setAnswerDelivery, StatusError,
 } from '../src/statuses/status-store.js';
 import { ledgerStatus } from '../src/statuses/status-ledger.js';
 import { deliveryPort, publicStatus, sessionIdentityCid } from '../src/statuses/status-routes.js';
@@ -70,7 +70,8 @@ describe('one accepted answer', () => {
     catch (error) { expect(error).toBeInstanceOf(AlreadyAnsweredError); expect((error as AlreadyAnsweredError).status.answer!.selection).toEqual(['yes']); }
     // Answered: it can no longer be closed or superseded away.
     expect(code(() => closeStatus(agent, q.status_id, 'late'))).toBe('conflict');
-    publishStatus(agent, { kind: 'question', title: 'Next', body: '', interaction: { mode: 'text' }, supersedes: q.status_id });
+    expect(code(() => publishStatus(agent, { kind: 'question', title: 'Next', body: '', interaction: { mode: 'text' }, supersedes: q.status_id }))).toBe('conflict');
+    expect(listAuthorStatuses(q.author.identity_cid).filter(status => status.title === 'Next')).toEqual([]);
     expect(findStatus(q.status_id)).toMatchObject({ state: 'active', answer: { selection: ['yes'] } });
   });
 

@@ -42,7 +42,7 @@ import {
   sessionBackendCapabilities, turnResult,
 } from './types.js';
 import type {
-  AgentSession, ConversationHandlePage, ExitRecord, InterruptOutcome, PermissionDecision,
+  AgentSession, ConversationHandlePage, ExitRecord, HarnessInputRequest, InterruptOutcome, PermissionDecision,
   PromptDelivery, QueuedPrompt, RuntimeSelectorMetadata, SessionEvent, SessionSnapshot,
   SubmitPromptOptions, TurnCancellationSource, TurnOutcome, TurnResult,
 } from './types.js';
@@ -231,6 +231,17 @@ export function codexToolFields(item: JsonObject): { rawInput?: BoundedJson; raw
 }
 
 /** Native Codex session implementing Fleet's provider-neutral live-session contract. */
+/** The questions of one `item/tool/requestUserInput`, without anything that could be taken for an answer. */
+function inputRequest(params: JsonObject): HarnessInputRequest | undefined {
+  const questions = (Array.isArray(params.questions) ? params.questions : []).filter(isObject).flatMap(item => {
+    const question = string(item.question) ?? string(item.header);
+    return question?.trim() ? [{ id: string(item.id) ?? '', question, ...(string(item.header) ? { header: string(item.header)! } : {}), secret: item.isSecret === true,
+      options: (Array.isArray(item.options) ? item.options : []).filter(isObject).flatMap(option => string(option.label)
+        ? [{ label: string(option.label)!, ...(string(option.description) ? { description: string(option.description)! } : {}) }] : []) }] : [];
+  });
+  return questions.length ? { key: [params.threadId, params.turnId, params.itemId].map(part => string(part) ?? '').join(':'), questions } : undefined;
+}
+
 export class CodexAppServerSession implements AgentSession {
   readonly backend = 'codex-app-server' as const;
   readonly capabilities = sessionBackendCapabilities('codex-app-server');
@@ -599,6 +610,11 @@ export class CodexAppServerSession implements AgentSession {
 
   eventsSince(seq: number): SessionEvent[] { return this.events.since(seq); }
   subscribe(listener: (event: SessionEvent) => void): () => void { return this.events.subscribe(listener); }
+  private readonly inputListeners = new Set<(request: HarnessInputRequest) => void>();
+  subscribeInputRequests(listener: (request: HarnessInputRequest) => void): () => void {
+    this.inputListeners.add(listener);
+    return () => { this.inputListeners.delete(listener); };
+  }
 
   /** A pending permission request never depends on an attached controller: it waits for the Owner (D6). */
   setControllerAttached(_attached: boolean): void {}
@@ -1320,8 +1336,13 @@ export class CodexAppServerSession implements AgentSession {
       return;
     }
     if (method === 'item/tool/requestUserInput') {
-      this.options.log(`[${this.options.name}] codex app-server: requestUserInput has no interactive Fleet mapping; returning no answers`);
+      // Codex gets no answers, never invented ones. The questions go to the Owner as statuses, answered by a later message.
       this.transport.respond(id, { answers: {} });
+      const request = inputRequest(params);
+      this.options.log(`[${this.options.name}] codex app-server: requestUserInput returned no answers; ${request?.questions.length ?? 0} question(s) passed on`);
+      if (request) for (const listener of this.inputListeners) {
+        try { listener(request); } catch { this.options.log(`[${this.options.name}] codex app-server: a question could not be passed on`); }
+      }
       return;
     }
     this.transport.respondError(id, -32601, `unsupported Codex server request: ${method}`);

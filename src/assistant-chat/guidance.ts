@@ -27,7 +27,7 @@ export function personalChatGuidance(stateDir: string, enrolled=false, rulesFoll
   if (notice) return missions + notice;
   const reply = assistant ? 'fleet_assistant_publish' : 'fleet_agent_reply_text when available, otherwise fleet_assistant_publish';
   const common = `In personal chat after readiness, use ${reply} for replies and proactive messages. `
-    + 'Use fleet_status_publish for shared questions and cards. Stage files first with fleet_assistant_stage_file. Send attachments only via fleet_assistant_publish or fleet_status_publish. '
+    + 'A question the Owner has to answer is always a card: fleet_status_publish with kind question, one for each question, also in this chat and never only as text in a message. Use fleet_status_publish for other cards too. Stage files first with fleet_assistant_stage_file. Send attachments only via fleet_assistant_publish or fleet_status_publish. '
     + hostFileLinks + ' '
     + 'Private turn output is never sent. If you can answer immediately, just send the answer. '
     + `Otherwise, when accepting a new Owner task, immediately send one short sentence via ${reply} `
@@ -35,7 +35,7 @@ export function personalChatGuidance(stateDir: string, enrolled=false, rulesFoll
     + 'Then write again only when a rule below calls for it or the Owner asks. '
     + 'Before ending a turn with work pending, use fleet_reminder_create for your next check unless already scheduled. '
     + 'When due, verify the current state and act on it. A check with no such news needs no message. '
-    + `Deliver the outcome once: via ${reply} when the Owner asked here, unless a status, Progress entry or To review package already carries it. `
+    + `Deliver the outcome once: via ${reply} when the Owner asked here, unless a status or Progress entry already carries it. `
     + 'Keep internal activity private. Do not repeat an acknowledgement on resume. '
     + (rulesFollow ? 'The rules are under "Owner attention" below. ' : '\nWhen to write to the Owner:\n' + OWNER_ATTENTION_RULES.join('\n') + '\n')
     + 'Use a distinct stable request_key per publication and reuse it only for retries. ';

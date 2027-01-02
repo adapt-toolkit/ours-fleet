@@ -1,4 +1,5 @@
 import { sendTelegram, statusChannel, message } from '../statuses/telegram.js';
+import { closeMissionQuestions } from '../statuses/status-store.js';
 import { canonicalAddress } from '../ours-address.js';
 import { publishFleetResourceCommit } from '../application/resource-observer.js';
 import type { ArchivedMemberAbsence } from './types.js';
@@ -212,7 +213,21 @@ function writeTask(record: TaskRecord | StoredTaskRecord, options: { durable?: b
   replaceFileAtomically(taskPath(record.task_id), JSON.stringify(persisted, null, 2) + '\n', 0o600, {},
     { durable: options.durable });
   for (const send of telegram) send();
+  if (previous) settleQuestions(previous, record);
   publishFleetResourceCommit(taskPath(record.task_id));
+}
+
+/** A change of the mission that settles its open questions, whoever made it, closes them. The change itself always stands. */
+function settleQuestions(previous: StoredTaskRecord, record: TaskRecord | StoredTaskRecord): void {
+  const gone = record.deletion?.status === 'pending' && previous.deletion?.status !== 'pending';
+  const ended = TASK_TERMINAL_STATES.includes(record.state) && !TASK_TERMINAL_STATES.includes(previous.state);
+  // Blocked again for another reason: the earlier question no longer matches.
+  const unblocked = !!previous.blocked && previous.blocked.reason !== record.blocked?.reason;
+  if (!gone && !ended && !unblocked) return;
+  try {
+    closeMissionQuestions(record.task_id, status => gone || ended || status.about?.what === 'block',
+      gone ? 'the mission was deleted' : ended ? `the mission is ${record.state}` : 'the mission is no longer blocked for this reason');
+  } catch { /* the question stays open and can be closed by its author */ }
 }
 
 /** Human label for notification titles: the mission key, when issued, precedes the title. */

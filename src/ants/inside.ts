@@ -247,11 +247,14 @@ function openStatus(status: StatusRecord, deps: CollectDeps, own: boolean): unkn
     detail: permission ? `${who} asked for permission at ${status.created_at} and cannot go on with that step until the Owner decides.`
       : `${who} asked at ${status.created_at}. The card is still open and has no answer.`,
     evidence: permission ? 'the open permission card' : `status ${status.status_id}`, why: 'The Owner probably missed it, and work that depends on it stands still.',
-    suggestion: own ? 'If you still need the answer, ask again in one short message that can be answered at once, with your recommendation. If not, close the card.'
-      : `Check with ${who} whether it still needs this. If so, remind the Owner in one short message. If not, have the card closed.`,
+    suggestion: permission ? 'The open request stays the one place to decide it: do not answer it, and do not copy its choices. If it is still needed, publish one alert status that points to it, and close your earlier alert about it.'
+      : own ? `If you still need the answer, publish the question again as a question status with supersedes: ${status.status_id}, easy to answer at once and with your recommendation. That replaces the old card, so only one stays open. If not, close it.`
+      : `Check with ${who} whether it still needs this. If so, have it publish the question again as a question status with supersedes: ${status.status_id}, so only one stays open. If it cannot, ask the Owner with a question status of your own and have the old one closed. If it is not needed, have it closed.`,
   };
 }
-const overdue = (status: StatusRecord, deps: CollectDeps) => statusAwaitsOwner(status) && deps.now - Date.parse(status.created_at) >= waitingFor(deps).afterMs;
+// A question that was already asked again keeps the slower rhythm, though each time it is a new status.
+const overdue = (status: StatusRecord, deps: CollectDeps) => { const { afterMs, everyMs } = waitingFor(deps);
+  return statusAwaitsOwner(status) && deps.now - Date.parse(status.created_at) >= (status.supersedes ? Math.max(afterMs, everyMs) : afterMs); };
 const statuses = () => { try { return listAllStatuses(); } catch { return []; } };
 
 function questions(ant: AntDefinition, deps: CollectDeps): Collected {
@@ -325,6 +328,11 @@ function mission(ant: AntDefinition, deps: CollectDeps): Collected {
   };
 }
 
+const reviewAsked = (item: Mission): boolean => {
+  const asked = statuses().filter(status => status.kind === 'question' && status.about?.task_id === item.id && status.about.what === 'review').at(-1);
+  return !!asked && (statusAwaitsOwner(asked) || (!!asked.answer && !(item.review && item.review.at > asked.answer.answered_at)));
+};
+
 /** Everything that stands still because a person has to do something, other than the agents' own questions. */
 function waiting(deps: CollectDeps): Collected {
   const { afterMs } = waitingFor(deps), permanent = new Set(agents()), covered = deps.enabled.has('questions');
@@ -337,15 +345,16 @@ function waiting(deps: CollectDeps): Collected {
     text: '', findings: [
       ...cards.map(status => openStatus(status, deps, false)),
       ...missions().filter(isOpen).flatMap(item => [
-        ...(item.blocked && late(item.blocked.at, afterMs) ? [{
+        ...(item.blocked && late(item.blocked.at, afterMs) && !statuses().some(status => status.about?.task_id === item.id && status.about.what === 'block' && statusAwaitsOwner(status)) ? [{
           key: `blocked:${item.id}`, check: `blocked:${item.id}:${item.blocked.at}`, waits: true, severity: 'high', title: `Mission ${about(item)} has been blocked for ${age(deps.now, item.blocked.at)}`,
           detail: `Reason on record: ${clean(item.blocked.reason, 400)}`, evidence: `mission record, blocked at ${item.blocked.at}`, why: 'Nobody continues it until the blocker is gone.',
-          suggestion: 'Find out whether the blocker still holds. If only the Owner can remove it, ask again in one short message.',
+          suggestion: `Find out whether the blocker still holds. If only the Owner can remove it and no question status asks them, block it again with --waits-for owner and the question as the reason: Fleet then publishes it.`,
         }] : []),
-        ...(item.state === 'review' && late(item.review?.at ?? item.lastChange, Math.max(DAY, afterMs)) ? [{
-          key: `review:${item.id}`, check: `review:${item.id}`, waits: true, severity: 'medium', title: `Mission ${about(item)} has waited ${age(deps.now, item.review?.at ?? item.lastChange)} for the Owner's review`,
-          detail: 'It is in Review and the Owner has neither accepted it nor sent it back.', evidence: `mission record, review package of ${item.review?.at ?? item.lastChange}`, why: 'Finished work is not used until it is accepted.',
-          suggestion: 'If nothing else covers it, remind the Owner in one short message with the decision that is needed.',
+        // The open question is the reminder. After an answer the team has the next step, until there is a new package.
+        ...(item.state === 'review' && late(item.review?.at ?? item.lastChange, afterMs) && !reviewAsked(item) ? [{
+          key: `review:${item.id}`, check: `review:${item.id}`, waits: true, severity: 'medium', title: `Mission ${about(item)} has been in Review for ${age(deps.now, item.review?.at ?? item.lastChange)} and the Owner was not asked to accept it`,
+          detail: 'No question status asks for this decision. A To review package alone asks nothing, and the Owner may never open it.', evidence: `mission record, review package of ${item.review?.at ?? item.lastChange}`, why: 'Finished work is not used until it is accepted.',
+          suggestion: `Run \`ours-fleet task review ${item.id}\` again, or task.review with fleet_owner: Fleet then publishes the question in your name.`,
         }] : []),
       ]),
     ],
@@ -407,7 +416,7 @@ export function stillOpen(check: string, recipient?: string): boolean {
   if (kind === 'chat') return chatScope(rest[0]!) === rest[1] && ownerWroteSince(rest[0]!, Number(rest[2])) === false;
   const item = missions().find(entry => entry.id === rest[0]);
   if (kind === 'blocked') return !!item?.blocked && isOpen(item) && item.blocked.at === rest.slice(1).join(':');
-  return kind === 'review' ? item?.state === 'review' : true;
+  return kind === 'review' ? item?.state === 'review' && !reviewAsked(item) : true;
 }
 
 export const INSIDE: Record<string, (ant: AntDefinition, deps: CollectDeps) => Collected | Promise<Collected>> = {

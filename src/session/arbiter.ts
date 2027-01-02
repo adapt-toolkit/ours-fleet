@@ -428,6 +428,9 @@ export class RoleTurnArbiter implements AgentSession {
     if (!this.session.observeConversation) throw new Error('conversation observation is unavailable');
     return this.session.observeConversation(listener);
   }
+  subscribeInputRequests(listener: (request: import('./types.js').HarnessInputRequest) => void): () => void {
+    return this.session.subscribeInputRequests?.(listener) ?? (() => {});
+  }
   subscribeConversation(listener: (event: ConversationEventV1) => void): () => void {
     if (!this.session.subscribeConversation)
       throw new Error('conversation subscription is unavailable');

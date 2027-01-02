@@ -6,6 +6,8 @@ import {
   setTaskReviewMarkdown, clearTaskReview, TaskReviewError, PROGRESS_TEXT_MAX, REVIEW_MARKDOWN_MAX,
 } from './task-review.js';
 import { getTask, TaskStateError } from './task-state.js';
+import { StatusError } from '../statuses/status-store.js';
+import { askDecision, askingAgent, checkDecision, openQuestionNote } from '../statuses/mission-questions.js';
 import type { TaskContributionAuthor, TaskProgressEntry } from './types.js';
 
 /** The task this agent belongs to, from supervisor launch records; never from tool arguments. */
@@ -93,7 +95,7 @@ export function registerTaskTools(
       if (!bound) return failure('task_unavailable', 'this agent was not launched for a Fleet task');
       try { return result(operation(bound, verifiedTaskAuthor(bound))); }
       catch (error) {
-        if (error instanceof TaskReviewError) return failure(error.code, error.message);
+        if (error instanceof TaskReviewError || error instanceof StatusError) return failure(error.code, error.message);
         if (error instanceof TaskStateError) return failure('task_unavailable', error.message);
         return failure('task_store_failed', 'the task could not be read or updated; nothing was changed');
       }
@@ -135,17 +137,40 @@ export function registerTaskTools(
 
   server.registerTool('fleet_task_review_set', {
     description: 'Replace the Markdown of your task\'s To review package: the one current request the Owner reviews without reading the room or task description '
-      + '(final acceptance: outcome, clickable PR/spec links, validation and CI, independent verdict, limits; or one Owner decision with its options). '
+      + '(final acceptance: outcome, clickable PR/spec links, validation and CI, independent verdict, limits; or the long material for one Owner decision). '
+      + 'The package asks the Owner nothing by itself. If it needs a decision, pass decision: Fleet publishes it as a question status in your name and the answer arrives in your session. '
+      + 'Moving the mission to Review asks whether the result is accepted, so never add a decision for that. '
       + 'Not an archive: clear a resolved request with fleet_task_review_clear. Attached files are kept. '
       + 'Pass the Markdown you last read as expected_markdown ("" when empty); a concurrent change is refused instead of overwritten.',
     inputSchema: {
       markdown: z.string().describe(`Review Markdown (max ${REVIEW_MARKDOWN_MAX} characters). Links use the same safe rules as task descriptions.`),
       expected_markdown: z.string().describe('The current Markdown as you last read it, or "" if there is none.'),
+      decision: z.object({
+        title: z.string().describe('The question in one line.'),
+        body: z.string().describe('Everything needed to answer without opening the package: the situation, the options and your recommendation.'),
+        interaction: z.object({
+          mode: z.enum(['text', 'single', 'multi']),
+          options: z.array(z.object({ id: z.string(), label: z.string(), description: z.string().optional(), recommended: z.boolean().optional() })).optional(),
+          allowOther: z.boolean().optional(),
+          placeholder: z.string().optional(),
+        }).describe('As for a question in fleet_status_publish.'),
+        supersedes: z.string().optional().describe('ID of your own open question this one replaces.'),
+      }).optional().describe('Required when the package contains a decision for the Owner. Do not publish the same question separately, and do not pass one that the agent speaking to the Owner already asked.'),
     },
-  }, async args => run((bound, author) => ({
-    task_id: bound.taskId,
-    review: publicReview(setTaskReviewMarkdown(bound.taskId, { markdown: args.markdown, expectedMarkdown: args.expected_markdown, author })),
-  })));
+  }, async args => run((bound, author) => {
+    // The question is checked first: a package is never written with a decision nobody can be asked.
+    const agent = args.decision && askingAgent({ role: bound.role, identity_cid: bound.identityCid }, bound.taskId);
+    if (args.decision) checkDecision(args.decision);
+    const review = setTaskReviewMarkdown(bound.taskId, { markdown: args.markdown, expectedMarkdown: args.expected_markdown, author });
+    let question;
+    try { question = agent && askDecision(agent, bound.taskId, args.decision!); }
+    catch (error) {
+      throw new StatusError(error instanceof StatusError ? error.code : 'conflict',
+        `the package was written, but the Owner was not asked: ${error instanceof Error ? error.message : 'the question could not be stored'}. Repeat the call to ask; the package stays as it is.`);
+    }
+    return { task_id: bound.taskId, review: publicReview(review),
+      ...(question ? { owner_question: { status_id: question.status_id, title: question.title, state: question.state } } : args.markdown.trim() ? { note: openQuestionNote(bound.taskId) } : {}) };
+  }));
 
   server.registerTool('fleet_task_review_clear', {
     description: 'Clear your task\'s resolved To review request after the Owner answered it in the room: removes the Markdown and every attached file in one change. '

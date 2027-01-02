@@ -751,3 +751,21 @@ it('gives untouched revision-18 defaults the Progress rules and preserves an edi
   expect(result.removals).toEqual([]);
   for (const [path] of files) expect(read(path), path).toBe(path === edited ? custom : current.get(path));
 });
+
+it('gives untouched revision-19 charters the question rules and preserves an edited one', () => {
+  const config = join(dir, 'hidden-question-upgrade.yaml');
+  bootstrapPresets(config);
+  const root = splitRootFor(config), names = ['Coordinator', 'Critic', 'Developer', 'Engineer', 'LocalCoordinator'];
+  const read = (name: string) => readFileSync(join(root, `roles/${name}.yaml`), 'utf8');
+  const current = new Map(names.map(name => [name, read(name)]));
+  for (const [name, text] of current) {
+    expect(text.replace(/\s+/g, ' '), name).toMatch(/question` status|question status/);
+    expect(text.replace(/\s+/g, ' '), name).not.toMatch(/is (already )?the Owner's card/);
+  }
+  for (const name of names) writeFileSync(join(root, `roles/${name}.yaml`), readFileSync(new URL(`./fixtures/presets/${name}.revision-19.yaml`, import.meta.url)));
+  const custom = read('Engineer').replace('stable `request_key`', 'stable `request_key` of mine');
+  writeFileSync(join(root, 'roles/Engineer.yaml'), custom);
+  const result = migratePackagedRoleDefaults(config, { write: true });
+  expect(result.customized).toContain(join(root, 'roles/Engineer.yaml'));
+  for (const name of names) expect(read(name), name).toBe(name === 'Engineer' ? custom : current.get(name));
+});

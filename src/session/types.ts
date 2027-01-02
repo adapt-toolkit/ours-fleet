@@ -395,6 +395,11 @@ export interface ConversationHandlePage {
  * Harness adapters construct this handle; orchestration code must not depend
  * on any concrete transport which implements it.
  */
+export interface HarnessInputRequest {
+  /** Stable for one request, so a repeated delivery asks nothing twice. */
+  key: string;
+  questions: Array<{ id: string; header?: string; question: string; secret: boolean; options: Array<{ label: string; description?: string }> }>;
+}
 export interface AgentSession {
   configureModel?: import('./model-settings.js').Configure;
   sendFileToChat?: (input: import('../file-delivery/types.js').FileDeliveryInput, signal: AbortSignal, copy: import('../file-delivery/types.js').CopyChatFile, policy: import('../config.js').CommonPermissions, mode?: 'stage') => Promise<import('../file-delivery/types.js').DeliveredFile>;
@@ -459,6 +464,8 @@ export interface AgentSession {
   /** Atomically bind cancellation to one voice-owned turn. */
   readonly liveVoiceSupported?: boolean;
   interruptPrompt?(generation: string, promptId: string): Promise<InterruptResult>;
+  /** Questions the harness asks its user. Nobody can answer them in the session: the runner publishes them as statuses. */
+  subscribeInputRequests?(listener: (request: HarnessInputRequest) => void): () => void;
   respondPermission(permissionId: string, optionId: string): boolean;
   /** Generation-bound browser decision; stale/settled/invalid all fail closed. */
   respondPermissionV2?(

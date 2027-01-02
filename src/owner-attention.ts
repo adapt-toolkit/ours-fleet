@@ -7,6 +7,11 @@ export const PROGRESS_RULE = 'Mission Progress is only for milestones from the a
  * the packaged role charters and tool descriptions follow it; change the rule here first.
  */
 export const OWNER_ATTENTION_RULES: readonly string[] = [
+  '- Every question or decision that needs the Owner is a status of its own, kind `question`, one for each question. The',
+  '  Owner may read nothing else: never leave one only in a To review package, a mission description, a block, a chat',
+  '  message, the last line of a reply or a session. Put everything needed to answer on the card.',
+  '- A question stays open until the Owner answers it. If the answer comes another way, or it is no longer needed, close',
+  '  it with `fleet_status_close`. To ask again, publish it with `supersedes`, so that only one stays open.',
   '- Publish a status only for what needs the Owner: a question or decision, a secret, a blocker only the Owner can',
   '  resolve, or a finished result they want to know about.',
   '- A mission Progress entry is shown to the Owner as a status, with a notification. Never publish a status or send',
@@ -18,7 +23,9 @@ export const OWNER_ATTENTION_RULES: readonly string[] = [
   '- In a mission one agent speaks to the Owner: its LocalCoordinator, or the Assistant when it has none. Other members',
   '  report in the room, or to the Assistant when a decision or blocker must reach the Owner. They publish no status',
   '  themselves unless the Owner or that agent asks them to. If the Owner writes to you directly, answer there.',
-  '- A To review package is already the Owner\'s card for that result or decision. Publish no status about it.',
+  '- A To review package holds the result and its evidence. It asks nothing by itself. When an agent moves a mission to',
+  '  Review, Fleet publishes the question whether the Owner accepts it, in that agent\'s name: do not publish a second one.',
+  '  Publish no update that only says a package is ready.',
   '- Routine steps, acknowledgements, plans, waiting and internal handoffs are not statuses. Send no timed or periodic',
   '  updates. When nothing needs the Owner, stay silent.',
 ];

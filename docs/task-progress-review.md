@@ -19,10 +19,10 @@ before this feature, or that never use it, have neither and behave as before.
   review rounds. Each entry holds one fact in at most 400 characters (see
   [Limits](#limits-retries-and-concurrency)), leads with the result, names the actor and uses the task's language. Entries cannot
   be edited or removed.
-- **To review** holds one *current* request for human review or decision: the
-  final acceptance package, or one specific Owner decision that needs files or
-  long material. A decision that fits on a card is a `question` status instead.
-  The package is itself the Owner's card, so no status is published about it. It is not ongoing agent review, an evidence archive or a growing list
+- **To review** holds the *current* result for acceptance, or the long material
+  for one specific Owner decision. It asks the Owner nothing by itself: every
+  question or decision is its own `question` status (see
+  [Questions to the Owner](#questions-to-the-owner)). It is not ongoing agent review, an evidence archive or a growing list
   of materials. Markdown plus retained files gather everything needed for that
   decision in one place. The final package lets the Owner review without reading
   the room or the task description: concise outcome, clickable PR and
@@ -41,16 +41,42 @@ before this feature, or that never use it, have neither and behave as before.
 | A 900-character summary of three results | Three entries, one result each. |
 | "Owner clarified that the button must stay as it is." | Nothing in Progress: send it to the team by direct message. |
 | An `update` status that repeats a Progress entry | Nothing: the entry is already shown as a status. |
-| "Owner review required: choose the deployment option in To review." | Nothing: ask with a `question` status, or in To review. |
+| "Owner review required: choose the deployment option in To review." | Nothing: ask with a `question` status. |
+
+### Questions to the Owner
+
+The Owner may read only statuses. So where a mission needs their decision, there
+is always an open question status, and Fleet publishes it where it can tell:
+
+| Step of an agent | What Fleet does |
+| --- | --- |
+| Moves the mission to Review (`task review`, `task.review`) | Publishes the question whether the Owner accepts the result, with the package text on the card (up to 6,000 characters). `--question` / `question` sets its title. Run again in Review, it returns the open question, or the answered one while the package is unchanged, and asks again once there is a new package. |
+| Blocks the mission (`task block`, `task.block`) | The agent must say who it waits for: `--waits-for owner` / `waitsFor: owner` publishes the reason as a question, `other` asks nobody. Without it the call is refused and nothing changes. |
+| Writes a decision into To review (`fleet_task_review_set` with `decision`) | Checks the question first, then writes the package and publishes the question. Without `decision` the result says whether any question about the mission is open. |
+
+The question belongs to the agent that took the step, and the answer arrives in
+its session. An agent whose identity is not verified yet is refused. The same
+steps taken by the Owner in the App, or by the local operator, ask nothing.
+
+An open question stays in the Feed until it is answered or closed. Fleet closes it
+when the mission settles it another way: it is unblocked or blocked for another
+reason, it ends or is deleted, or the package is cleared (for a `decision`). An
+answered question is never touched. A question that was answered or closed can no
+longer be superseded, so a late reminder cannot bring it back.
+
+Permission requests are statuses already. They are decided only through the
+request itself, and nothing here answers them. Questions that a Codex app-server
+session asks its user get no answer there and become statuses, one each; a
+request for a secret becomes an alert, never a text question.
 
 ### To review lifecycle
 
-1. **Request.** The responsible agent writes the request into To review
-   (`fleet_task_review_set`, attachments with the CLI). Fleet shows it in the
-   Feed and notifies the Owner once. Final acceptance also uses the Review
+1. **Request.** The responsible agent writes the package
+   (`fleet_task_review_set`, with `decision` for an interim decision; attachments
+   with the CLI). Fleet shows it in the Feed and notifies the Owner once. Final acceptance also uses the Review
    lifecycle; an interim decision never marks unfinished work done.
 2. **Answer.** Opening To review marks it read but does not resolve it. The
-   Owner's answer in the room does.
+   Owner's answer does, on the question or in the room.
 3. **Clear.** The agent that owns the request reads the package `revision` with `fleet_task_review_show`, and
    calls `fleet_task_review_clear` with that `expected_revision` (CLI:
    `ours-fleet task review-package TASK --clear --expected-revision N`). The next
@@ -83,7 +109,7 @@ The packaged default roles divide the work so milestones are not duplicated:
 
 | Role | Progress | To review |
 | --- | --- | --- |
-| LocalCoordinator | The only writer when present: extracts Owner-relevant facts from room discussion during turns it already takes. Its 15-minute continuity pass never writes Progress. | Makes sure members prepare the package before a Review handoff; hands it to the Assistant. Directs the Owner to an interim decision request and clears it after the answer. |
+| LocalCoordinator | The only writer when present: extracts Owner-relevant facts from room discussion during turns it already takes. Its 15-minute continuity pass never writes Progress. | Makes sure members prepare the package before a Review handoff; hands it to the Assistant. Asks an interim decision as a question status and clears its material after the answer. |
 | Developer, Engineer | Writer only in a room without a LocalCoordinator; otherwise posts such facts in the room. | Prepare and keep the package current before reporting completion or asking for Review; clear a request they wrote once the Owner answered. |
 | Critic | Never; posts findings in the room. | Check that the package matches what was verified; withhold sign-off while it is missing, stale or misleading. Review rounds stay in the room. |
 | Coordinator (Assistant) | Not by default. Passes the Owner's commands, corrections and clarifications to the team by direct message and never records them here. `fleet_assistant_task` `clarify` adds an entry like any other. | Before `task review`, check that the package is one current acceptance request and attaches the original description; if not, ask the room to complete it instead of writing it. Then replace the description with only the PR links (or deliverable links when there are no PRs). Finish only when the Owner accepts or asks. |
@@ -104,7 +130,7 @@ the Coordinator replaces the description only once the package has it.
 
 ## Updating an existing installation
 
-Fresh installations get the current instructions (preset revision 19). They reach
+Fresh installations get the current instructions (preset revision 20). They reach
 an existing installation in three parts:
 
 1. **Fleet itself** (Feed, notifications, duplicate handling, tool descriptions and
@@ -138,7 +164,7 @@ agent that is a listed task member must match that member's identity CID.
 | `fleet_task_progress_list` | Read the log oldest first, in pages; pass `after` = the previous page's `next_after`. |
 | `fleet_task_progress_append` | Append one entry (`text`, optional `request_key`). |
 | `fleet_task_review_show` | Read the package Markdown and file list. |
-| `fleet_task_review_set` | Replace the Markdown; pass the Markdown you last read as `expected_markdown` (`""` when empty). Attached files are kept. |
+| `fleet_task_review_set` | Replace the Markdown; pass the Markdown you last read as `expected_markdown` (`""` when empty). Attached files are kept. `decision` (`title`, `body`, `interaction`, optional `supersedes`) publishes the question in the package. |
 | `fleet_task_review_clear` | Clear the resolved request: Markdown and every file, only if `expected_revision` is still current. Optional `markdown` writes the next request in the same change. Returns the package and the removed files. |
 | `fleet_task_review_detach` | Remove one file by `artifact_id`. |
 

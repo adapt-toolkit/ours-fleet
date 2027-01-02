@@ -14,7 +14,7 @@ export interface PersonalCard {
  editedAt?:number; edits:Array<{key:string;digest:string;revision:number}>;
 }
 export const cardDigest=(r:StatusRecord)=>digest([r.kind,r.title,r.body,r.interaction??null,r.supersedes??null,
- r.attachments.map(({name,media_type,size,sha256})=>[name,media_type,size,sha256])]);
+ r.attachments.map(({name,media_type,size,sha256})=>[name,media_type,size,sha256]),...(r.about?[r.about]:[])]);
 
 /** Caller holds the author lock. File references are durable before the status can become visible. */
 export function prepareCard(b:ChatBinding,record:StatusRecord){

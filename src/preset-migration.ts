@@ -258,6 +258,16 @@ const SILENT_PROGRESS_FINGERPRINTS: Readonly<Record<string, readonly string[]>> 
   'room_templates/team.yaml': ['704561d30117775f07661e02a576408277ea139be8abea299e6357633d99edaf'],
 });
 
+// The packaged revision-19 charters. They called a To review package the Owner's card and forbade a status about it, so a
+// decision could stay in a place the Owner never opens. Untouched copies adopt the current text; edited ones stay.
+const HIDDEN_QUESTION_FINGERPRINTS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'roles/Coordinator.yaml': ['c35e1fc3d758f144e3338f8042aa7802f22c6ddc854fd4759f9fe5051241b708'],
+  'roles/Critic.yaml': ['739de0838ab7a5e609b16717c97a34107d64adee237f4ba5621024328bb05020'],
+  'roles/Developer.yaml': ['05ce583f6a4ebd45ba1664d89f6bd90f9ced5f8b4426ad761038e0a6059655f7'],
+  'roles/Engineer.yaml': ['cae8333734c9b55113a3213a078907d6f548a3d19f90b9d1aa5ab01f5ba49c08'],
+  'roles/LocalCoordinator.yaml': ['b5fcf6c2846a33a07b51d7961704074374908da7fb386f1902250ee4ccdf45e5'],
+});
+
 const CURRENT_ROLE_DEFAULTS = new Set([
   'roles/Coordinator.yaml', 'roles/LocalCoordinator.yaml', 'roles/Developer.yaml', 'roles/Critic.yaml',
   'roles/Engineer.yaml',
@@ -441,6 +451,7 @@ export function migratePackagedRoleDefaults(
       ...Object.keys(TEMPLATE_QUESTION_ROLE),
       ...Object.keys(TIMED_UPDATES_FINGERPRINTS),
       ...Object.keys(SILENT_PROGRESS_FINGERPRINTS),
+      ...Object.keys(HIDDEN_QUESTION_FINGERPRINTS),
       ...Object.keys(ASSISTANT_NAMING_ROLE_DEFAULTS),
     ]);
     for (const relative of known) {
@@ -467,6 +478,7 @@ export function migratePackagedRoleDefaults(
         ...(TEMPLATE_QUESTION_ROLE[relative] ?? []),
         ...(TIMED_UPDATES_FINGERPRINTS[relative] ?? []),
         ...(SILENT_PROGRESS_FINGERPRINTS[relative] ?? []),
+        ...(HIDDEN_QUESTION_FINGERPRINTS[relative] ?? []),
         ...(ASSISTANT_NAMING_ROLE_DEFAULTS[relative] ?? []),
       ].some(expected => expected !== undefined && actual.includes(expected));
       if (recognized)

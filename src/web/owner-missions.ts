@@ -15,6 +15,7 @@ import { listAssociations, sessionLookupFrom } from '../application/session-miss
 import type { WebServices } from './server.js';
 import { SessionCatalog } from '../application/session-catalog.js';
 import { createMission, transitionTask } from './owner-shared.js';
+import { askBlock, askingAgent, askReview, blockAsksOwner, type Asked } from '../statuses/mission-questions.js';
 import { requireBoundOwner } from './owner-agents.js';
 import { checkTarget } from './owner-consent.js';
 import type { TaskRoomActor } from '../application/task-room-service.js';
@@ -27,6 +28,11 @@ function brainSummary(choice: MemberPreview) {
 }
 
 const done = { state: 'succeeded' };
+const waitsForOwner = (value: string | undefined): boolean => {
+  try { return blockAsksOwner(value, true); }
+  catch (error) { throw new MemberRequestRejected((error as Error).message, 'invalid_request', undefined, 'waitsFor'); }
+};
+const ownerQuestion = ({ status, outcome }: Asked) => ({ ownerQuestion: status.status_id, ownerQuestionOutcome: outcome });
 const summary = ({
   task_id: taskId,
   key,
@@ -215,11 +221,18 @@ export async function missionAction(
     case 'task.finish':
     case 'task.cancel': {
       let pending = false;
+      // Fleet asks the Owner in this agent's name, so a decision is never only in a package or a block.
+      const before = api.getTask(taskId).task, reason = z.string().optional().parse(p.reason);
+      const asks = action === 'task.review' || (action === 'task.block' && waitsForOwner(z.string().optional().parse(p.waitsFor)));
+      const question = z.string().optional().parse(p.question);
+      const agent = asks ? askingAgent(author, taskId) : undefined;
+      if (agent && action === 'task.review' && before.state === 'review')
+        return { ...done, taskId, pending, ...ownerQuestion(askReview(agent, taskId, question)) };
       const transition = await transitionTask(
         api,
         taskId,
         action.slice(5) as Parameters<typeof transitionTask>[2],
-        { reason: z.string().optional().parse(p.reason) },
+        { reason },
         actor.kind === 'agent' ? actor : 'mcp',
         () => {
           pending = true;
@@ -228,7 +241,8 @@ export async function missionAction(
       );
       if ('provisioning' in transition && transition.provisioning?.kind === 'failed')
         return { state: 'failed', taskId, code: 'provisioning_failed' };
-      return { state: pending ? 'accepted' : 'succeeded', taskId, pending };
+      const asked = agent && (action === 'task.review' ? askReview(agent, taskId, question) : askBlock(agent, taskId, reason!, before.blocked?.reason === reason));
+      return { state: pending ? 'accepted' : 'succeeded', taskId, pending, ...(asked ? ownerQuestion(asked) : {}) };
     }
     case 'task.files':
       checkTarget(a);

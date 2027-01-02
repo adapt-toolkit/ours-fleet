@@ -873,11 +873,17 @@ shown to the Owner as a status in the Feed, with a notification, so no status or
 message may repeat it. Progress is only for milestones from the agents' side, never
 the Owner's commands, corrections or clarifications.
 The LocalCoordinator is the only Progress writer when the room has one; otherwise
-the Developer writes it. To review holds one current request for human review or
-decision (final acceptance, or one Owner decision that needs files or long
-material), never an archive. It is itself the Owner's card: publish no status
-about it. After the Owner answers in
-the room, its writer clears it with \`fleet_task_review_clear\` and the revision it
+the Developer writes it. To review holds the current result or the long material for
+one decision, never an archive. It asks the Owner nothing by itself. When an agent
+moves a mission to Review (\`task review\`), Fleet publishes the question whether the
+Owner accepts it, in that agent's name; \`--question\` sets its title, and running the
+command again after a new package asks again. A package with another decision is
+written with \`fleet_task_review_set\` and \`decision\`, which publishes that question in
+the same call. An agent that blocks a task says who it waits for: with
+\`--waits-for owner\` the reason is published as a question, with \`--waits-for other\`
+nobody is asked. Unblocking, blocking for another reason, ending or deleting the
+mission, and clearing the package close what they settle. After the Owner answers,
+its writer clears the package with \`fleet_task_review_clear\` and the revision it
 last read; a changed package is a conflict. Every task role prepares the final
 package before a Review handoff without gaining lifecycle authority.
 At Review the task description keeps only the clickable PR links, one per line (a task
@@ -893,7 +899,10 @@ charters and the tool descriptions follow the same rules:
 ${OWNER_ATTENTION_RULES.join('\n')}
 
 Fleet shows each new Progress entry in the Feed and notifies once. It also enforces
-what it can: a To review request notifies once while it waits, and an identical
+what it can: moving a mission to Review and blocking it on the Owner publish the
+question, a question that was answered or closed cannot be superseded, questions a
+Codex app-server session asks its user become statuses, a To review request notifies
+once while it waits, and an identical
 update or alert still waiting unseen is not published again.
 
 ### ours app help

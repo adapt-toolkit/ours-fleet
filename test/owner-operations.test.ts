@@ -209,12 +209,12 @@ it('executes block, unblock and block again without a message through MCP, Web a
     await command('move-1', 'task.move', key, { list: 'Archive' });
     expect(api.getTask(taskId).task).toMatchObject({ key, list_name: 'Archive' });
     await command('block-1', 'task.block', key, {
-      reason: 'dependencies',
+      reason: 'dependencies', waitsFor: 'other',
     });
     expect(api.getTask(taskId).task.blocked?.reason).toBe('dependencies');
     await command('unblock-1', 'task.unblock', key);
     expect(api.getTask(taskId).task.blocked).toBeUndefined();
-    await command('block-2', 'task.block', key, {reason:'dependencies'});
+    await command('block-2', 'task.block', key, {reason:'dependencies',waitsFor:'other'});
     expect(api.getTask(taskId).task.blocked?.reason).toBe('dependencies');
     await command('unblock-2','task.unblock',key);
     expect(

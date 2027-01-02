@@ -66,6 +66,7 @@ import {
 import type { TaskContributionAuthor } from './types.js';
 import { AgentLaunchDenied } from '../application/team-authority.js';
 import { verifiedFleetCaller } from '../fleet-command-audit.js';
+import { askBlock, askedSummary, askedText, askingAgent, askReview, blockAsksOwner, openQuestionNote } from '../statuses/mission-questions.js';
 import {
   beginFleetAuditCollection, consumeFleetAuditCollection, recordFleetAuditFailure,
   recordFleetAuditPresentation, recordFleetAuditResource,
@@ -178,11 +179,15 @@ function taskRoomPublicFailure(error: TaskRoomPublicError): {
 
 /** A supervisor-verified managed agent is attributed as itself; otherwise the local operator. */
 function cliContributionAuthor(taskId: string): TaskContributionAuthor {
-  const verified = verifiedFleetCaller();
-  if (!verified) return { kind: 'local_control', surface: 'cli' };
+  return verifiedFleetCaller() ? { kind: 'agent', ...cliCallingAgent(taskId), surface: 'cli' } : { kind: 'local_control', surface: 'cli' };
+}
+
+/** The agent its supervisor verified for this command. */
+function cliCallingAgent(taskId: string): { role: string; identity_cid?: string } {
+  const verified = verifiedFleetCaller()!;
   // The same identity CID the agent's MCP tools use, so retries match across both surfaces.
   const cid = getTask(taskId).member_roles.find(item => item.name === verified.caller)?.identity_cid ?? bridgeIdentityCid(verified.stateDir);
-  return { kind: 'agent', role: verified.caller, ...(cid ? { identity_cid: cid } : {}), surface: 'cli' };
+  return { role: verified.caller, ...(cid ? { identity_cid: cid } : {}) };
 }
 
 /** The managed runtime CID its supervisor recorded for the agent's MCP bridge, when present. */
@@ -967,18 +972,22 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
 
   taskCmd.command('block <id>')
     .description('mark a task as blocked')
-    .requiredOption('--reason <reason>', 'blocking reason')
+    .requiredOption('--reason <reason>', 'blocking reason; with --waits-for owner, the question the Owner has to answer')
+    .option('--waits-for <who>', 'owner (Fleet asks the Owner with a question status) or other; required when an agent blocks a task')
     .option('--json', 'JSON output')
-    .action((id: string, opts: { reason: string; json?: boolean }) => {
+    .action((id: string, opts: { reason: string; waitsFor?: string; json?: boolean }) => {
       id = cliTaskRef(id, opts.json);
       try {
-        const previous = getTask(id).state;
+        const before = getTask(id), previous = before.state;
+        const asks = blockAsksOwner(opts.waitsFor, !!verifiedFleetCaller());
+        const agent = asks && verifiedFleetCaller() ? askingAgent(cliCallingAgent(id), id) : undefined;
         const t = taskRoomService().blockTask({
           actor: { kind: 'local_control', surface: 'cli' }, taskId: id, reason: opts.reason,
         });
         auditTask('block', t, previous);
-        if (opts.json) { console.log(JSON.stringify({ schema_version: 1, task: t }, null, 2)); return; }
-        console.log(taskActionMarkdown('Task blocked', t, [{ label: 'Reason', value: opts.reason }]));
+        const asked = agent && askBlock(agent, id, opts.reason, before.blocked?.reason === opts.reason);
+        if (opts.json) { console.log(JSON.stringify({ schema_version: 1, task: t, ...(asked ? { owner_question: askedSummary(asked) } : {}) }, null, 2)); return; }
+        console.log(taskActionMarkdown('Task blocked', t, [{ label: 'Reason', value: opts.reason }, ...(asked ? [{ label: 'Owner question', value: askedText(asked) }] : [])]));
       } catch (e) { if (opts.json) die(e); dieTaskRoom(e); }
     });
 
@@ -1000,18 +1009,21 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
     });
 
   taskCmd.command('review <id>')
-    .description('move a task to review')
+    .description('move a task to review. When an agent does it, Fleet asks the Owner to accept the result with a question status; run it again after a new package to ask again')
+    .option('--question <text>', 'title of that question, in the Owner\'s language')
     .option('--json', 'JSON output')
-    .action((id: string, opts: { json?: boolean }) => {
+    .action((id: string, opts: { question?: string; json?: boolean }) => {
       id = cliTaskRef(id, opts.json);
       try {
         const previous = getTask(id).state;
-        const t = taskRoomService().reviewTask({
+        const agent = verifiedFleetCaller() ? askingAgent(cliCallingAgent(id), id) : undefined;
+        const t = agent && previous === 'review' ? getTask(id) : taskRoomService().reviewTask({
           actor: { kind: 'local_control', surface: 'cli' }, taskId: id,
         });
         auditTask('review', t, previous);
-        if (opts.json) { console.log(JSON.stringify({ schema_version: 1, task: t }, null, 2)); return; }
-        console.log(taskActionMarkdown('Task ready for review', t));
+        const asked = agent && askReview(agent, id, opts.question);
+        if (opts.json) { console.log(JSON.stringify({ schema_version: 1, task: t, ...(asked ? { owner_question: askedSummary(asked) } : {}) }, null, 2)); return; }
+        console.log(taskActionMarkdown('Task ready for review', t, asked ? [{ label: 'Owner question', value: askedText(asked) }] : []));
       } catch (e) { if (opts.json) die(e); dieTaskRoom(e); }
     });
 
@@ -1079,7 +1091,8 @@ export function registerTaskCommands(parent: Command, cOpt: (cmd: Command) => Co
         if (!review) { console.log(`Task ${id} has no To review package yet.`); return; }
         const files = review.artifacts.map(artifact => `- \`${artifact.id}\` ${artifact.name} (${artifact.mime}, ${artifact.size} bytes)`).join('\n');
         console.log(`## To review — task ${id} (revision ${reviewRevision(review)})\n\n${review.markdown || '_No review Markdown yet._'}\n\n### Files\n\n${files || '_No files._'}`
-          + (attached.some(item => item.replayed) ? '\n\n(The attached file was already recorded.)' : ''));
+          + (attached.some(item => item.replayed) ? '\n\n(The attached file was already recorded.)' : '')
+          + (markdown?.trim() && author?.kind === 'agent' ? `\n\n${openQuestionNote(id)}` : ''));
       } catch (e) { if (opts.json) die(e); dieTaskRoom(e); }
     });
 

@@ -149,15 +149,15 @@ export const groups = {
     'task.edit': 'Use brief and exact expectedBrief.',
     'task.move': 'Use list for the destination.',
     'task.start': 'Start the chosen layout once. Check task.get before announcing readiness.',
-    'task.block': 'Include reason.',
+    'task.block': 'Include reason and waitsFor. With waitsFor owner write the reason as the question the Owner has to answer: Fleet publishes it as a question status in your name, so do not publish another. With waitsFor other nobody is asked.',
     'task.unblock': 'Clear block.',
-    'task.review': 'Move to Review.',
+    'task.review': 'Move to Review. Fleet then asks the Owner to accept the result with a question status in your name, so do not publish another. Optional question is its title, in the language of the Owner. After the Owner wanted changes and the package was renewed, use it again with a new requestId to ask again. ownerQuestion in the result is the status ID.',
     'task.finish': 'Use the mission key or ID when the agreed acceptance criteria are met.',
     'task.cancel': 'Use the mission key or ID. Check task.get for pending settlement.',
     'task.delete': 'Target the mission. Deletes the mission and files.',
     'task.files': 'Target a Done mission to remove its working directory.',
     'task.progress': 'One milestone from the agents\' side in text, never the Owner\'s input. The Owner is shown it as a status, so do not repeat it.',
-    'task.report': 'Use markdown and expectedMarkdown.',
+    'task.report': 'Use markdown and expectedMarkdown. The package asks the Owner nothing: publish a decision as a question status.',
     'member.preview':
       'Optional inspection of a participant choice. Target the mission. Use slot, role, agentTemplate and optional brain in the member.add shape. The choices action lists templateRoles and configurationRevision. Apply established preferences. Ask only about a new decision.',
     'member.add':

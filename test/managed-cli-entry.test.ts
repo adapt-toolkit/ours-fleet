@@ -26,7 +26,8 @@ function fleet(dir: string, name: string): string {
 
 beforeAll(async () => {
   root = mkdtempSync(join(tmpdir(), 'managed-entry-'));
-  state = join(root, 'role'); mkdirSync(state);
+  state = join(root, 'role'); mkdirSync(join(state, '.ours-bridge'), { recursive: true });
+  writeFileSync(join(state, '.ours-bridge', 'descriptor.json'), JSON.stringify({ cid: `${'c'.repeat(32)}@${'a'.repeat(64)}` }));
   config = fleet(root, 'fleet.yaml');
   other = fleet(root, 'other.yaml');
   audit = new FleetCommandAuditStore(join(state, 'audit.json'));
@@ -108,10 +109,14 @@ describe('pinned managed entry form through the real CLI and supervisor audit', 
   it('routes block, unblock and review, which take no configuration option', async () => {
     const id = JSON.parse((await run([PIN, config, 'task', 'create', '--title', 'lifecycle',
       '--backlog', '--no-room', '--json'])).stdout).task.task_id as string;
-    const blocked = await run([PIN, config, 'task', 'block', id, '--reason', 'waiting for owner', '--json']);
+    const blocked = await run([PIN, config, 'task', 'block', id, '--reason', 'Which region?', '--waits-for', 'owner', '--json']);
     expect(blocked.stderr).toBe('');
     expect(blocked.status).toBe(0);
-    expect(JSON.parse(blocked.stdout).task.blocked.reason).toBe('waiting for owner');
+    expect(JSON.parse(blocked.stdout).task.blocked.reason).toBe('Which region?');
+    expect(JSON.parse(blocked.stdout).owner_question).toMatchObject({ outcome: 'asked', title: expect.stringMatching(/^MSN-\d+ "lifecycle" is blocked: Which region\?$/) });
+    // An agent is never taken for the local operator: it has to say who the block waits for.
+    const silent = await run([PIN, config, 'task', 'block', id, '--reason', 'Something', '--json']);
+    expect([silent.status, `${silent.stdout}${silent.stderr}`]).toEqual([1, expect.stringContaining('say who the block waits for')]);
     audited(blocked.rows, 'success');
     const unblocked = await run([PIN, config, 'task', 'unblock', id, '--json']);
     expect(unblocked.status).toBe(0);
